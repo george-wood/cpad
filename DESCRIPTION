@@ -1,0 +1,17 @@
+Package: cpad
+Type: Project
+Title: Chicago Police Administrative Data Pipeline
+Version: 0.0.0
+Depends:
+    R (>= 4.4.1)
+Imports:
+    box,
+    cli,
+    fs,
+    polars,
+    purrr,
+    targets (== 1.12.0),
+    testthat,
+    visNetwork
+Remotes:
+    pola-rs/r-polars@c4feac96133c25e4d4927ca684efdc3c376b60b2
