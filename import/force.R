@@ -6,6 +6,7 @@ box::use(
 )
 
 #' Path to data
+#' @export
 path <- function() {
   list(
     report = data_files("trr/", reg = "_0|p583646_1"),

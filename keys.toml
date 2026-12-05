@@ -1,15 +1,14 @@
-# Keys
 title = "Keys"
 
 [primary]
-uid = "Unique identifier for each officer"
-uid_event = "Unique identifier for an event, e.g. uid_arrest"
-aid = "Unique identifier for an assignment"
+uid = "Stable officer identifier derived with the private UID key or supplied by the reviewed registry. Null for unresolved aliases."
+assignment_row_id = "Stable identifier for one distinct normalized assignment, with source occurrences recorded in assignment_source_rows."
+aid = "Analytical assignment identifier for a resolved officer and operational shift. Multiple released variants can share an AID."
+uid_event = "Source event identifier. Event outputs may contain several rows per identifier."
 
 [alias]
-uid_arrest = "cb"
-uid_stop = "contact_card_id"
-uid_contact = "contact_card_id"
-uid_force = "trr_report_id"
-uid_warrant = "warrant_no"
+uid_arrest = "CB or CB NO"
+uid_contact = "For contact, p058306 packet-relative CSV path and 1-based record number. For stop, CONTACT_CARD_ID."
+uid_force = "TRR_REPORT_ID"
+uid_warrant = "WARRANT_NO"
 uid_ticket = "ticket_number"

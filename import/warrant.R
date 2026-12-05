@@ -6,6 +6,7 @@ box::use(
 )
 
 #' Path to data
+#' @export
 path <- function() {
   list(
     p638148 = data_files("warrant/p638148", reg = "_1")

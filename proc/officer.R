@@ -1,94 +1,393 @@
 '.__module__.'
 
 box::use(
+  digest[hmac],
   polars[pl]
 )
 
-#' Key columns
+#' Key columns accepted by an exact UID join.
 #' @export
 key <- function() {
   c("first_name", "middle_initial", "last_name", "appointed", "yob")
 }
 
-#' Filter a vector of parquet paths down to those carrying all key columns.
-locate_key <- function(paths) {
-  paths[vapply(
-    paths,
-    function(x) all(key() %in% names(pl$scan_parquet(x))),
-    logical(1)
-  )]
+name_date <- c("first_name", "last_name", "appointed")
+profile <- c(name_date, "yob")
+
+normalize_text <- function(column, middle = FALSE) {
+  value <- column$cast(pl$String)$str$strip_chars()$str$to_uppercase()
+  if (middle) value <- value$str$strip_chars_end(".")$str$strip_chars()
+  pl$when(value$eq(""))$then(pl$lit(NA_character_))$otherwise(value)
 }
 
-#' Concatenate located data frames and return officers with UID.
-#' `paths` is an explicit vector of parquet file paths to consider; only
-#' those carrying the full set of key columns are included.
+normalize_year <- function(column) {
+  value <- column$cast(pl$Float64, strict = FALSE)
+  pl$when(value$eq(value$floor()))$then(value$cast(pl$Int32, strict = FALSE))$
+    otherwise(pl$lit(NA_integer_))
+}
+
+#' Use the same comparison fields for the officer lookup and its callers.
 #' @export
-generate_key <- function(paths) {
-  pl$
-    concat(
-      !!!lapply(
-        locate_key(paths),
-        \(x)
-        pl$
-          scan_parquet(x)$
-          select(key())$
-          unique()
-      ),
-      how = "vertical"
-    )$
-    drop_nulls(
-      !!!setdiff(key(), c("middle_initial", "yob"))
-    )$
-  # fill null yob for otherwise distinct keys
-  with_columns(
-      pl$
-        col("yob")$
-        forward_fill()$
-        backward_fill()$
-        over(!!!setdiff(key(), c("middle_initial", "yob")))
-    )$
-  # store all middle initials for otherwise distinct keys
-  group_by(
-    !!!setdiff(key(), "middle_initial")
-  )$agg(
-    pl$col("middle_initial")$unique()
-  )$unique(
-    !!!setdiff(key(), "middle_initial")
-  )$sort(
-    "appointed",
-    "yob"
-  )$with_row_index(
-    "uid"
-  )$with_columns(
-    pl$col("uid")$cast(pl$String)$str$zfill(5),
-    pl$col("appointed")$dt$year()$cast(pl$Int32)$alias("appointed_year")
-  )$explode(
-    "middle_initial"
+normalize <- function(frame, columns = key(), output = columns) {
+  expressions <- Map(function(name, alias) {
+    column <- pl$col(name)
+    expression <- switch(
+      name,
+      first_name = normalize_text(column),
+      middle_initial = normalize_text(column, middle = TRUE),
+      last_name = normalize_text(column),
+      appointed = column$cast(pl$Date, strict = FALSE),
+      appointed_year = normalize_year(column),
+      yob = normalize_year(column),
+      column
+    )
+    expression$alias(alias)
+  }, columns, output)
+  frame$with_columns(!!!unname(expressions))
+}
+
+empty_key <- function() {
+  data.frame(
+    first_name = character(), middle_initial = character(),
+    last_name = character(), appointed = as.Date(character()), yob = integer()
   )
 }
 
-#' Example without non-null yob and middle_initial steps
-#' Three individuals (probably) are allocated five distinct UID
-# ┌───────┬────────────┬────────────────┬────────────┬────────────┬──────┐
-# │ uid   ┆ first_name ┆ middle_initial ┆ last_name  ┆ appointed  ┆ yob  │
-# │ ---   ┆ ---        ┆ ---            ┆ ---        ┆ ---        ┆ ---  │
-# │ str   ┆ str        ┆ str            ┆ str        ┆ str        ┆ i32  │
-# ╞═══════╪════════════╪════════════════╪════════════╪════════════╪══════╡
-# │ 25853 ┆ WILLIAM    ┆ null           ┆ BETANCOURT ┆ 1996-05-06 ┆ null │
-# │ 25931 ┆ WILLIAM    ┆ null           ┆ BETANCOURT ┆ 1996-05-06 ┆ 1965 │
-# │ 28929 ┆ HERBERT    ┆ null           ┆ BETANCOURT ┆ 1998-10-26 ┆ null │
-# │ 28974 ┆ HERBERT    ┆ I              ┆ BETANCOURT ┆ 1998-10-26 ┆ 1969 │
-# │ 48554 ┆ LYNETTE    ┆ E              ┆ BETANCOURT ┆ 2018-11-27 ┆ 1995 │
-# └───────┴────────────┴────────────────┴────────────┴────────────┴──────┘
+collect_key <- function(paths) {
+  keys <- lapply(paths, function(path) {
+    frame <- pl$scan_parquet(path)
+    if (!all(key() %in% names(frame))) return(NULL)
+    as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
+  })
+  unique(do.call(rbind, c(list(empty_key()), Filter(Negate(is.null), keys))))
+}
 
-#' Example of year of birth ambiguity
-# ┌────────────┬────────────────┬───────────┬────────────┬──────┐
-# │ first_name ┆ middle_initial ┆ last_name ┆ appointed  ┆ yob  │
-# │ ---        ┆ ---            ┆ ---       ┆ ---        ┆ ---  │
-# │ str        ┆ str            ┆ str       ┆ date       ┆ i32  │
-# ╞════════════╪════════════════╪═══════════╪════════════╪══════╡
-# │ KEVIN      ┆ M              ┆ CONNORS   ┆ 1999-09-13 ┆ 1975 │
-# │ KEVIN      ┆ M              ┆ CONNORS   ┆ 1999-09-13 ┆ 1967 │
-# │ KEVIN      ┆ M              ┆ CONNORS   ┆ 1999-09-13 ┆ 1967 │
-# │ KEVIN      ┆ M              ┆ CONNORS   ┆ 1999-09-13 ┆ 1975 │
-# └────────────┴────────────────┴───────────┴────────────┴──────┘
+# The historical evidence uses several appointment date formats. The same
+# century correction is already applied when importing the official roster.
+parse_evidence_date <- function(frame) {
+  text <- pl$col("appointed")$str$strip_chars()
+  formats <- c(
+    "%Y-%m-%d", "%Y/%m/%d", "%m/%d/%y", "%m/%d/%Y", "%d-%b-%y", "%d-%b-%Y",
+    "%Y-%m-%d %H:%M:%S", "%m/%d/%y %H:%M:%S", "%m/%d/%Y %H:%M:%S",
+    "%m/%d/%y %H:%M", "%m/%d/%Y %H:%M"
+  )
+  dates <- lapply(formats, function(format) {
+    text$str$to_date(format = format, strict = FALSE)
+  })
+  date <- pl$coalesce(!!!dates)
+  frame$with_columns(
+    pl$when(date$gt(as.Date("2022-12-31")))$then(date$dt$offset_by("-100y"))$
+      otherwise(date)$alias("appointed")
+  )
+}
+
+read_evidence <- function(path, fields, id, historical = TRUE) {
+  if (is.null(path)) {
+    rows <- empty_key()
+    rows[[id]] <- character()
+    return(rows)
+  }
+  frame <- pl$scan_csv(path, infer_schema = FALSE, encoding = "utf8-lossy")
+  projected <- lapply(names(fields), function(column) pl$col(fields[[column]])$alias(column))
+  frame <- frame$select(!!!projected)
+  if (historical) {
+    frame <- parse_evidence_date(frame)
+  } else {
+    frame <- frame$with_columns(pl$col("appointed")$str$to_date("%Y-%m-%d", strict = FALSE))
+  }
+  normalize(frame)$
+    with_columns(normalize_text(pl$col(id))$alias(id))$
+    unique()$
+    collect() |>
+    as.data.frame()
+}
+
+clear_evidence <- function(path) {
+  read_evidence(
+    path,
+    c(first_name = "FIRST_NAME", middle_initial = "MIDDLE_NAME", last_name = "LAST_NAME",
+      appointed = "APPOINTED_DATE", yob = "BIRTH_YEAR", employee = "EMPLOYEE_NO"),
+    "employee"
+  )
+}
+
+supplemental_evidence <- function(path) {
+  read_evidence(
+    path,
+    c(first_name = "first_name", middle_initial = "middle_initial", last_name = "last_name",
+      appointed = "appointed_date", yob = "birth_year", supplemental = "UID"),
+    "supplemental"
+  )
+}
+
+registry_evidence <- function(path) {
+  rows <- read_evidence(
+    path, stats::setNames(c(key(), "uid"), c(key(), "uid")), "uid", historical = FALSE
+  )
+  rows$uid <- tolower(rows$uid)
+  if (any(!stats::complete.cases(rows[c(name_date, "uid")])) ||
+      any(!grepl("^[0-9a-f]{64}$", rows$uid))) {
+    stop("The officer UID registry requires names, a full appointment date and a valid UID.")
+  }
+  rows
+}
+
+# Prefix each UTF-8 field with its byte length to encode a tuple unambiguously.
+tuple <- function(rows, columns) {
+  if (!nrow(rows)) return(character())
+  parts <- lapply(rows[columns], function(values) {
+    values <- enc2utf8(as.character(values))
+    ifelse(is.na(values), "-:", paste0(nchar(values, type = "bytes"), ":", values))
+  })
+  do.call(paste0, parts)
+}
+
+uid_hasher <- function(path) {
+  if (is.null(path) || !file.exists(path)) {
+    stop("An officer UID key file is required. Supply uid_key_path.")
+  }
+  secret <- readLines(path, warn = FALSE)
+  if (length(secret) != 1L || !grepl("^[0-9a-f]{64}$", secret)) {
+    stop("The officer UID key file must contain one line of 64 lowercase hexadecimal characters.")
+  }
+  function(domain, anchor) {
+    hmac(secret, paste0("CPAD officer UID v1:", domain, ":", anchor),
+      algo = "sha256", serialize = FALSE)
+  }
+}
+
+known <- function(values) unique(values[!is.na(values)])
+
+status <- function(rows, uid, reason) {
+  rows$uid <- rep_len(uid, nrow(rows))
+  rows$uid_reason <- rep_len(reason, nrow(rows))
+  rows$uid_status <- ifelse(
+    !is.na(rows$uid), "resolved",
+    ifelse(rows$uid_reason %in% c("missing_birth_year", "incomplete_officer_key"), "unmatched", "ambiguous")
+  )
+  rows
+}
+
+with_missing_middle <- function(rows) {
+  absent <- unique(rows[key()])
+  absent$middle_initial <- rep(NA_character_, nrow(absent))
+  unique(rbind(rows[key()], absent))
+}
+
+# Use employee numbers to verify aliases and to separate confirmed namesakes.
+# Supplemental UID disagreements put a profile under review, but those IDs
+# alone cannot establish a linkage. A reviewed registry can bind observed
+# aliases to the original UID when identifying attributes are corrected.
+resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash) {
+  employees <- known(clear$employee)
+  disputed <- length(known(supplemental$supplemental)) > 1L
+  registered <- known(registry$uid)
+  exact_employee <- lapply(aliases$middle_initial, function(middle) {
+    if (is.na(middle)) employees else known(clear$employee[clear$middle_initial == middle])
+  })
+  exact_registry <- lapply(aliases$middle_initial, function(middle) {
+    known(registry$uid[registry$middle_initial %in% middle])
+  })
+
+  if (any(clear$registry_conflict)) {
+    return(status(aliases, NA_character_, "conflicting_registry"))
+  }
+  employee_uid <- function(employee) {
+    anchored <- known(clear$anchor_uid[clear$employee == employee])
+    if (length(anchored)) anchored else hash("profile", anchor)
+  }
+
+  middle_tokens <- known(aliases$middle_initial)
+  employee_middles <- known(clear$middle_initial)
+  registry_middles <- known(registry$middle_initial)
+  single_reviewed <- length(registered) == 1L && all(middle_tokens %in% registry_middles)
+  single_verified <- length(employees) == 1L && all(middle_tokens %in% employee_middles)
+  if (!disputed && length(employees) < 2L && length(registered) < 2L &&
+      (length(middle_tokens) < 2L || single_reviewed || single_verified)) {
+    uid <- if (length(registered)) registered else if (length(employees)) {
+      employee_uid(employees)
+    } else {
+      hash("profile", anchor)
+    }
+    reason <- if (length(registered)) "registered_alias" else if (length(employees)) {
+      "clear_employee"
+    } else {
+      "officer_profile"
+    }
+    reasons <- rep(reason, nrow(aliases))
+    if (length(middle_tokens)) reasons[is.na(aliases$middle_initial)] <- "missing_middle_initial"
+    return(status(aliases, uid, reasons))
+  }
+
+  # Registry aliases and a uniquely identified employee can resolve an exact
+  # nonblank middle token. A missing token cannot distinguish namesakes.
+  reason <- if (disputed) "supplemental_roster_collision" else "conflicting_middle_initial"
+  if (length(employees) > 1L) reason <- "conflicting_clear_employees"
+  if (length(registered) > 1L) reason <- "conflicting_registry"
+  uid <- rep(NA_character_, nrow(aliases))
+  reasons <- rep(reason, nrow(aliases))
+  for (i in which(!is.na(aliases$middle_initial))) {
+    candidates <- exact_employee[[i]]
+    reviewed <- exact_registry[[i]]
+    if (length(candidates) > 1L || length(reviewed) > 1L) next
+    if (length(reviewed) == 1L) {
+      uid[i] <- reviewed
+      reasons[i] <- "registered_alias"
+    } else if (length(candidates) == 1L && (!disputed || length(employees) > 1L)) {
+      uid[i] <- employee_uid(candidates)
+      reasons[i] <- "clear_employee"
+    }
+  }
+  # Mixed registry and CLEAR evidence can jointly establish that all
+  # nonblank variants describe one UID.
+  identified <- uid[!is.na(aliases$middle_initial)]
+  if (!disputed && length(employees) < 2L && length(registered) < 2L &&
+      length(identified) && all(!is.na(identified)) && length(unique(identified)) == 1L) {
+    uid[is.na(aliases$middle_initial)] <- identified[1]
+    reasons[is.na(aliases$middle_initial)] <- "missing_middle_initial"
+  }
+  status(aliases, uid, reasons)
+}
+
+group_rows <- function(rows, columns) {
+  split(seq_len(nrow(rows)), tuple(rows, columns))
+}
+
+lookup_groups <- function(groups, keys) {
+  unname(groups)[match(keys, names(groups))]
+}
+
+repeated <- function(values) unique(values[duplicated(values)])
+
+# A CLEAR number can justify a namesake split or connect verified aliases
+# across profiles. Keep the ordinary natural-profile anchor when CLEAR only
+# corroborates one otherwise uncontested profile.
+anchor_clear <- function(clear, registry, hash) {
+  keys <- tuple(clear, profile)
+  pairs <- unique(data.frame(profile = keys, employee = clear$employee))
+  split <- pairs$employee[pairs$profile %in% repeated(pairs$profile)]
+  linked <- repeated(pairs$employee)
+  anchored <- unique(c(split, linked))
+  assigned <- vapply(anchored, function(id) hash("clear", id), character(1))
+  clear$anchor_uid <- unname(assigned[match(clear$employee, anchored)])
+
+  clear_key <- data.frame(alias = tuple(clear, key()), employee = clear$employee)
+  registry_key <- data.frame(alias = tuple(registry, key()), uid = registry$uid)
+  # An exact alias shared by multiple employee numbers cannot bind any of them.
+  clear_key <- clear_key[!clear_key$alias %in% repeated(clear_key$alias), ]
+  bindings <- unique(merge(clear_key, registry_key, by = "alias")[c("employee", "uid")])
+  conflict <- unique(c(
+    repeated(bindings$employee),
+    bindings$employee[bindings$uid %in% repeated(bindings$uid)]
+  ))
+  registered <- match(clear$employee, bindings$employee)
+  use_registry <- !is.na(registered)
+  clear$anchor_uid[use_registry] <- bindings$uid[registered[use_registry]]
+  clear$registry_conflict <- clear$employee %in% conflict
+  clear
+}
+
+complete_profiles <- function(rows) rows[stats::complete.cases(rows[profile]), , drop = FALSE]
+
+resolve_no_year <- function(rows, candidates, registry) {
+  years <- known(candidates$yob)
+  if (length(years) > 1L) return(status(rows, NA_character_, "multiple_birth_years"))
+  # A reviewed exact alias can support an undated record when the registry
+  # itself declares a missing birth year.
+  reviewed <- unique(registry[is.na(registry$yob), c("middle_initial", "uid"), drop = FALSE])
+  if (!length(years)) {
+    output <- status(rows, NA_character_, "missing_birth_year")
+  } else {
+    undated <- candidates
+    undated$yob <- NA_integer_
+    m <- match(tuple(rows, key()), tuple(undated, key()))
+    uid <- candidates$uid[m]
+    reason <- ifelse(
+      is.na(m), "conflicting_middle_initial",
+      ifelse(is.na(uid), candidates$uid_reason[m], "unique_birth_year")
+    )
+    output <- status(rows, uid, reason)
+  }
+  for (i in seq_len(nrow(rows))) {
+    ids <- known(reviewed$uid[reviewed$middle_initial %in% rows$middle_initial[i]])
+    if (length(ids) > 1L || (!is.na(output$uid[i]) && length(ids) && output$uid[i] != ids)) {
+      output[i, ] <- status(rows[i, ], NA_character_, "conflicting_registry")
+    } else if (length(ids) == 1L && output$uid_status[i] != "ambiguous") {
+      output[i, ] <- status(rows[i, ], ids, "registered_alias")
+    }
+  }
+  output
+}
+
+#' Generate a private officer lookup from staged aliases and explicit evidence.
+#' The key file must remain fixed across builds. The registry is a read-only
+#' input that can preserve an issued UID for a reviewed corrected alias.
+#' @export
+generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
+                         uid_key_path = "private/officer-uid.key", registry_path = NULL) {
+  hash <- uid_hasher(uid_key_path)
+  observed <- collect_key(paths)
+  incomplete <- !stats::complete.cases(observed[name_date])
+  clear <- clear_evidence(clear_path)
+  clear <- complete_profiles(clear[!is.na(clear$employee), , drop = FALSE])
+  supplemental <- supplemental_evidence(supplemental_path)
+  supplemental <- complete_profiles(supplemental[!is.na(supplemental$supplemental), , drop = FALSE])
+  registry <- registry_evidence(registry_path)
+  active <- unique(rbind(observed[!incomplete, ], registry[key()]))
+  clear <- clear[tuple(clear, name_date) %in% tuple(active, name_date), , drop = FALSE]
+  dated <- with_missing_middle(unique(rbind(complete_profiles(active), clear[key()])))
+  dated_keys <- tuple(dated, profile)
+  dated_registry <- complete_profiles(registry)
+  clear <- anchor_clear(clear, dated_registry, hash)
+  clear_keys <- tuple(clear, profile)
+  supplemental_keys <- tuple(unique(supplemental[c(profile, "supplemental")]), profile)
+  registry_keys <- tuple(dated_registry, profile)
+  nonblank <- dated_keys[!is.na(dated$middle_initial)]
+  complex <- dated_keys %in% c(
+    repeated(nonblank), repeated(supplemental_keys), registry_keys,
+    clear_keys[!is.na(clear$anchor_uid) | clear$registry_conflict]
+  )
+  ordinary <- dated[!complex, , drop = FALSE]
+  ordinary_keys <- dated_keys[!complex]
+  anchors <- unique(ordinary_keys)
+  uids <- vapply(anchors, function(anchor) hash("profile", anchor), character(1))
+  reason <- ifelse(ordinary_keys %in% clear_keys, "clear_employee", "officer_profile")
+  reason[is.na(ordinary$middle_initial) & ordinary_keys %in% nonblank] <- "missing_middle_initial"
+  matched <- status(ordinary, uids[match(ordinary_keys, anchors)], reason)
+
+  complex_aliases <- dated[complex, , drop = FALSE]
+  groups <- group_rows(complex_aliases, profile)
+  clear_groups <- lookup_groups(group_rows(clear, profile), names(groups))
+  supplemental_groups <- lookup_groups(group_rows(supplemental, profile), names(groups))
+  registry_groups <- lookup_groups(group_rows(dated_registry, profile), names(groups))
+  parts <- lapply(seq_along(groups), function(i) {
+    resolve_profile(
+      complex_aliases[groups[[i]], , drop = FALSE],
+      clear[clear_groups[[i]], , drop = FALSE],
+      supplemental[supplemental_groups[[i]], , drop = FALSE],
+      dated_registry[registry_groups[[i]], , drop = FALSE],
+      names(groups)[i], hash
+    )
+  })
+  matched <- do.call(rbind, c(list(matched), parts))
+  unresolved <- status(observed[incomplete, ], NA_character_, "incomplete_officer_key")
+  undated <- active[is.na(active$yob), ]
+  undated_groups <- group_rows(undated, name_date)
+  candidates <- lookup_groups(group_rows(matched, name_date), names(undated_groups))
+  reviews <- lookup_groups(group_rows(registry[is.na(registry$yob), , drop = FALSE], name_date), names(undated_groups))
+  undated_registry <- registry[is.na(registry$yob), , drop = FALSE]
+  fallback <- lapply(seq_along(undated_groups), function(i) {
+    resolve_no_year(
+      undated[undated_groups[[i]], , drop = FALSE],
+      matched[candidates[[i]], , drop = FALSE],
+      undated_registry[reviews[[i]], , drop = FALSE]
+    )
+  })
+  result <- do.call(rbind, c(list(matched, unresolved), fallback))
+  pl$DataFrame(
+    !!!as.list(result), .schema_overrides = list(uid_status = pl$String)
+  )$
+    lazy()$
+    with_columns(pl$col("appointed")$dt$year()$cast(pl$Int32)$alias("appointed_year"))$
+    sort(key())
+}

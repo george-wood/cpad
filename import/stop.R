@@ -2,10 +2,11 @@
 
 box::use(
   polars[pl],
-  proc/utility[rename_aliased, data_files, assert_low_drop]
+  proc/utility[rename_aliased, data_files, assert_low_drop, expand_officer_roles]
 )
 
 #' Path to data
+#' @export
 path <- function() {
   list(
     p646845 = data_files("isr")
@@ -424,60 +425,14 @@ query <- function() {
     )
 }
 
-#' Melt the officer information, pivot by role, and rejoin
+#' Emit officers from the same CSV record as the stop details.
 #' @export
 melt <- function(q) {
-  new_names <- unname(unlist(alias()))
-  role_cols <- grep("\\.", new_names, value = TRUE)
-  base_cols <- grep("\\.", new_names, invert = TRUE, value = TRUE)
-
-  q$
-    select(
-      base_cols
-    )$
-    join(
-      other =
-        q$
-        unpivot(
-          index = "uid_contact",
-          on = role_cols
-        )$
-        with_columns(
-          pl$col("variable")$str$split_exact(by = ".", 1)
-        )$
-        unnest(
-          "variable"
-        )$
-        collect()$
-        pivot(
-          index = c("uid_contact", "field_0"),
-          on = "field_1",
-          values = "value",
-          aggregate_function = pl$element()$first()
-        )$
-        rename(
-          field_0 = "role"
-        )$
-        with_columns(
-          pl$
-            col("^.*appointed$")$
-            str$to_date(
-              format = "%Y/%m/%d",
-              strict = FALSE
-            ),
-          pl$
-            col("yob")$
-            cast(pl$Int32)
-        )$
-        lazy(),
-      how = "left",
-      on = "uid_contact"
-    )$
-    # Drop empty role rows (stops with only a primary officer still emit
-    # `second`/`supervisor` rows with every officer field null after the
-    # pivot; those rows are structurally unmatchable and not useful
-    # downstream).
-    filter(pl$col("last_name")$is_not_null())
+  expand_officer_roles(q, unname(unlist(alias())))$
+    with_columns(
+      pl$col("appointed")$str$to_date(format = "%Y/%m/%d", strict = FALSE),
+      pl$col("yob")$cast(pl$Int32)
+    )
 }
 
 #' Wrapper to scan the data, apply schema, and wrangle. Canary on the

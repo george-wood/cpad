@@ -10,6 +10,7 @@ box::use(
 #'   p456632 - later release overlapping p061715; LAST_NME / AWARD_ID.
 #'   p506887 - 2017-2018 release; AWARDEE_* columns, AWARD_REF_NUMBER.
 #'   p583900 - 2018+ release; AWARDEE_* columns, ISO dates, REQ_NAME.
+#' @export
 path <- function() {
   list(
     p061715 = data_files("award/p061715"),

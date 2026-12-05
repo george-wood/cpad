@@ -2,10 +2,12 @@
 
 box::use(
   polars[pl],
+  proc/assignment_id[assert_compatible, fingerprint, one_payload],
   proc/utility[scan_aliased, data_files]
 )
 
 #' Path to data
+#' @export
 path <- function() {
   list(
     p602033 = data_files("assignment/p602033")
@@ -68,10 +70,24 @@ alias <- function() {
   )
 }
 
-#' Scan csv with schema, wrangle, and create identifier
+#' Scan the assignment release and preserve each staged payload once.
+#' Source row numbers are one-based CSV records, excluding the header.
 #' @export
-build <- function() {
-  scan_aliased(path()$p602033, get_schema(), alias())$
+build <- function(source = path()$p602033) {
+  assert_compatible()
+  aliases <- alias()
+  schema <- get_schema()
+  released <- lapply(as.character(source), function(file) {
+    scan_aliased(file, schema, aliases, row_index_name = "source_row",
+                 row_index_offset = 1L)$
+      with_columns(pl$lit(file)$alias("source_file"))
+  })
+  modifier_cols <- c("modified_by_last", "modified_by_first", "modified_date")
+  payload_cols <- setdiff(unlist(aliases, use.names = FALSE), modifier_cols)
+  payload <- pl$struct(!!!payload_cols)
+  source_row <- pl$struct("source_file", "source_row", !!!modifier_cols)
+
+  pl$concat(!!!released)$
     with_columns(
       pl$
         col("appointed")$
@@ -107,23 +123,17 @@ build <- function() {
           pl$col("dt_end")
         )
     )$
-    drop(
-      pl$col("^modified_.*$")
+    with_columns(fingerprint(payload, "assignment-row-v1")$alias("assignment_row_id"))$
+    group_by("assignment_row_id")$
+    agg(
+      payload$first()$alias("payload"),
+      payload$n_unique()$alias(".payload_count"),
+      source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows")
     )$
-    unique()$
-    sort(
-      c("dt_start", "dt_end",
-        "date", "star", "unit", "watch", "beat",
-        "absence_code", "last_name", "first_name", "middle_initial",
-        "vehicle", "rank", "gender", "race", "yob", "appointed",
-        "present_for_duty", "absence_description"),
-      nulls_last = TRUE
-    )$
-    with_row_index(
-      "aid"
-    )$
+    filter(one_payload(pl$col(".payload_count")))$
+    drop(".payload_count")$
+    unnest("payload")$
     with_columns(
-      pl$col("aid")$cast(pl$String)$str$zfill(8),
       pl$col("date")$sub(pl$col("appointed"))$dt$total_days()$alias("tenure")
     )
 }

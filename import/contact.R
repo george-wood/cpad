@@ -1,21 +1,20 @@
 '.__module__.'
 
 box::use(
+  fs[path_rel],
   polars[pl],
-  proc/utility[scan_aliased, data_files, assert_low_drop]
+  proc/utility[scan_aliased, data_files, assert_low_drop, expand_officer_roles]
 )
 
+packet_path <- "contact/p058306"
+
 #' Path to data
+#' @export
 path <- function() {
   list(
-    p058306 = data_files("contact/p058306")
+    p058306 = data_files(packet_path)
   )
 }
-
-#' Years covered by each CSV header convention. Split by filename year
-#' because the schema changes between files but is stable within each.
-legacy_years <- c(2012, 2013)
-modern_years <- c(2014, 2015)
 
 #' Legacy (2012/2013) schema: UPPERCASE column names with spaces/periods.
 schema_legacy <- function() {
@@ -173,63 +172,40 @@ alias_modern_2015 <- function() {
 #' modern both map to the same canonical names.
 alias <- function() c(alias_legacy(), alias_modern())
 
-#' Split source paths by header convention. Uses the filename year.
-#' 2015 is its own group because of the FirstPORace/FirtsPORace typo.
-split_sources <- function() {
-  files <- path()$p058306
-  year <- as.integer(sub(".*_([0-9]{4})\\.csv$", "\\1", files))
-  list(
-    legacy = files[year %in% legacy_years],
-    modern_2014 = files[year == 2014L],
-    modern_2015 = files[year == 2015L]
-  )
-}
-
-#' Read the data, apply schema, and rough-wrangle into canonical columns.
-#' Scans each header-convention group independently then diagonal-concats.
+#' Read each file using its header convention. The packet-relative path and
+#' 1-based CSV record number distinguish even identical cards.
 #' @export
-query <- function() {
-  src <- split_sources()
+query <- function(files = path()$p058306, packet_root = file.path("raw", packet_path)) {
+  year <- sub(".*_([0-9]{4})\\.csv$", "\\1", basename(files))
+  conventions <- list(
+    "2012" = list(schema_legacy, alias_legacy),
+    "2013" = list(schema_legacy, alias_legacy),
+    "2014" = list(schema_modern, alias_modern),
+    "2015" = list(schema_modern_2015, alias_modern_2015)
+  )
+  stopifnot(length(files) > 0L, all(year %in% names(conventions)))
 
-  lfs <- list()
-  if (length(src$legacy)) {
-    lfs$legacy <- scan_aliased(
-      src$legacy,
-      schema_legacy(),
-      alias_legacy(),
-      missing_columns = "insert"
-    )
-  }
-  if (length(src$modern_2014)) {
-    lfs$modern_2014 <- scan_aliased(
-      src$modern_2014,
-      schema_modern(),
-      alias_modern(),
-      missing_columns = "insert"
-    )
-  }
-  if (length(src$modern_2015)) {
-    lfs$modern_2015 <- scan_aliased(
-      src$modern_2015,
-      schema_modern_2015(),
-      alias_modern_2015(),
-      missing_columns = "insert"
-    )
-  }
-  stopifnot(length(lfs) > 0L)
-
-  unified <- if (length(lfs) == 1L) {
-    lfs[[1]]
-  } else {
-    pl$concat(!!!lfs, how = "diagonal")
-  }
-
-  unified$
-    with_row_index(
-      "uid_contact"
+  scans <- Map(function(file, convention) {
+    scan_aliased(
+      file,
+      convention[[1]](),
+      convention[[2]](),
+      missing_columns = "insert",
+      row_index_name = "source_row",
+      row_index_offset = 1L
     )$
+      with_columns(
+        pl$concat_str(
+          pl$lit(paste0("p058306/", path_rel(file, start = packet_root))),
+          pl$col("source_row"),
+          separator = ":"
+        )$alias("uid_contact")
+      )$
+      drop("source_row")
+  }, files, conventions[year])
+
+  pl$concat(!!!scans, how = "diagonal")$
     with_columns(
-      pl$concat_str(pl$lit("c"), "uid_contact")$alias("uid_contact"),
       pl$concat_str("dt", "date")
     )$
     with_columns(
@@ -264,45 +240,10 @@ query <- function() {
     )
 }
 
-#' Melt the officer information, pivot by role, and rejoin.
+#' Emit one row per populated officer role.
 #' @export
 melt <- function(q) {
-  new_names <- unname(unlist(alias()))
-  role_cols <- grep("\\.", new_names, value = TRUE)
-  base_cols <- grep("\\.", new_names, invert = TRUE, value = TRUE)
-
-  q$
-    select(
-      "uid_contact",
-      base_cols
-    )$
-    join(
-      other =
-        q$
-        unpivot(
-          index = "uid_contact",
-          on = role_cols
-        )$
-        with_columns(
-          pl$col("variable")$str$split_exact(by = ".", 1)
-        )$
-        unnest(
-          "variable"
-        )$
-        collect()$
-        pivot(
-          index = c("uid_contact", "field_0"),
-          on = "field_1",
-          values = "value",
-          aggregate_function = pl$element()$first()
-        )$
-        rename(
-          field_0 = "role"
-        )$
-        lazy(),
-      how = "left",
-      on = "uid_contact"
-    )$
+  expand_officer_roles(q, c("uid_contact", unname(unlist(alias()))))$
     with_columns(
       pl$col("dt")$dt$year()$
         sub(pl$col("age")$cast(pl$Int32))$
@@ -310,11 +251,7 @@ melt <- function(q) {
         cast(pl$Int32)$
         alias("yob_lower")
     )$
-    drop("age")$
-    # Drop empty role rows (contacts with only a primary officer still
-    # emit a `second` row with every officer field null after the pivot;
-    # those rows are structurally unmatchable and not useful downstream).
-    filter(pl$col("last_name")$is_not_null())
+    drop("age")
 }
 
 #' Wrapper: scan, wrangle, and assert we didn't silently drop a pile of

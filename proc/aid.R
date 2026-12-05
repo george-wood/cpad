@@ -2,174 +2,141 @@
 
 box::use(
   polars[pl],
-  testthat[expect_equal],
-  cli[cli_alert_info]
+  proc/assignment_id[assert_compatible, fingerprint, one_payload]
 )
 
-#' Join AID to events via per-pfd-class bidirectional asof.
+#' Add analytical assignment IDs after officer resolution.
 #'
-#' For every event we look for shifts held by the same officer that
-#' cover the event under one of two windows around each shift's
-#' interval [dt_start, dt_end]:
-#'
-#'   strict:  [dt_start - 1h, dt_end + 1h]
-#'   loose:   [dt_start - 1h, dt_end + 3h]
-#'
-#' Events that fall in neither window of any shift get aid = null
-#' (no nearest-neighbor attach beyond the loose window).
-#'
-#' Two passes are run, one per `present_for_duty` class. Within a pass,
-#' the closer of the backward and forward asof candidates wins; across
-#' passes, the pfd=TRUE result is preferred whenever it found anything,
-#' so a present_for_duty shift beats a not-present shift wherever both
-#' would cover the event.
-#'
-#' `strict` flag is TRUE iff the picked shift covers the event under
-#' the strict window, FALSE under loose-only, null when aid is null.
+#' Each released variant retains its row ID and source references. Only the
+#' resolved UID and operational shift fields define the analytical ID.
 #' @export
-join_asof <- function(
-  db,
-  validate = TRUE,
-  assignment_path = "db/assignment.parquet"
-) {
-  a <- assignment_path
+assign <- function(assignments) {
+  assert_compatible()
+  payload <- pl$struct(
+    pl$col("uid")$cast(pl$String),
+    pl$col("date")$cast(pl$Date),
+    pl$col("dt_start")$dt$epoch("us"),
+    pl$col("dt_end")$dt$epoch("us"),
+    pl$col("unit")$cast(pl$String),
+    pl$col("watch")$cast(pl$String),
+    pl$col("beat")$cast(pl$String),
+    pl$col("vehicle")$cast(pl$String),
+    pl$col("present_for_duty")$cast(pl$Boolean),
+    pl$col("absence_code")$cast(pl$String)
+  )
+  has_uid <- pl$col("uid")$is_not_null()
+  aid <- pl$when(has_uid)$then(fingerprint(payload, "aid-v1"))
+  payload_count <- pl$when(has_uid)$then(payload$n_unique()$over("aid"))$
+    otherwise(1L)
 
-  asg_base <- pl$scan_parquet(a)$select(
-    "aid", "uid", "dt_start", "dt_end", "present_for_duty"
-  )$drop_nulls("dt_start")$
-    filter(pl$col("dt_start")$lt(pl$col("dt_end")))$
-    unique()
-
-  events <- pl$scan_parquet(db)$sort("uid", "dt")
-
-  # One asof pass against shifts of a given pfd-class. Adds three
-  # columns named with the supplied suffix:
-  #   aid_<sfx>     matched shift's aid (or null)
-  #   strict_<sfx>  TRUE if event is in strict window, FALSE if in
-  #                 loose-only band, null if no match
-  #   gap_<sfx>     distance to picked shift in seconds (null if no
-  #                 match) — kept around so the diagnostic / debugging
-  #                 surface has it; dropped before returning.
-  pass <- function(lf, pfd, sfx) {
-    asg <- asg_base$
-      filter(pl$col("present_for_duty")$eq(pfd))$
-      drop("present_for_duty")$
-      sort("uid", "dt_start")
-
-    sh_b <- asg$rename(aid = "aid_b", dt_start = "ds_b", dt_end = "de_b")
-    sh_f <- asg$rename(aid = "aid_f", dt_start = "ds_f", dt_end = "de_f")
-
-    # Tolerance must cover (max shift length + 3h post-shift slack) on
-    # the backward side so an event in a shift's loose tail is still
-    # within reach. 30h is comfortable; the window check below is what
-    # actually enforces the cutoff.
-    j <- lf$
-      join_asof(
-        other = sh_b,
-        left_on = "dt", right_on = "ds_b",
-        strategy = "backward", by = "uid", tolerance = "30h"
-      )$
-      join_asof(
-        other = sh_f,
-        left_on = "dt", right_on = "ds_f",
-        strategy = "forward", by = "uid", tolerance = "30h"
+  # Keep source locations public. The raw stage retains the modifiers.
+  if ("assignment_source_rows" %in% names(assignments)) {
+    source_fields <- pl$element()$struct
+    assignments <- assignments$with_columns(
+      pl$col("assignment_source_rows")$list$eval(
+        pl$struct(source_fields$field("source_file"), source_fields$field("source_row"))
       )
-
-    # Distance from event.dt to each candidate shift's interval, in s.
-    # Backward shift: 0 if event in [ds_b, de_b], else dt - de_b.
-    # Forward shift: ds_f - dt (always positive; forward shifts are by
-    # construction in the future, so never containing).
-    gap_b <- pl$when(pl$col("dt")$le(pl$col("de_b")))$
-      then(pl$lit(0L)$cast(pl$Int64))$
-      otherwise(pl$col("dt")$sub(pl$col("de_b"))$dt$total_seconds())
-    gap_f <- pl$col("ds_f")$sub(pl$col("dt"))$dt$total_seconds()
-
-    # Window membership.
-    #   backward: ds_b <= dt is guaranteed by the asof, so the left
-    #     edge (ds_b - 1h) is auto-satisfied; we just check the right
-    #     edge against gap_b.
-    #   forward: ds_f >= dt is guaranteed; the right edge (de_f + ...)
-    #     is auto-satisfied; we check the left edge (ds_f - dt <= 1h).
-    #     Pre-shift events have the same -1h padding under both
-    #     windows, so a forward match is always strict.
-    in_strict_b <- gap_b$le(3600L)
-    in_loose_b  <- gap_b$le(3L * 3600L)
-    in_strict_f <- gap_f$le(3600L)
-    in_loose_f  <- in_strict_f
-
-    valid_b <- pl$col("ds_b")$is_not_null() & in_loose_b
-    valid_f <- pl$col("ds_f")$is_not_null() & in_loose_f
-
-    # Pick the side with the smaller gap. Tie -> backward (arbitrary
-    # but stable; gap_b == gap_f == 0 can only happen when the event
-    # is on the boundary of two adjacent shifts).
-    pick_b <- valid_b & (valid_f$not() | gap_b$le(gap_f))
-    pick_f <- valid_f & valid_b$not() | (valid_f & valid_b & gap_f$lt(gap_b))
-
-    aid <- pl$when(pick_b)$then(pl$col("aid_b"))$
-      when(pick_f)$then(pl$col("aid_f"))
-    strict <- pl$when(pick_b)$then(in_strict_b)$
-      when(pick_f)$then(in_strict_f)
-    gap <- pl$when(pick_b)$then(gap_b)$
-      when(pick_f)$then(gap_f)
-
-    j$with_columns(
-      aid$alias(paste0("aid_", sfx)),
-      strict$alias(paste0("strict_", sfx)),
-      gap$alias(paste0("gap_", sfx))
-    )$drop("aid_b", "aid_f", "ds_b", "de_b", "ds_f", "de_f")
-  }
-
-  joined <- pass(pass(events, TRUE, "T"), FALSE, "F")
-
-  # Combine: prefer pfd=TRUE result if it found anything.
-  picked <- joined$with_columns(
-    pl$coalesce("aid_T", "aid_F")$alias("aid"),
-    pl$when(pl$col("aid_T")$is_not_null())$
-      then(pl$col("strict_T"))$
-      otherwise(pl$col("strict_F"))$
-      alias("strict")
-  )$drop(
-    "aid_T", "aid_F", "strict_T", "strict_F", "gap_T", "gap_F"
-  )
-
-  # Panel-denominator match rate: aid non-null among in-bounds events
-  # with uid. Strict share is conditional on having an aid.
-  lo <- as.data.frame(
-    pl$scan_parquet(a)$select(pl$min("dt_start"))$collect()
-  )[[1]]
-  hi <- as.data.frame(
-    pl$scan_parquet(a)$select(pl$max("dt_end"))$collect()
-  )[[1]]
-
-  panel <- picked$filter(
-    pl$col("uid")$is_not_null() &
-      pl$col("dt")$is_between(lo, hi)
-  )
-
-  stats <- as.data.frame(
-    panel$select(
-      (pl$col("aid")$is_not_null()$cast(pl$Float32)$sum() / pl$len())$
-        alias("match_rate"),
-      (pl$col("strict")$fill_null(FALSE)$cast(pl$Float32)$sum() /
-         pl$col("aid")$is_not_null()$cast(pl$Float32)$sum())$
-        alias("strict_of_matched")
-    )$collect()
-  )
-
-  cli_alert_info(
-    "Panel AID match rate: {.val {round(100 * stats$match_rate, 1)}}% \\
-    (of matches, strict: {.val {round(100 * stats$strict_of_matched, 1)}}%)"
-  )
-
-  event <- picked$sort("dt")
-
-  if (validate) {
-    expect_equal(
-      as.data.frame(pl$scan_parquet(db)$select(pl$len())$collect())[[1]],
-      as.data.frame(event$select(pl$len())$collect())[[1]]
     )
   }
+  assignments$
+    with_columns(aid$alias("aid"))$
+    filter(one_payload(payload_count))$
+    with_columns(
+      pl$when(has_uid)$then(pl$col("assignment_row_id")$n_unique()$over("aid"))$
+        alias("aid_variant_count"),
+      pl$when(has_uid)$then(pl$col("star")$n_unique()$over("aid")$gt(1L))$
+        alias("aid_badge_ambiguous")
+    )
+}
 
-  event
+#' Link events to eligible assignments for the resolved officer.
+#'
+#' Check every positive-duration shift whose buffered interval contains the
+#' event. The loose interval adds one hour before and three hours after the
+#' shift. The strict interval adds one hour at each end. Within the preferred
+#' duty class, minimize distance to the unbuffered shift interval. Shifts
+#' with missing duty status are ineligible. Ties across distinct AIDs remain
+#' unresolved. Multiple released variants of one AID count once.
+#' @export
+join_asof <- function(db, validate = TRUE,
+                      assignment_path = "db/assignment.parquet") {
+  hour_us <- 3600 * 1000000
+  loose_us <- 3 * hour_us
+  day_us <- pl$lit(24 * hour_us)$cast(pl$Int64)
+  duty_penalty <- pl$lit(loose_us + 1)$cast(pl$Int64)
+
+  events <- pl$scan_parquet(db)
+  event_dt <- pl$col("dt")
+  dt_us <- event_dt$dt$epoch("us")
+  start <- pl$col("dt_start")$dt$epoch("us")
+  end <- pl$col("dt_end")$dt$epoch("us")
+  window_start <- start$sub(pl$lit(hour_us)$cast(pl$Int64))
+  window_end <- end$add(pl$lit(loose_us)$cast(pl$Int64))
+
+  # Bucket by officer and UTC calendar day to avoid comparing each event
+  # with an officer's full assignment history. Shifts are copied into each
+  # day touched by their buffered interval, including overnight shifts.
+  candidates <- pl$scan_parquet(assignment_path)$
+    select("aid", "uid", "dt_start", "dt_end", "present_for_duty")$
+    drop_nulls(c("aid", "uid", "dt_start", "dt_end", "present_for_duty"))$
+    filter(start$lt(end))$
+    unique()$
+    with_columns(
+      pl$int_ranges(
+        window_start$floordiv(day_us),
+        window_end$floordiv(day_us)$add(1L)
+      )$alias(".aid_day")
+    )$
+    explode(".aid_day", empty_as_null = FALSE)
+
+  # Compare each officer-time pair once. Joining back on the pair keeps
+  # all event rows, including repeated observations and incomplete keys.
+  keys <- c("uid", "dt")
+  eligible <- events$
+    select(!!!keys)$
+    drop_nulls(!!!keys)$
+    unique()$
+    with_columns(dt_us$floordiv(day_us)$alias(".aid_day"))$
+    join(candidates, on = c("uid", ".aid_day"), how = "inner")$
+    filter(
+      dt_us$ge(window_start) & dt_us$le(window_end)
+    )
+
+  gap <- pl$max_horizontal(
+    start$sub(dt_us),
+    dt_us$sub(end),
+    pl$lit(0L)
+  )
+  # All eligible gaps are at most three hours. This penalty makes the
+  # rank lexicographic by duty class and then by distance.
+  penalty <- pl$col("present_for_duty")$not()$cast(pl$Int64)$
+    mul(duty_penalty)
+  rank <- pl$col(".aid_rank")
+  winners <- pl$col("aid")$filter(rank$eq(rank$min()))
+  chosen <- eligible$
+    with_columns(gap$add(penalty)$alias(".aid_rank"))$
+    group_by(!!!keys)$
+    agg(
+      winners$first()$alias("aid"),
+      winners$n_unique()$alias("aid_candidate_count"),
+      rank$min()$mod(duty_penalty)$le(hour_us)$alias("strict")
+    )
+
+  matched <- pl$col("aid_candidate_count")$eq(1L)
+  events$
+    join(chosen, on = keys, how = "left", validate = if (validate) "m:1" else "m:m")$
+    with_columns(
+      pl$when(matched)$then(pl$col("aid"))$alias("aid"),
+      pl$when(matched)$then(pl$col("strict"))$alias("strict"),
+      pl$col("aid_candidate_count")$fill_null(0L)
+    )$
+    with_columns(
+      pl$when(pl$col("uid")$is_null())$then(pl$lit("unresolved_uid"))$
+        when(event_dt$is_null())$then(pl$lit("missing_event_time"))$
+        when(pl$col("aid_candidate_count")$eq(0L))$then(pl$lit("no_eligible_assignment"))$
+        when(pl$col("aid_candidate_count")$gt(1L))$then(pl$lit("ambiguous_assignment"))$
+        when(pl$col("strict"))$then(pl$lit("matched_strict"))$
+        otherwise(pl$lit("matched_loose"))$alias("aid_match_status")
+    )$
+    sort("dt")
 }

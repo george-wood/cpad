@@ -11,13 +11,13 @@ box::use(
 #' `ls("arrest/p701162")` in an import module looked like an R primitive.
 #' @export
 data_files <- function(path, reg = "\\.csv$",
-                       base = "~/Documents/data/cpd/", ...) {
-  dir_ls(
-    path    = paste0(base, path),
-    regexp  = reg,
+                       base = "raw", ...) {
+  sort(dir_ls(
+    path = file.path(base, path),
+    regexp = reg,
     recurse = TRUE,
     ...
-  )
+  ), method = "radix")
 }
 
 #' Rename `lf`'s columns per `alias`, dropping entries whose old names are
@@ -43,6 +43,29 @@ scan_aliased <- function(source, schema, alias, ...) {
     ...
   )
   rename_aliased(lf, alias)
+}
+
+#' Expand dotted officer aliases into one row per populated role.
+#' @export
+expand_officer_roles <- function(lf, columns) {
+  columns <- unique(columns)
+  role_cols <- columns[grepl(".", columns, fixed = TRUE)]
+  base_cols <- setdiff(columns, role_cols)
+  roles <- unique(sub("\\..*$", "", role_cols))
+
+  role_frames <- lapply(roles, function(role) {
+    prefix <- paste0(role, ".")
+    source_cols <- role_cols[startsWith(role_cols, prefix)]
+    role_fields <- unname(Map(
+      function(source, name) pl$col(source)$alias(name),
+      source_cols,
+      substring(source_cols, nchar(prefix) + 1L)
+    ))
+    lf$select(base_cols, pl$lit(role)$alias("role"), !!!role_fields)
+  })
+
+  pl$concat(!!!role_frames, how = "vertical")$
+    filter(pl$col("last_name")$is_not_null())
 }
 
 #' Apply a `should rarely fire` filter and warn if the dropout rate
