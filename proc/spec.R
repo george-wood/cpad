@@ -2,9 +2,10 @@
 
 #' Shared source specifications for the CPAD pipeline. Single source of
 #' truth for: the set of sources, each source's join kind, its join
-#' key columns, whether it gets an event (AID) or shift stage, where
-#' each of its stage outputs lives on disk, the row order of each
-#' output file, and each source's identifier and unique key.
+#' key columns, whether it gets an event (AID) or shift stage, whether
+#' exact repeats are dropped, where each of its stage outputs lives on
+#' disk, the row order of each output file, and each source's identifier
+#' and unique key.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -26,6 +27,12 @@ box::use(
 #'   shift    logical, optional (default FALSE). Whether the keyed stage is
 #'            collapsed to one row per AID in a final shift stage. That stage
 #'            has one row per non-null `aid` plus the rows without one.
+#'   distinct logical, optional (default FALSE). Whether exact repeats are
+#'            dropped (`proc/repeats.R`). The raw stage keeps one copy of
+#'            each set of source rows that are identical in every column.
+#'            The keyed stage keeps one copy of each set of identical rows
+#'            with a non-null `uid`, before AID linkage. Rows with a null
+#'            `uid` are all kept.
 #'   order    character vector. Leading sort key of the final table.
 #'   stages   named list, optional. Leading sort keys of intermediate stage
 #'            files ("raw", "keyed") that differ from `order`, usually
@@ -39,16 +46,17 @@ box::use(
 #'            raw, keyed and event stages, with nulls comparing equal.
 #'            Declared only where it holds.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
-#' checks `id` and `unique` in the built files.
+#' checks `id`, `unique` and `distinct` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
   # Arrest, force, stop and warrant have several rows per identifier, and
   # arrest, stop and warrant also per identifier and role, so they declare
-  # no unique key.
+  # no unique key. The event sources drop exact repeats. Assignment keeps
+  # every released record in `assignment_source_rows` instead.
   list(
-    list(name = "arrest", key = "regular", on = k, event = TRUE,
+    list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
          order = c("dt", "uid_arrest", "role"), id = "uid_arrest"),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
          order = c("uid", "dt_start", "aid"),
@@ -62,15 +70,15 @@ sources <- function() {
     list(name = "beat", key = "none", event = FALSE,
          order = c("beat", "unit", "dt_start")),
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
-         order = c("dt", "uid_contact", "role"), id = "uid_contact",
+         distinct = TRUE, order = c("dt", "uid_contact", "role"), id = "uid_contact",
          unique = c("uid_contact", "role")),
     list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
-         event = TRUE, order = c("dt", "uid_force"), id = "uid_force"),
+         event = TRUE, distinct = TRUE, order = c("dt", "uid_force"), id = "uid_force"),
     list(name = "military", key = "regular", on = k, event = FALSE,
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
-    list(name = "stop", key = "regular", on = k, event = TRUE,
+    list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE,
          order = c("dt", "uid_contact", "role"), id = "uid_contact"),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the

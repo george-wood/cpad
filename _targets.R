@@ -22,6 +22,11 @@
 #' that starts with the sort key declared in `proc/spec.R` (see
 #' `proc/parquet.R`), so clean builds produce byte-identical files.
 #'
+#' Sources declared `distinct` in `proc/spec.R` (the event sources) keep one
+#' copy of each exact repeat: of source rows in the raw stage, and of rows
+#' with a non-null uid in the keyed stage (`proc/repeats.R`). The
+#' removed_<name> targets count those rows for `proc/integrity.R`.
+#'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
 #' stages that source goes through:
@@ -68,6 +73,7 @@ box::use(
   proc/integrity,
   proc/manifest,
   proc/parquet,
+  proc/repeats,
   proc/spec
 )
 
@@ -110,6 +116,7 @@ sink_officer <- function(paths, clear, supplemental, uid_key, registry, out_path
 #   keyed_<name>            iff spec$key != "none"
 #   shift_<name>            iff spec$shift
 #   event_<name>            iff spec$event
+#   removed_<name>          iff spec$distinct
 #
 # Target names are bare symbols; tar_target_raw + substitute preserves the
 # symbols in each command so {targets} can see the edges via codetools.
@@ -138,23 +145,35 @@ input_targets <- lapply(specs, function(s) {
   )
 })
 
+# A distinct source keeps one copy of each repeated source row.
 raw_targets <- lapply(specs, function(s) {
-  tar_target_raw(
-    paste0("raw_", s$name),
+  values <- list(
+    INPUT = as.symbol(paste0("input_", s$name)),
+    MOD = as.symbol(s$name),
+    OUT = spec$raw_path(s),
+    KEY = spec$sort_key(s, "raw")
+  )
+  cmd <- if (isTRUE(s$distinct)) {
+    substitute(
+      {
+        INPUT
+        parquet_code
+        repeats_code
+        sink_lf(repeats$drop(MOD$build()), OUT, KEY)
+      },
+      values
+    )
+  } else {
     substitute(
       {
         INPUT
         parquet_code
         sink_lf(MOD$build(), OUT, KEY)
       },
-      list(
-        INPUT = as.symbol(paste0("input_", s$name)),
-        MOD = as.symbol(s$name),
-        OUT = spec$raw_path(s),
-        KEY = spec$sort_key(s, "raw")
-      )
+      values
     )
-  )
+  }
+  tar_target_raw(paste0("raw_", s$name), cmd)
 })
 
 officer_inputs <- list(
@@ -171,7 +190,8 @@ officer_inputs <- list(
   tar_target(diagnostics_code, "proc/diagnostics.R"),
   tar_target(integrity_code, c("proc/integrity.R", "proc/spec.R")),
   tar_target(manifest_code, "proc/manifest.R"),
-  tar_target(parquet_code, "proc/parquet.R")
+  tar_target(parquet_code, "proc/parquet.R"),
+  tar_target(repeats_code, "proc/repeats.R")
 )
 
 # The explicit list of raw target symbols gives targets dependency edges.
@@ -191,44 +211,77 @@ officer_target <- tar_target_raw(
   )
 )
 
+# The UID join of a source's raw stage, as a call.
+uid_join <- function(s) {
+  raw_sym <- as.symbol(paste0("raw_", s$name))
+  if (identical(s$key, "regular")) {
+    substitute(uid$join(IN, ON, officer_path = officer_parquet), list(IN = raw_sym, ON = s$on))
+  } else {
+    substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
+               list(IN = raw_sym, BY = s$by))
+  }
+}
+
+# A distinct source keeps one copy of each repeated row with a non-null uid.
 keyed_targets <- lapply(
   Filter(function(s) s$key != "none", specs),
   function(s) {
-    raw_sym <- as.symbol(paste0("raw_", s$name))
-    out_path <- spec$keyed_path(s)
-    key <- spec$sort_key(s, "keyed")
+    values <- list(JOIN = uid_join(s), OUT = spec$keyed_path(s), KEY = spec$sort_key(s, "keyed"))
     cmd <- if (identical(s$name, "assignment")) {
       substitute(
         {
           uid_code
           aid_code
           parquet_code
-          sink_lf(aid$assign(uid$join(IN, ON, officer_path = officer_parquet)), OUT, KEY)
+          sink_lf(aid$assign(JOIN), OUT, KEY)
         },
-        list(IN = raw_sym, ON = s$on, OUT = out_path, KEY = key)
+        values
       )
-    } else if (identical(s$key, "regular")) {
+    } else if (isTRUE(s$distinct)) {
       substitute(
         {
           uid_code
           parquet_code
-          sink_lf(uid$join(IN, ON, officer_path = officer_parquet), OUT, KEY)
+          repeats_code
+          sink_lf(repeats$drop(JOIN, resolved = TRUE), OUT, KEY)
         },
-        list(IN = raw_sym, ON = s$on, OUT = out_path, KEY = key)
+        values
       )
     } else {
       substitute(
         {
           uid_code
           parquet_code
-          sink_lf(uid$join_asof(IN, by = BY, officer_path = officer_parquet), OUT, KEY)
+          sink_lf(JOIN, OUT, KEY)
         },
-        list(IN = raw_sym, BY = s$by, OUT = out_path, KEY = key)
+        values
       )
     }
     tar_target_raw(paste0("keyed_", s$name), cmd)
   }
 )
+
+# Rows of each distinct source: its importer's rows and the exact repeats
+# that its raw and keyed stages drop. The stage targets only write files,
+# so this target counts from the same importer and UID join, for the row
+# count checks in proc/integrity.R.
+distinct_specs <- Filter(function(s) isTRUE(s$distinct), specs)
+removed_targets <- lapply(distinct_specs, function(s) {
+  tar_target_raw(
+    paste0("removed_", s$name),
+    substitute(
+      {
+        INPUT
+        uid_code
+        repeats_code
+        repeats$tally(MOD$build(), JOIN)
+      },
+      list(INPUT = as.symbol(paste0("input_", s$name)), MOD = as.symbol(s$name),
+           JOIN = uid_join(s))
+    ),
+    format = "rds"
+  )
+})
 
 # The shift stage collapses keyed assignment variants to one row per AID.
 shift_targets <- lapply(Filter(function(s) isTRUE(s$shift), specs), function(s) {
@@ -288,11 +341,16 @@ diagnostics_target <- tar_target_raw(
 # Integrity checks of every db/ output and the officer lookup. Writes
 # validation.md and fails the build if any check fails. The window and
 # match statuses of event links are the constants of proc/aid.R, so the
-# target also depends on aid_code.
+# target also depends on aid_code. The rows removed from distinct sources
+# reconcile their row counts.
 output_syms <- unlist(lapply(specs, function(s) {
   lapply(spec$stages(s), function(stage) as.symbol(paste0(stage, "_", s$name)))
 }))
 outputs <- as.call(c(list(quote(c)), output_syms))
+removed <- as.call(c(list(quote(list)), stats::setNames(
+  lapply(distinct_specs, function(s) as.symbol(paste0("removed_", s$name))),
+  vapply(distinct_specs, function(s) s$name, character(1))
+)))
 validation_target <- tar_target_raw(
   "validation_md",
   substitute(
@@ -300,9 +358,9 @@ validation_target <- tar_target_raw(
       integrity_code
       aid_code
       OUT
-      integrity$validate("validation.md", officer_path = officer_parquet)
+      integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED)
     },
-    list(OUT = outputs)
+    list(OUT = outputs, REMOVED = removed)
   )
 )
 
@@ -340,6 +398,7 @@ c(
   officer_inputs,
   list(officer_target),
   keyed_targets,
+  removed_targets,
   shift_targets,
   event_targets,
   list(diagnostics_target, validation_target),

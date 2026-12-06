@@ -92,6 +92,16 @@ When digests differ, the slower logical comparison reports which tables, rows, a
 python tests/verify-builds.py /path/to/build-1 /path/to/build-2
 ```
 
+### Exact repeats
+
+The event sources (arrest, contact, force, and stop) declare `distinct = TRUE` in `proc/spec.R`. `proc/repeats.R` applies one rule to them, in two places.
+
+- A source row that repeats another row in every column, officer names included, is kept once. The raw stage drops these repeats when it is written, so `db/stages/raw/<name>.parquet` has none. In the current data this is stop, where some contact cards are released in more than one CSV record that differ only in one officer's star number. The rows of the card's other officers repeat exactly and are kept once. The officer with two star numbers keeps both rows.
+- After the UID join replaces the officer names, a row with a non-null `uid` that repeats another row in every column is kept once. The keyed stage drops these repeats, before AID linkage, and the event table keeps the keyed rows. In the current data this is force and arrest, where one officer is listed twice on an event under two spellings of the name (force) or two middle initials (arrest) that resolve to the same UID.
+- Rows with a null `uid` that become identical only because the names were dropped are all kept, because they can be different unresolved officers.
+
+A row that differs from another in any column, with null counting as a value, is never dropped. The arrest and force importers also merge rows that are identical after their own parsing, before they join their input files. Assignment keeps every occurrence of a released record in `assignment_source_rows` instead. For each distinct source, the `removed_<name>` target counts the importer's rows and the rows that the raw and keyed stages drop, and `validation.md` reports them.
+
 ### Checks and build records
 
 After every table and the officer lookup are built, `./make.sh` checks the files with `proc/integrity.R` and writes the counts to `validation.md`. Any failed check stops the build with a list of every failed check, after the report is written. The checks are:
@@ -101,9 +111,10 @@ After every table and the officer lookup are built, `./make.sh` checks the files
 - `aid` is unique among the non-null rows of `db/assignment.parquet`. Outside the event tables, `aid` is null exactly when `uid` is null.
 - In each event table, every non-null `aid` is a shift in `db/assignment.parquet` with the event's `uid`, and the event time is inside the linkage window that `proc/aid.R` uses. `aid` is non-null exactly when `aid_match_status` is a `matched_*` status, and `aid_match_status` takes only the values `proc/aid.R` produces.
 - The identifier and unique key that `proc/spec.R` declares for each source hold in its raw, keyed, and event stages. Officer aliases are unique by first name, middle initial, last name, appointment date, and birth year, with nulls comparing equal.
-- Each source has the same number of rows at its raw, keyed, and event stages. `db/assignment.parquet` has one row per distinct keyed `aid` plus the keyed rows without one.
+- No row of a distinct source's raw stage repeats another row in every column, and no row with a non-null `uid` does in its keyed and event stages.
+- Each source has the same number of rows at its raw, keyed, and event stages, net of the exact repeats that a distinct source drops. The raw stage of a distinct source has the importer's rows less the repeats it dropped, and its keyed and event stages have the raw rows less the repeats with a non-null `uid` that the keyed stage dropped. The `removed_<name>` targets count the dropped rows, so these checks stay exact. `db/assignment.parquet` has one row per distinct keyed `aid` plus the keyed rows without one.
 
-`validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, and fully duplicate rows. It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
+`validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, fully duplicate rows, and the exact repeats that the stage dropped. It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
 
 `diagnostics.md`, `validation.md`, and `manifest.tsv` are the tracked records of a build. To confirm that a build matches the committed reference, build and then check that Git reports no change to them.
 
@@ -124,7 +135,7 @@ Changed `input` lines mean the raw data differ. Changed `output` lines with unch
 - `aid` identifies one operational shift of a resolved officer. It uses the UID and the operational shift fields, so an operational shift change creates a new AID. Badge and other released variants of one shift share the AID. `aid_variant_count` counts the variants and `aid_badge_ambiguous` is true when their badge numbers (`star`) differ. Rows without a resolved UID have a null AID.
 - `db/assignment.parquet` has one row per AID, plus the rows with a null AID, unchanged. It omits `assignment_row_id` and `assignment_source_rows`. The AID fields are the same for every variant of a shift. Each other column keeps its value when all variants agree, with null counting as a value, and is otherwise null. When variants resolve through aliases with different `uid_reason` values, the reason is `officer_aliases`, as in the officer lookup.
 - Event matching examines the resolved officer’s eligible shifts within one hour before the start through three hours after the end. It prefers a present-for-duty shift and then the shortest distance to the shift interval. Equal best scores across distinct AIDs leave the event unresolved. `aid_match_status` records the outcome, `aid_candidate_count` counts tied best AIDs, and `strict` is true within one hour of either end of the shift, including the shift itself.
-- For legacy contact cards, `uid_contact` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` and each officer is taken from the same CSV record as the stop details. Repeated stop IDs and roles can occur.
+- For legacy contact cards, `uid_contact` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` and each officer is taken from the same CSV record as the stop details. Repeated stop IDs and roles can occur, but rows that repeat each other exactly are kept once (see [Exact repeats](#exact-repeats)).
 
 ### Identifier recipes
 

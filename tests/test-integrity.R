@@ -4,15 +4,18 @@ box::use(
   testthat[expect_equal, expect_error, expect_identical, expect_match, expect_true, test_that]
 )
 
-# A small database with one shift source, one event source and one source
-# without a UID join, laid out by `proc/spec.R` under a temporary root.
+# A small database with one shift source, one event source that drops exact
+# repeats and one source without a UID join, laid out by `proc/spec.R` under
+# a temporary root. `removed` gives the event source's importer rows and the
+# rows its raw and keyed stages dropped, as `repeats$tally()` returns them.
 sources <- list(
   list(name = "assignment", key = "regular", event = FALSE, shift = TRUE,
        id = "assignment_row_id", unique = "assignment_row_id"),
-  list(name = "contact", key = "regular", event = TRUE, id = "uid_contact",
+  list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, id = "uid_contact",
        unique = c("uid_contact", "role")),
   list(name = "beat", key = "none", event = FALSE)
 )
+removed <- list(contact = c(source = 4, raw = 0, keyed = 0))
 
 uid <- function(i) sprintf("%016x", i)
 aid24 <- function(i) sprintf("%024x", i)
@@ -84,7 +87,9 @@ fixture <- function(edits = list()) {
   root
 }
 
-run <- function(root) integrity$check(sources, root = root)
+run <- function(root, specs = sources, counts = removed) {
+  integrity$check(specs, root = root, removed = counts)
+}
 
 failures <- function(result) {
   checks <- result$checks
@@ -100,14 +105,15 @@ set_value <- function(column, row, value) {
   }
 }
 
-expect_failures <- function(edits, expected) {
+expect_failures <- function(edits, expected, specs = sources, counts = removed) {
   root <- fixture(edits)
   on.exit(unlink(root, recursive = TRUE))
-  expect_identical(sort(failures(run(root))), sort(expected))
+  expect_identical(sort(failures(run(root, specs, counts))), sort(expected))
   # validate() writes the report and names every failed check.
   out <- file.path(root, "validation.md")
   for (failure in expected) {
-    expect_error(integrity$validate(out, sources = sources, root = root), failure, fixed = TRUE)
+    expect_error(integrity$validate(out, sources = specs, root = root, removed = counts),
+                 failure, fixed = TRUE)
   }
   expect_true(any(grepl(sprintf("%d of", length(expected)), readLines(out), fixed = TRUE)))
 }
@@ -121,11 +127,13 @@ test_that("a valid database passes every check and the report is deterministic",
   expect_identical(failures(result), character())
   expect_true(nrow(result$checks) > 30L)
   out <- file.path(root, "validation.md")
-  printed <- utils::capture.output(returned <- integrity$validate(out, sources = sources, root = root))
+  printed <- utils::capture.output(
+    returned <- integrity$validate(out, sources = sources, root = root, removed = removed)
+  )
   expect_identical(returned, out)
   expect_match(printed, "all [0-9]+ checks pass")
   first <- readLines(out)
-  utils::capture.output(integrity$validate(out, sources = sources, root = root))
+  utils::capture.output(integrity$validate(out, sources = sources, root = root, removed = removed))
   expect_identical(readLines(out), first)
   expect_match(first[[3L]], "^All [0-9]+ checks pass\\.$")
   # Counts only: no officer names or other values from the officer lookup.
@@ -233,13 +241,67 @@ test_that("a repeated declared key fails, with nulls comparing equal", {
   )
 })
 
+row_count <- paste("contact stages: row count is equal at the raw, keyed and event stages,",
+                   "net of the repeats with a non-null `uid` removed at the keyed stage")
+importer_rows <- "contact stages: the raw stage has the importer's rows less the exact repeats removed"
+
 test_that("a stage that adds rows fails the row count check", {
   expect_failures(
     list("db/stages/keyed/contact.parquet" = function(frame) {
       pl$concat(frame, set_value("role", 1L, "z")(frame$tail(1L)))
     }),
-    "contact stages: row count is equal at the raw, keyed and event stages"
+    row_count
   )
+})
+
+test_that("the rows removed as exact repeats reconcile the stage row counts", {
+  # The importer read five rows and the raw stage dropped one. The keyed
+  # stage dropped the last row and the event stage kept the keyed rows.
+  dropped <- function(frame) frame$head(3L)
+  edits <- list("db/stages/keyed/contact.parquet" = dropped, "db/contact.parquet" = dropped)
+  counts <- list(contact = c(source = 5, raw = 1, keyed = 1))
+  root <- fixture(edits)
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, counts = counts)
+  expect_identical(failures(result), character())
+  facts <- result$facts
+  expect_equal(facts$removed[grepl("contact", facts$table)], c(1, 1, NA))
+  expect_true(all(is.na(facts$removed[!grepl("contact", facts$table)])))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = sources, root = root, removed = counts))
+  expect_true("| db/stages/keyed/contact.parquet | 3 | 2 | 1 | — | 0 | 1 |" %in% readLines(out))
+
+  # Unaccounted rows fail the exact count checks, which never loosen to bounds.
+  expect_failures(edits, row_count, counts = list(contact = c(source = 5, raw = 1, keyed = 0)))
+  expect_failures(edits, importer_rows, counts = list(contact = c(source = 4, raw = 1, keyed = 1)))
+  expect_error(run(root, counts = list()), "rows removed from distinct source contact are not given")
+})
+
+test_that("an exact repeat fails in the raw stage and, with a non-null uid, in later stages", {
+  # Without a unique key the repeats are checked on their own.
+  keyless <- sources
+  keyless[[2L]]$unique <- NULL
+  repeated <- function(row) function(frame) pl$concat(frame, frame$slice(row - 1L, 1L))
+  expect_failures(
+    list("db/stages/raw/contact.parquet" = repeated(1L)),
+    "db/stages/raw/contact.parquet: no row repeats another row in every column",
+    specs = keyless, counts = list(contact = c(source = 5, raw = 0, keyed = 1))
+  )
+  expect_failures(
+    list("db/stages/keyed/contact.parquet" = repeated(1L), "db/contact.parquet" = repeated(1L)),
+    c("db/stages/keyed/contact.parquet: no row with a non-null `uid` repeats another row in every column",
+      "db/contact.parquet: no row with a non-null `uid` repeats another row in every column",
+      row_count),
+    specs = keyless
+  )
+  # A repeat with a null uid can be two unresolved officers: only the row
+  # count, which it adds to, fails.
+  edits <- list("db/stages/keyed/contact.parquet" = repeated(3L), "db/contact.parquet" = repeated(3L))
+  expect_failures(edits, row_count, specs = keyless)
+  root <- fixture(edits)
+  on.exit(unlink(root, recursive = TRUE))
+  facts <- run(root, specs = keyless)$facts
+  expect_equal(facts$duplicates[grepl("contact", facts$table)], c(0, 1, 1))
 })
 
 test_that("the manifest lists raw inputs and outputs sorted by path with digests", {
