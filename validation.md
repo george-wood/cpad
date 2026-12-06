@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 155 checks pass.
+All 159 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -168,6 +168,10 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | private/officer.parquet | `uid_reason` is never null | 77,953 | 0 |
 | private/officer.parquet | `uid` is non-null exactly when `uid_status` is resolved | 77,953 | 0 |
 | private/officer.parquet | unique key (first_name, middle_initial, last_name, appointed, yob) holds | 77,953 | 0 |
+| private/officer.parquet | `sources` lists at least one source, or else only labels | 77,953 | 0 |
+| private/officer.parquet | `sources` names only sources in `proc/spec.R` and the labels `clear`, `derived` and `registry`, sorted and each once | 77,953 | 0 |
+| private/officer.parquet | `uid_sources` names only sources in `proc/spec.R`, sorted and each once | 77,953 | 0 |
+| private/officer.parquet | `uid_sources` is the union of the source names in `sources` over the aliases with the row's `uid`, or in the row's `sources` when `uid` is null | 77,953 | 0 |
 
 ## Tables
 
@@ -205,3 +209,30 @@ where the copies agree and are null where they disagree.
 | db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | — | — |
 | db/warrant.parquet | 312,178 | 21,045 | 21,063 | — | 0 | — | — |
 | private/officer.parquet | 77,953 | — | 159 | — | 0 | — | — |
+
+## Officer sources
+
+`sources` in the officer lookup lists the sources whose raw stage has each alias. An alias in
+no source has a label instead: `clear` or `registry` when it is in the CLEAR witness file or
+the UID registry, and otherwise `derived`, for the alias without a middle initial that the
+lookup adds to each profile. `uid_sources` lists the sources that support the officer: the
+source names in `sources` over the aliases of one `uid`, without labels. Officers count
+distinct `uid` values, and their supporting sources are the sources in `uid_sources`.
+
+| fact | count |
+|---|---:|
+| officers (distinct `uid`) | 36,588 |
+| officers with 0 supporting sources | 2 |
+| officers with 1 supporting source | 17,582 |
+| officers with 2 supporting sources | 1,937 |
+| officers with 3 supporting sources | 1,906 |
+| officers with 4 supporting sources | 3,345 |
+| officers with 5 supporting sources | 4,714 |
+| officers with 6 supporting sources | 6,929 |
+| officers with 7 supporting sources | 173 |
+| officers in `assignment` or `roster` | 35,593 |
+| officers in neither `assignment` nor `roster`, only in other sources | 993 |
+| aliases | 77,953 |
+| aliases in no source, labelled `clear` | 66 |
+| aliases in no source, labelled `derived` | 29,118 |
+| aliases in no source, labelled `registry` | 0 |

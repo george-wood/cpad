@@ -1,5 +1,8 @@
 options(box.path = normalizePath(if (file.exists("proc/officer.R")) "." else ".."))
-box::use(polars[pl], proc/officer, proc/spec, proc/uid, testthat[expect_equal, expect_error, expect_true, test_that])
+box::use(
+  polars[pl], proc/officer, proc/parquet, proc/spec, proc/uid,
+  testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
+)
 
 fixture <- function() {
   dir <- tempfile("officer")
@@ -273,4 +276,77 @@ test_that("exact and asof joins normalize consistently and preserve ties and rea
     c("multiple_uid_candidates", "no_birth_year_in_range", "officer_aliases", "no_birth_year_in_range",
       "unique_officer_without_birth_year", "missing_birth_year", "no_officer_candidate", "incomplete_officer_key"))
   expect_equal(names(asof), c("row", "uid", "uid_status", "uid_reason"))
+})
+
+test_that("the lookup records the sources of each alias and those that support its officer", {
+  f <- fixture()
+  write_officer_parquet(rbind(officers("ALICE", "D", 1950), officers("CARL", "M", 1960)), f$stage)
+  write_officer_parquet(rbind(
+    officers("ALICE", "D", 1950), officers("BEA", "F", 1945, "1975-01-01"),
+    transform(officers("ERIN", "R", 1970), first_name = NA_character_)
+  ), f$other)
+  # A source without every key column adds no alias.
+  names_only <- file.path(dirname(f$stage), "names.parquet")
+  write_officer_parquet(data.frame(first_name = "FRAN", last_name = "EXAMPLE"), names_only)
+  # CLEAR has ALICE with another birth year, a profile in no source.
+  utils::write.csv(data.frame(
+    FIRST_NAME = "Alice", MIDDLE_NAME = "D", LAST_NAME = "EXAMPLE", APPOINTED_DATE = "2000-06-01",
+    BIRTH_YEAR = 1951, EMPLOYEE_NO = "1"
+  ), f$clear, row.names = FALSE)
+  utils::write.csv(transform(officers("DORA", "K", 1955), uid = "00000000000000dd"),
+                   f$registry, row.names = FALSE)
+  paths <- c(assignment = f$stage, arrest = f$other, contact = names_only)
+  map <- collect_lookup(f, paths, clear_path = f$clear, registry_path = f$registry)
+
+  expect_identical(names(map)[10:11], c("sources", "uid_sources"))
+  alias <- function(first, middle, birth) {
+    which(map$first_name %in% first & map$middle_initial %in% middle & map$yob %in% birth)
+  }
+  expect_sources <- function(first, middle, birth, sources, uid_sources) {
+    i <- alias(first, middle, birth)
+    expect_equal(length(i), 1L)
+    expect_identical(as.character(map$sources[[i]]), sources)
+    expect_identical(as.character(map$uid_sources[[i]]), uid_sources)
+  }
+  # Sorted source names; the alias without a middle initial is derived. The
+  # officer's sources leave the labels out.
+  expect_sources("ALICE", "D", 1950, c("arrest", "assignment"), c("arrest", "assignment"))
+  expect_sources("ALICE", NA, 1950, "derived", c("arrest", "assignment"))
+  expect_sources("BEA", "F", 1945, "arrest", "arrest")
+  expect_sources("CARL", "M", 1960, "assignment", "assignment")
+  # Aliases from the evidence files are labelled by origin. Officers that
+  # no source supports have no sources.
+  expect_sources("ALICE", "D", 1951, "clear", character())
+  expect_sources("ALICE", NA, 1951, "derived", character())
+  expect_sources("DORA", "K", 1955, "registry", character())
+  # An alias without a UID keeps its own sources.
+  unresolved <- which(is.na(map$first_name))
+  expect_true(is.na(map$uid[unresolved]))
+  expect_identical(as.character(map$uid_sources[[unresolved]]), "arrest")
+  expect_true(all(unlist(map$sources) %in% c(names(paths), officer$labels())))
+  expect_true(all(unlist(map$uid_sources) %in% names(paths)))
+  expect_identical(spec$officer_labels(), officer$labels())
+
+  # The sources change no other column. Unnamed paths are named by their files.
+  plain <- collect_lookup(f, unname(paths), clear_path = f$clear, registry_path = f$registry)
+  expect_equal(plain[1:9], map[1:9])
+  expect_identical(sort(unique(unlist(plain$sources))),
+                   sort(c("derived", "clear", "registry", "stage", "other")))
+})
+
+test_that("the lookup with its source lists is written identically from any path order", {
+  f <- fixture()
+  write_officer_parquet(officers(c("ALICE", "ALICE", "BEA"), c("D", NA, "F"), c(1950, 1950, 1945)), f$stage)
+  write_officer_parquet(officers(c("BEA", "ALICE"), c("F", "D"), c(1945, 1950)), f$other)
+  out <- replicate(2, tempfile(fileext = ".parquet"))
+  on.exit(unlink(out))
+  write <- function(paths, path) {
+    parquet$write(officer$generate_key(paths, uid_key_path = f$key), path, spec$officer_order())
+  }
+  write(c(stop = f$stage, arrest = f$other), out[[1]])
+  write(c(arrest = f$other, stop = f$stage), out[[2]])
+  expect_identical(unname(tools::md5sum(out[[2]])), unname(tools::md5sum(out[[1]])))
+  written <- as.data.frame(pl$read_parquet(out[[1]]))
+  expect_identical(lapply(written$uid_sources, as.character),
+                   rep(list(c("arrest", "stop")), 4))
 })

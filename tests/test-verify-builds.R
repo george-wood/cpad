@@ -350,3 +350,30 @@ test_that("a lost AID is counted when every changed row lost it", {
   expect_true(has(link, "^  aid: gained 0, lost 1, replaced 0$"))
   expect_false(has(result$lines, "—"))
 })
+
+test_that("list columns added to the officer lookup change no alias or UID", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  new <- build(tables(), function(frame, path) {
+    if (!identical(path, "private/officer.parquet")) return(frame)
+    sources <- list("assignment", c("arrest", "stop"), "derived", "clear", "roster", "award")
+    supporting <- list("assignment", c("arrest", "stop"), character(), character(), "roster", "award")
+    frame$with_columns(
+      pl$Series("sources", sources)$cast(pl$List(pl$String)),
+      pl$Series("uid_sources", supporting)$cast(pl$List(pl$String))
+    )
+  })
+  on.exit(unlink(c(old, new), recursive = TRUE))
+  result <- release_diff(old, new, "--allow", "officer")
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_true(has(section(result, 1), "^private/officer\\.parquet +yes +yes +differ +differ +6 +6 +\\+2$"))
+  expect_true(has(result$lines, "^  private/officer\\.parquet: added sources, uid_sources$"))
+  rows <- block(section(result, 2), "private/officer.parquet")
+  expect_true(has(rows, "^  compared on 8 of 10 columns"))
+  expect_true(has(rows, "^  rows identical as a multiset on the compared columns$"))
+  officers <- section(result, 3)
+  expect_true(has(officers, "aliases: OLD 6, NEW 6; in both 6, added 0, removed 0$"))
+  expect_true(has(officers, "issued uid changed: 0$"))
+  expect_true(has(result$lines, "^note  1 of 7 files differ in content: private/officer\\.parquet$"))
+  expect_true(has(result$lines, "^VERDICT: PASS$"))
+})

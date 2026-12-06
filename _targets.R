@@ -10,7 +10,8 @@
 #'   db/stages/keyed/*.parquet    stage 2 intermediates (UID joined; for
 #'                                assignment also AID assigned, one row per
 #'                                released record)
-#'   private/officer.parquet      officer UID table
+#'   private/officer.parquet      officer UID table, with the sources of
+#'                                each alias and officer
 #'   diagnostics.md               event match rates
 #'   validation.md                integrity checks and table facts
 #'                                (`proc/integrity.R`); a failed check
@@ -209,7 +210,11 @@ officer_inputs <- list(
 )
 
 # The explicit list of raw target symbols gives targets dependency edges.
-raw_syms <- lapply(specs, function(s) as.symbol(paste0("raw_", s$name)))
+# Their names are the source names that the lookup records in `sources`.
+raw_syms <- stats::setNames(
+  lapply(specs, function(s) as.symbol(paste0("raw_", s$name))),
+  vapply(specs, function(s) s$name, character(1))
+)
 officer_target <- tar_target_raw(
   "officer_parquet",
   substitute(

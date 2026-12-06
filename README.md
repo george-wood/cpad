@@ -57,7 +57,7 @@ Rscript tests/run.R
 
 `targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables are under `db/`, with match rates in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs materializes temporary Parquet copies of the assignment stages in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
 
-Every Parquet file under `db/`, including the stages, and `private/officer.parquet` uses zstd compression at level 3 and row groups of 262,144 rows. Rows are written in a total order. The leading sort key below comes first. Every remaining column follows in schema order, and nulls sort last. Nested columns, such as `assignment_source_rows`, are not part of the order, so a table with a nested column has a unique ID in its key. Before the UID join, the officer's last name, first name, appointment date, and birth year take the place of `uid`. The keys are declared in `proc/spec.R` and applied in `proc/parquet.R`.
+Every Parquet file under `db/`, including the stages, and `private/officer.parquet` uses zstd compression at level 3 and row groups of 262,144 rows. Rows are written in a total order. The leading sort key below comes first. Every remaining column follows in schema order, and nulls sort last. Nested columns, such as `assignment_source_rows` and the officer lookup's `sources`, are not part of the order, so a table with a nested column has a unique ID in its key. Before the UID join, the officer's last name, first name, appointment date, and birth year take the place of `uid`. The keys are declared in `proc/spec.R` and applied in `proc/parquet.R`.
 
 | File | Leading sort key |
 | --- | --- |
@@ -125,10 +125,11 @@ After every table and the officer lookup are built, `./make.sh` checks the files
 - `aid` is unique among the non-null rows of `db/assignment.parquet`. Outside the event tables, `aid` is null exactly when `uid` is null.
 - In each event table, every non-null `aid` is a shift in `db/assignment.parquet` with the event's `uid`, and the event time is inside the linkage window that `proc/aid.R` uses. `aid` is non-null exactly when `aid_match_status` is a `matched_*` status, and `aid_match_status` takes only the values `proc/aid.R` produces.
 - The identifier and unique key that `proc/spec.R` declares for each source hold in its raw, keyed, and event stages. Officer aliases are unique by first name, middle initial, last name, appointment date, and birth year, with nulls comparing equal.
+- In the officer lookup, `sources` lists at least one source or else only labels, and names only the sources in `proc/spec.R` and the labels `clear`, `derived`, and `registry`, sorted and each once. `uid_sources` names only sources, sorted and each once. It is the union of the source names in `sources` over the aliases with the row's `uid`, or in the row's own `sources` when `uid` is null.
 - No row of a distinct source's raw stage repeats another row in every column, no two of its raw rows agree in every column outside its `vary` columns, and no row with a non-null `uid` repeats another row in its keyed and event stages.
 - Each source has the same number of rows at its raw, keyed, and event stages, net of the exact repeats that a distinct source drops. The raw stage of a distinct source has the importer's rows less the repeats it dropped and the variants it collapsed, and its keyed and event stages have the raw rows less the repeats with a non-null `uid` that the keyed stage dropped. The `removed_<name>` targets count the dropped and collapsed rows, so these checks stay exact. `db/assignment.parquet` has one row per distinct keyed `aid` plus the keyed rows without one.
 
-`validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, fully duplicate rows, the exact repeats that the stage dropped, and the variants that it collapsed. It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
+`validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, fully duplicate rows, the exact repeats that the stage dropped, and the variants that it collapsed. For the officer lookup, it counts the officers by number of supporting sources, the officers in assignment or roster, those in neither but in other sources, and the aliases in no source by label (see [Officer lookup](#officer-lookup)). It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
 
 `diagnostics.md`, `validation.md`, and `manifest.tsv` are the tracked records of a build. To confirm that a build matches the committed reference, build and then check that Git reports no change to them.
 
@@ -150,6 +151,33 @@ Changed `input` lines mean the raw data differ. Changed `output` lines with unch
 - `db/assignment.parquet` has one row per AID, plus the rows with a null AID, unchanged. It omits `assignment_row_id` and `assignment_source_rows`. The AID fields are the same for every variant of a shift. Each other column keeps its value when all variants agree, with null counting as a value, and is otherwise null. When variants resolve through aliases with different `uid_reason` values, the reason is `officer_aliases`, as in the officer lookup.
 - Event matching examines the resolved officer’s eligible shifts within one hour before the start through three hours after the end. It prefers a present-for-duty shift and then the shortest distance to the shift interval. Equal best scores across distinct AIDs leave the event unresolved. `aid_match_status` records the outcome, `aid_candidate_count` counts tied best AIDs, and `strict` is true within one hour of either end of the shift, including the shift itself.
 - For legacy contact cards, `contact_id` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` as `stop_id`, and each officer is taken from the same CSV record as the stop details. Pair it with `role` for the officer row: stop is unique by `stop_id` and `role`. Where the release lists an officer on one card in one role with two star numbers, the row has a null `star` (see [Exact repeats](#exact-repeats)).
+
+### Officer lookup
+
+`private/officer.parquet` has one row per officer alias, unique by `first_name`, `middle_initial`, `last_name`, `appointed`, and `yob`, with nulls comparing equal. Its other columns are `uid`, `uid_reason`, `uid_status`, `appointed_year` (the year of `appointed`, for sources that release only the year), `sources`, and `uid_sources`. Any source with all five alias columns in its raw stage adds its aliases: in the current data arrest, assignment, award, force, military, roster, and stop.
+
+- `sources` lists the sources whose raw stage has the alias, sorted. A source has the alias when one of its records has these five values after the normalization that the UID join also applies: names trimmed, in upper case and null when empty, a middle initial without a trailing period, and the birth year as a whole number.
+- An alias in no source has a label instead, never beside a source name. The label is `clear` when the alias is in the CLEAR witness file, `registry` when it is in the UID registry, both when it is in both, and otherwise `derived`. A derived alias is the alias without a middle initial that the lookup adds to every profile, so that records without a middle initial join the officer.
+- `uid_sources` lists the sources that support the officer, sorted: the source names in `sources` over the aliases that share the row's `uid`, without labels. Every alias of one officer has the same `uid_sources`, and its length is the number of supporting sources. An officer that no source supports, known only from the CLEAR witness file or the registry, has an empty list. An alias without a UID has the source names in its own `sources`.
+- `proc/spec.R` declares assignment and roster `personnel`. `validation.md` counts the officers by number of supporting sources, the officers in assignment or roster, and those in neither but in other sources.
+
+To review the officers that one source supports, or that are in neither assignment nor roster, filter on `uid_sources`.
+
+```r
+box::use(polars[pl])
+officers <- pl$scan_parquet("private/officer.parquet")$
+  filter(pl$col("uid")$is_not_null())$
+  select("uid", "uid_sources")$
+  unique(subset = "uid")
+single <- officers$filter(pl$col("uid_sources")$list$len()$eq(1))
+neither <- officers$filter(
+  pl$col("uid_sources")$list$len()$gt(0),
+  !pl$col("uid_sources")$list$contains("assignment"),
+  !pl$col("uid_sources")$list$contains("roster")
+)
+```
+
+The lookup is private. Its `sources` and `uid_sources` never reach a table under `db/`, which the UID join builds from the alias columns and the UID columns only.
 
 ### Identifier recipes
 

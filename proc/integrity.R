@@ -14,6 +14,11 @@
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
 #' in as `removed`. They reconcile the row counts of the source's stages.
 #'
+#' The `sources` of the officer lookup name the sources in `proc/spec.R` or
+#' the labels `spec$officer_labels()`, and its `uid_sources` the sources only.
+#' Their checks and the officers by supporting sources are in
+#' `check_officer_sources()`.
+#'
 #' `validate()` writes every count to a Markdown report and then stops with
 #' the list of failed checks if any check fails. The report holds counts
 #' only, in a fixed order.
@@ -264,6 +269,92 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
   list(checks = do.call(rbind, checks), facts = facts)
 }
 
+# The `sources` and `uid_sources` of the officer lookup. `sources` lists the
+# source names of each alias, or else only labels, sorted and each once.
+# `uid_sources` lists source names only, sorted and each once: the union of
+# the source names in `sources` over the aliases of the row's `uid`, or in the
+# row's own `sources` without one. The facts count officers (distinct non-null
+# `uid`) by their supporting sources, those in a source declared `personnel`
+# and those only in other sources, and the aliases in no source by label.
+check_officer_sources <- function(path, root, sources, labels) {
+  frame <- pl$scan_parquet(file.path(root, path))
+  columns <- names(frame$collect_schema())
+  names <- vapply(sources, function(s) s$name, character(1))
+  personnel <- names[vapply(sources, function(s) isTRUE(s$personnel), logical(1))]
+  checks <- c(
+    "`sources` lists at least one source, or else only labels",
+    sprintf("`sources` names only sources in `proc/spec.R` and the labels %s, sorted and each once",
+            and_list(sprintf("`%s`", labels))),
+    "`uid_sources` names only sources in `proc/spec.R`, sorted and each once",
+    paste("`uid_sources` is the union of the source names in `sources` over the aliases with the",
+          "row's `uid`, or in the row's `sources` when `uid` is null")
+  )
+  absent <- setdiff(c("uid", "sources", "uid_sources"), columns)
+  if (length(absent)) {
+    checks <- sprintf("%s (column `%s` is missing)", checks, absent[[1L]])
+    return(list(checks = data.frame(table = path, check = checks, checked = NA_real_,
+                                    failed = NA_real_)))
+  }
+
+  # A list column's names among `values`, and whether it has any.
+  among <- function(column, values) {
+    pl$col(column)$list$set_intersection(pl$lit(as_polars_series(list(values))$cast(pl$List(pl$String))))
+  }
+  any_of <- function(column, values) among(column, values)$list$len()$gt(0)
+  misnamed <- function(column, allowed) {
+    canonical <- pl$col(column)$list$unique()$list$sort()$list$join(",")
+    (among(column, allowed)$list$len()$ne(pl$col(column)$list$len()) |
+       pl$col(column)$list$join(",")$ne_missing(canonical))$fill_null(FALSE)
+  }
+  # The source names of each officer's aliases, an empty list when none.
+  source_name <- pl$col("sources")$is_in(pl$lit(as_polars_series(names))$implode())
+  union <- frame$filter(pl$col("uid")$is_not_null())$select("uid", "sources")$explode("sources")$
+    group_by("uid")$agg(pl$col("sources")$filter(source_name)$unique()$sort()$alias(".union"))
+  expected <- pl$when(pl$col("uid")$is_null())$then(among("sources", names)$list$sort())$
+    otherwise(pl$col(".union"))
+  n <- collect_list(frame$join(union, on = "uid", how = "left")$select(
+    pl$len()$alias("rows"),
+    (pl$col("sources")$list$len()$fill_null(0)$eq(0) |
+       (any_of("sources", labels) & any_of("sources", names)))$sum()$alias("any"),
+    misnamed("sources", c(names, labels))$sum()$alias("sources"),
+    misnamed("uid_sources", names)$sum()$alias("uid_sources"),
+    expected$list$join(",")$ne_missing(pl$col("uid_sources")$list$join(","))$sum()$alias("union")
+  ))
+
+  officers <- collect_list(union$select(
+    pl$col(".union")$list$len()$alias("supporting"),
+    any_of(".union", personnel)$alias("personnel")
+  )$group_by("supporting", "personnel")$agg(pl$len()$alias("n")))
+  supporting <- officers$supporting
+  depth <- seq(0L, max(c(0L, supporting)))
+  labelled <- collect_list(frame$select(!!!lapply(labels, function(label) {
+    (any_of("sources", label) & !any_of("sources", names))$sum()$alias(label)
+  })))
+  quoted <- if (length(personnel)) sprintf("`%s`", personnel) else "a source declared `personnel`"
+  outside <- if (length(quoted) > 1L) paste("in neither", and_list(quoted, "nor")) else paste("not in", quoted)
+  facts <- data.frame(
+    fact = c(
+      "officers (distinct `uid`)",
+      sprintf("officers with %d supporting source%s", depth, ifelse(depth == 1L, "", "s")),
+      sprintf("officers in %s", and_list(quoted, "or")),
+      sprintf("officers %s, only in other sources", outside),
+      "aliases",
+      sprintf("aliases in no source, labelled `%s`", labels)
+    ),
+    count = c(
+      sum(officers$n),
+      vapply(depth, function(k) sum(officers$n[supporting == k]), numeric(1)),
+      sum(officers$n[officers$personnel]),
+      sum(officers$n[!officers$personnel & supporting > 0]),
+      n$rows,
+      vapply(labels, function(label) as.numeric(labelled[[label]]), numeric(1), USE.NAMES = FALSE)
+    )
+  )
+  list(checks = data.frame(table = path, check = checks, checked = n$rows,
+                           failed = c(n$any, n$sources, n$uid_sources, n$union)),
+       facts = facts)
+}
+
 # Row counts must agree across the stages of a source that keep its rows.
 # A distinct source's raw stage has its importer's rows less the exact
 # repeats removed and the variants collapsed, and its keyed and event stages
@@ -322,12 +413,15 @@ check_rows <- function(s, root, rows, removed = NULL) {
 #' AID. `removed` has, for each source declared distinct, a vector of its
 #' importer's rows (`source`), the rows removed as exact repeats at the `raw`
 #' and `keyed` stages, and the rows collapsed as `variants` at the raw stage,
-#' as `repeats$tally()` returns. Returns the `checks` (one row per check,
-#' with the rows checked and the violations, NA for a missing column) and the
-#' `facts` of each table.
+#' as `repeats$tally()` returns. `officer_labels` are the labels that the
+#' lookup's `sources` may hold in place of source names. Returns the `checks`
+#' (one row per check, with the rows checked and the violations, NA for a
+#' missing column), the `facts` of each table and the counts of `officers`
+#' by supporting sources.
 #' @export
 check <- function(sources = spec$sources(), officer_path = "private/officer.parquet",
-                  officer_unique = spec$officer_unique(), root = ".",
+                  officer_unique = spec$officer_unique(),
+                  officer_labels = spec$officer_labels(), root = ".",
                   window = window_us, statuses = match_statuses,
                   matched = matched_statuses, removed = list()) {
   for (s in sources) {
@@ -381,7 +475,10 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
   )
   checks[[length(checks) + 1L]] <- officer$checks
   facts[[length(facts) + 1L]] <- officer$facts
-  list(checks = do.call(rbind, checks), facts = do.call(rbind, facts))
+  supported <- check_officer_sources(officer_path, root, sources, officer_labels)
+  checks[[length(checks) + 1L]] <- supported$checks
+  list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
+       officers = supported$facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -446,7 +543,22 @@ report <- function(result) {
     "|---|---:|---:|---:|---:|---:|---:|---:|",
     sprintf("| %s | %s | %s | %s | %s | %s | %s | %s |", facts$table, number(facts$rows),
             number(facts$identifiers), number(facts$null_uid), number(facts$null_aid),
-            number(facts$duplicates), number(facts$removed), number(facts$variants))
+            number(facts$duplicates), number(facts$removed), number(facts$variants)),
+    if (!is.null(result$officers)) c(
+      "",
+      "## Officer sources",
+      "",
+      "`sources` in the officer lookup lists the sources whose raw stage has each alias. An alias in",
+      "no source has a label instead: `clear` or `registry` when it is in the CLEAR witness file or",
+      "the UID registry, and otherwise `derived`, for the alias without a middle initial that the",
+      "lookup adds to each profile. `uid_sources` lists the sources that support the officer: the",
+      "source names in `sources` over the aliases of one `uid`, without labels. Officers count",
+      "distinct `uid` values, and their supporting sources are the sources in `uid_sources`.",
+      "",
+      "| fact | count |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$officers$fact, number(result$officers$count))
+    )
   )
 }
 

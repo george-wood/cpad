@@ -53,13 +53,56 @@ empty_key <- function() {
   )
 }
 
+# The distinct normalized aliases of each source that has every key column,
+# with the source name in `source`. Source names are the names of `paths`,
+# or else the file names without their extension.
 collect_key <- function(paths) {
-  keys <- lapply(paths, function(path) {
+  if (is.null(names(paths))) names(paths) <- sub("[.][^.]*$", "", basename(paths))
+  keys <- Map(function(path, name) {
     frame <- pl$scan_parquet(path)
     if (!all(key() %in% names(frame))) return(NULL)
-    as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
-  })
-  unique(do.call(rbind, c(list(empty_key()), Filter(Negate(is.null), keys))))
+    rows <- as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
+    rows$source <- rep(name, nrow(rows))
+    rows
+  }, paths, names(paths))
+  unique(do.call(rbind, c(list(transform(empty_key(), source = character())),
+                          unname(Filter(Negate(is.null), keys)))))
+}
+
+#' Labels that `sources` gives an alias in no source's raw stage, in place of
+#' source names: `clear` and `registry` when the alias is in the CLEAR
+#' witness file or the UID registry, and otherwise `derived`, for the alias
+#' without a middle initial that the lookup adds to each profile.
+#' @export
+labels <- function() c("clear", "derived", "registry")
+
+sorted_names <- function(x) sort(unique(as.character(x)), method = "radix")
+
+# The sources in which each alias occurs, or else the labels of its origin.
+alias_sources <- function(rows, occurrences, clear, registry) {
+  aliases <- tuple(rows, key())
+  in_source <- split(occurrences$source, tuple(occurrences, key()))
+  evidence <- rbind(
+    data.frame(alias = tuple(clear, key()), label = rep("clear", nrow(clear))),
+    data.frame(alias = tuple(registry, key()), label = rep("registry", nrow(registry)))
+  )
+  in_evidence <- split(evidence$label, evidence$alias)
+  found <- unname(in_source[match(aliases, names(in_source))])
+  none <- vapply(found, is.null, logical(1))
+  found[none] <- unname(in_evidence[match(aliases[none], names(in_evidence))])
+  found[vapply(found, is.null, logical(1))] <- list("derived")
+  lapply(found, sorted_names)
+}
+
+# The sources that support each alias's officer: the union of the source
+# names, labels left out, over the aliases that share its UID. An alias
+# without a UID keeps its own source names. Without any, the list is empty.
+uid_sources <- function(uid, sources) {
+  supporting <- lapply(sources, function(x) sorted_names(setdiff(x, labels())))
+  resolved <- !is.na(uid)
+  union <- lapply(split(supporting[resolved], uid[resolved]), function(x) sorted_names(unlist(x)))
+  supporting[resolved] <- unname(union[match(uid[resolved], names(union))])
+  supporting
 }
 
 # The historical evidence uses several appointment date formats. The same
@@ -370,11 +413,20 @@ resolve_no_year <- function(rows, candidates, registry) {
 #' Generate a private officer lookup from staged aliases and explicit evidence.
 #' The key file must remain fixed across builds. The registry is a read-only
 #' input that can preserve an issued UID for a reviewed corrected alias.
+#'
+#' `paths` are the raw stages of the sources, named by source. `sources`
+#' lists the sources in which each alias occurs, sorted. An alias that
+#' occurs in no source has the `labels()` of its origin there instead.
+#' `uid_sources` lists the sources that support the alias's officer, sorted:
+#' the source names in `sources`, without labels, over the aliases that share
+#' its UID, or in the alias's own `sources` without a UID. It is empty for an
+#' officer that no source supports.
 #' @export
 generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
                          uid_key_path = "private/officer-uid.key", registry_path = NULL) {
   hash <- uid_hasher(uid_key_path)
-  observed <- collect_key(paths)
+  occurrences <- collect_key(paths)
+  observed <- unique(occurrences[key()])
   incomplete <- !stats::complete.cases(observed[name_date])
   clear <- clear_evidence(clear_path)
   clear <- complete_profiles(clear[!is.na(clear$employee), , drop = FALSE])
@@ -432,10 +484,15 @@ generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
     )
   })
   result <- do.call(rbind, c(list(matched, unresolved), fallback))
+  sources <- alias_sources(result, occurrences, clear, registry)
   pl$DataFrame(
     !!!as.list(result), .schema_overrides = list(uid_status = pl$String)
   )$
     lazy()$
-    with_columns(pl$col("appointed")$dt$year()$cast(pl$Int32)$alias("appointed_year"))$
+    with_columns(
+      pl$col("appointed")$dt$year()$cast(pl$Int32)$alias("appointed_year"),
+      pl$Series("sources", sources)$cast(pl$List(pl$String)),
+      pl$Series("uid_sources", uid_sources(result$uid, sources))$cast(pl$List(pl$String))
+    )$
     sort(key())
 }

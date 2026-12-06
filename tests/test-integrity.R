@@ -10,7 +10,7 @@ box::use(
 # rows its raw and keyed stages dropped or collapsed, as `repeats$tally()`
 # returns them.
 sources <- list(
-  list(name = "assignment", key = "regular", event = FALSE, shift = TRUE,
+  list(name = "assignment", key = "regular", event = FALSE, shift = TRUE, personnel = TRUE,
        id = "assignment_row_id", unique = "assignment_row_id"),
   list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, id = "contact_id",
        unique = c("contact_id", "role")),
@@ -55,7 +55,11 @@ tables <- function() {
       yob = c(1970L, 1971L, NA, NA),
       uid = c(uid(1), uid(2), uid(3), NA),
       uid_reason = c("officer_profile", "officer_profile", "officer_profile", "conflicting_middle_initial"),
-      uid_status = c("resolved", "resolved", "resolved", "ambiguous")
+      uid_status = c("resolved", "resolved", "resolved", "ambiguous"),
+      # One officer in assignment and contact, one only in contact, one in no
+      # source and an unresolved alias.
+      sources = list(c("assignment", "contact"), "contact", "derived", "assignment"),
+      uid_sources = list(c("assignment", "contact"), "contact", character(), "assignment")
     ),
     "db/stages/raw/assignment.parquet" = naive(pl$DataFrame(
       assignment_row_id = aid24(101:104), last_name = c("ONE", "ONE", "TWO", "NONE"),
@@ -106,6 +110,18 @@ set_value <- function(column, row, value) {
   }
 }
 
+# Set one row of the list columns `sources` and `uid_sources`.
+set_sources <- function(row, sources, uid_sources = sources) {
+  function(frame) {
+    for (column in c("sources", "uid_sources")) {
+      values <- as.list(frame$get_column(column)$to_r_vector())
+      values[row] <- list(if (column == "sources") sources else uid_sources)
+      frame <- frame$with_columns(pl$Series(column, values)$cast(pl$List(pl$String)))
+    }
+    frame
+  }
+}
+
 expect_failures <- function(edits, expected, specs = sources, counts = removed) {
   root <- fixture(edits)
   on.exit(unlink(root, recursive = TRUE))
@@ -143,6 +159,70 @@ test_that("a valid database passes every check and the report is deterministic",
   expect_identical(facts$table[[3L]], "db/assignment.parquet")
   expect_equal(facts$identifiers[[3L]], 2)
   expect_equal(facts$null_aid[[3L]], 1)
+  # Officers by supporting sources: the labels do not count as sources.
+  expect_identical(result$officers$count, c(3, 1, 1, 1, 1, 1, 4, 0, 1, 0))
+  expect_true(all(c(
+    "## Officer sources",
+    "| officers (distinct `uid`) | 3 |",
+    "| officers with 0 supporting sources | 1 |",
+    "| officers with 1 supporting source | 1 |",
+    "| officers with 2 supporting sources | 1 |",
+    "| officers in `assignment` | 1 |",
+    "| officers not in `assignment`, only in other sources | 1 |",
+    "| aliases in no source, labelled `derived` | 1 |"
+  ) %in% first))
+})
+
+officer_check <- function(check) paste0("private/officer.parquet: ", check)
+labelled <- officer_check("`sources` lists at least one source, or else only labels")
+sources_named <- officer_check(paste(
+  "`sources` names only sources in `proc/spec.R` and the labels `clear`, `derived` and `registry`,",
+  "sorted and each once"
+))
+uid_sources_named <- officer_check("`uid_sources` names only sources in `proc/spec.R`, sorted and each once")
+union_rule <- officer_check(paste(
+  "`uid_sources` is the union of the source names in `sources` over the aliases with the",
+  "row's `uid`, or in the row's `sources` when `uid` is null"
+))
+
+test_that("every officer alias has sources or labels, from the declared names", {
+  path <- "private/officer.parquet"
+  # No source and no label, or a label beside a source.
+  expect_failures(setNames(list(set_sources(4L, character())), path), labelled)
+  expect_failures(setNames(list(set_sources(4L, c("assignment", "clear"), "assignment")), path), labelled)
+  # A name that is neither a declared source nor a label, and unsorted names.
+  expect_failures(setNames(list(set_sources(2L, "ticket", character())), path), sources_named)
+  expect_failures(setNames(list(set_sources(1L, c("contact", "assignment"), c("assignment", "contact"))), path),
+                  sources_named)
+  # uid_sources holds sources only, sorted.
+  expect_failures(setNames(list(set_sources(3L, "derived")), path), c(uid_sources_named, union_rule))
+  expect_failures(setNames(list(set_sources(1L, c("assignment", "contact"), c("contact", "assignment"))), path),
+                  c(uid_sources_named, union_rule))
+})
+
+test_that("uid_sources must be the union of the source names over the aliases of one uid", {
+  path <- "private/officer.parquet"
+  expect_failures(setNames(list(set_sources(1L, c("assignment", "contact"), "assignment")), path),
+                  union_rule)
+  # An alias without a uid keeps its own source names.
+  expect_failures(setNames(list(set_sources(4L, "assignment", c("assignment", "contact"))), path),
+                  union_rule)
+  # An officer that no source supports has an empty list.
+  expect_failures(setNames(list(set_sources(3L, "derived", "contact")), path), union_rule)
+  # Two aliases of one officer: the union covers both, without the label.
+  two <- function(frame) set_sources(3L, "derived", character())(set_value("uid", 3L, uid(2))(frame))
+  expect_failures(setNames(list(two), path), union_rule)
+  root <- fixture(setNames(list(function(frame) set_sources(3L, "derived", "contact")(two(frame))), path))
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root)
+  expect_identical(failures(result), character())
+  expect_identical(result$officers$count[1:4], c(2, 0, 1, 1))
+  # Without the columns, every check fails as a missing column.
+  missing <- fixture(setNames(list(function(frame) frame$drop("uid_sources")), path))
+  on.exit(unlink(missing, recursive = TRUE), add = TRUE)
+  bad <- failures(run(missing))
+  expect_equal(length(bad), 4L)
+  expect_true(all(grepl("(column `uid_sources` is missing)", bad, fixed = TRUE)))
 })
 
 test_that("events at the window and strict edges link; one microsecond beyond does not", {

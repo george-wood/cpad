@@ -3,9 +3,9 @@
 #' Shared source specifications for the CPAD pipeline. Single source of
 #' truth for: the set of sources, each source's join kind, its join
 #' key columns, whether it gets an event (AID) or shift stage, whether
-#' exact repeats are dropped, where each of its stage outputs lives on
-#' disk, the row order of each output file, and each source's identifier
-#' and unique key.
+#' exact repeats are dropped, whether it lists personnel, where each of its
+#' stage outputs lives on disk, the row order of each output file, and each
+#' source's identifier and unique key.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -50,6 +50,10 @@ box::use(
 #'   unique   character, optional. Columns that are unique together in the
 #'            raw, keyed and event stages, with nulls comparing equal.
 #'            Declared only where it holds.
+#'   personnel logical, optional (default FALSE). Whether the source lists
+#'            department personnel: assignment records or the roster.
+#'            `validation.md` counts the officers in these sources and the
+#'            officers supported only by others.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct` and `vary` in the built files.
 #' @export
@@ -66,7 +70,7 @@ sources <- function() {
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
          order = c("dt", "arrest_id", "role"), id = "arrest_id"),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
-         order = c("uid", "dt_start", "aid"),
+         personnel = TRUE, order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
                        keyed = c("uid", "dt_start", "assignment_row_id")),
          id = "assignment_row_id", unique = "assignment_row_id"),
@@ -83,7 +87,7 @@ sources <- function() {
          event = TRUE, distinct = TRUE, order = c("dt", "force_id"), id = "force_id"),
     list(name = "military", key = "regular", on = k, event = FALSE,
          order = "uid", stages = list(raw = officer_name)),
-    list(name = "roster", key = "none", event = FALSE,
+    list(name = "roster", key = "none", event = FALSE, personnel = TRUE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
     list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
          order = c("dt", "stop_id", "role"), id = "stop_id",
@@ -106,6 +110,11 @@ officer_order <- function() officer$key()
 #' Unique key of `private/officer.parquet`, with nulls comparing equal.
 #' @export
 officer_unique <- function() officer$key()
+
+#' Labels that the `sources` of `private/officer.parquet` give an alias in no
+#' source's raw stage, in place of source names (see `officer$generate_key()`).
+#' @export
+officer_labels <- function() officer$labels()
 
 #' Final (canonical) output path — flat, regardless of stage count.
 #' @export
