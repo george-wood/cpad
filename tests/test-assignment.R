@@ -1,7 +1,7 @@
 options(box.path = normalizePath(if (file.exists("proc/aid.R")) "." else ".."))
 box::use(
-  import/assignment, proc/aid, proc/assignment_id, polars[pl],
-  testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
+  import/assignment, proc/aid, proc/assignment_id, proc/spec, polars[pl],
+  testthat[expect_equal, expect_error, expect_false, expect_identical, expect_true, test_that]
 )
 
 release_csv <- function(lines, path = tempfile(fileext = ".csv")) {
@@ -18,20 +18,67 @@ release_csv <- function(lines, path = tempfile(fileext = ".csv")) {
 
 sample_row <- function(star = "001", start = "0800", end = "1600",
                        unit = "1", first = "FIRST", duty = "True",
-                       date = "01-Jan-2020", editor = "OTHER") {
-  paste(date, unit, "1", "11", "5", start, end, "PERSON", first, "A", "PO",
+                       date = "01-Jan-2020", editor = "OTHER", middle = "A",
+                       rank = "PO") {
+  paste(date, unit, "1", "11", "5", start, end, "PERSON", first, middle, rank,
         star, "G", "R", 1980, "2000-01-01", duty, "", "", editor, "SECOND",
         "2020-01-01", sep = ",")
 }
 
+# Mirror the keyed schema: uid$join adds the UID columns and drops the names.
 key_sample <- function(raw) {
-  aid$assign(raw$with_columns(
-    pl$when(pl$col("first_name")$eq("FIRST"))$then(pl$lit("x"))$
-      when(pl$col("first_name")$eq("OTHER"))$then(pl$lit("y"))$alias("uid")
-  ))
+  first <- pl$col("first_name")
+  resolved <- pl$col("uid")$is_not_null()
+  aid$assign(raw$
+    with_columns(
+      pl$when(first$eq("FIRST"))$then(pl$lit("x"))$
+        when(first$eq("OTHER"))$then(pl$lit("y"))$alias("uid")
+    )$
+    with_columns(
+      pl$when(resolved)$then(pl$lit("resolved"))$otherwise(pl$lit("unmatched"))$
+        alias("uid_status"),
+      pl$when(!resolved)$then(pl$lit("no_officer_candidate"))$
+        when(pl$col("middle_initial")$is_null())$then(pl$lit("missing_middle_initial"))$
+        otherwise(pl$lit("officer_profile"))$alias("uid_reason")
+    )$
+    drop("first_name", "middle_initial", "last_name", "yob"))
+}
+
+# Sink a keyed sample and its shift-level collapse. Return both paths.
+shift_sample <- function(lines) {
+  keyed <- tempfile(fileext = ".parquet")
+  final <- tempfile(fileext = ".parquet")
+  key_sample(assignment$build(release_csv(lines)))$sink_parquet(keyed)
+  aid$collapse(keyed)$sink_parquet(final)
+  list(keyed = keyed, final = final)
 }
 
 collect_data <- function(lf) as.data.frame(lf$collect())
+
+test_that("the canonical encoding and SHA-256 prefix match fixed vectors", {
+  # Expected IDs are the first 24 hex characters of SHA-256 over the strings
+  # below, computed outside R (Python hashlib and shasum -a 256).
+  frame <- pl$DataFrame(
+    text = c("JOSÉ", NA), day = as.Date(c("1999-12-31", NA)),
+    time = as.POSIXct(c("2021-03-04 05:06:07", NA), tz = "UTC"),
+    flag = c(FALSE, NA), number = c(-7L, NA)
+  )$with_columns(pl$col("time")$dt$replace_time_zone(NULL))
+  fields <- c("text", "day", "time", "flag", "number")
+  text <- as.data.frame(frame$select(
+    assignment_id$canonical(frame$schema, "CPAD test v2:", fields)$alias("text")
+  ))$text
+  expect_identical(text, c(
+    "CPAD test v2:5:JOSÉ10:1999-12-3119:2021-03-04T05:06:075:false2:-7",
+    "CPAD test v2:-:-:-:-:-:"
+  ))
+  ids <- collect_data(assignment_id$with_id(frame$lazy(), "id", "CPAD test v2:", fields,
+                                            chunk_size = 1))$id
+  expect_identical(ids, c("2bccaad7e1237c370c2bc3b6", "cea533e8607fbd14d6287c98"))
+
+  zoned <- frame$with_columns(pl$col("time")$dt$replace_time_zone("UTC"))
+  expect_error(assignment_id$canonical(zoned$schema, "x", "time"), "Cannot encode")
+  expect_error(assignment_id$canonical(pl$DataFrame(x = 1.5)$schema, "x", "x"), "Cannot encode")
+})
 
 test_that("released payload IDs are stable and source occurrences remain traceable", {
   input <- release_csv(c(sample_row(), sample_row(), sample_row(star = "002")))
@@ -41,7 +88,7 @@ test_that("released payload IDs are stable and source occurrences remain traceab
   raw <- assignment$build(c(input, another))
   columns <- c("star", "assignment_row_id", "aid", "aid_variant_count", "aid_badge_ambiguous")
   keyed <- collect_data(key_sample(raw)$select(!!!columns)$sort("star"))
-  reordered <- collect_data(key_sample(assignment$build(c(another, shuffled)))$
+  reordered <- collect_data(key_sample(assignment$build(c(another, shuffled), chunk_size = 1))$
                               select(!!!columns)$filter(pl$col("star")$ne("003"))$sort("star"))
 
   expect_identical(keyed, reordered)
@@ -50,9 +97,21 @@ test_that("released payload IDs are stable and source occurrences remain traceab
   expect_identical(keyed$aid[[1]], keyed$aid[[2]])
   expect_equal(keyed$aid_variant_count, c(2, 2))
   expect_true(all(keyed$aid_badge_ambiguous))
-  expect_identical(keyed$assignment_row_id[[1]],
-                   "assignment-row-v1-17796818988581360385-17556311651775640493")
-  expect_identical(keyed$aid[[1]], "aid-v1-9913432446961216954-8871802303181688035")
+
+  # Fixed vectors for the first row, computed outside R from these strings.
+  expect_identical(
+    as.data.frame(raw$filter(pl$col("star")$eq("001"))$select(
+      assignment_id$canonical(raw$collect_schema(), assignment_id$row_label,
+                              setdiff(names(raw), c("assignment_row_id", "assignment_source_rows", "tenure")))
+    )$collect())[[1]],
+    paste0("CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:00",
+           "19:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-01",
+           "4:true-:-:")
+  )
+  expect_identical(keyed$assignment_row_id[[1]], "f05c81a1797570108484f1ea")
+  # "CPAD AID v2:1:x10:2020-01-0119:2020-01-01T08:00:0019:2020-01-01T16:00:00"
+  # followed by "1:11:12:111:54:true-:"
+  expect_identical(keyed$aid[[1]], "d7354f62565b9ace0196c60d")
 
   refs <- collect_data(raw$
     select("star", "assignment_source_rows")$
@@ -84,13 +143,92 @@ test_that("analytical assignment IDs distinguish missing values and unresolved o
   expect_identical(keyed$unit[[2]], "null")
   expect_true(is.na(keyed$dt_start[[3]]))
   expect_equal(length(unique(keyed$aid[1:3])), 3L)
-  expect_true(all(!is.na(keyed$aid[1:3])))
+  expect_true(all(grepl("^[0-9a-f]{24}$", keyed$aid[1:3])))
   expect_true(is.na(keyed$aid[[4]]))
   expect_true(is.na(keyed$aid_variant_count[[4]]))
   expect_true(is.na(keyed$aid_badge_ambiguous[[4]]))
-  collision <- pl$DataFrame(payload_count = 2L)$lazy()$
-    filter(assignment_id$one_payload(pl$col("payload_count")))
-  expect_error(collision$collect(), "incomplete mapping")
+
+  shared <- pl$DataFrame(id = c("a", "a", "b", NA), x = c(1L, 1L, 2L, 3L))$lazy()
+  expect_identical(assignment_id$assert_unique(shared, "id", "x"), shared)
+  collision <- pl$DataFrame(id = c("a", "a"), x = c(1L, 2L))$lazy()
+  expect_error(assignment_id$assert_unique(collision, "id", "x"), "2 distinct payloads to 1")
+})
+
+test_that("the final assignment table has one row per shift", {
+  paths <- shift_sample(c(
+    # Badge variants of one shift.
+    sample_row(star = "001"), sample_row(star = "002"),
+    # One badge, but the rank and the officer alias differ.
+    sample_row(star = "003", first = "OTHER"),
+    sample_row(star = "003", first = "OTHER", middle = "", rank = "SGT"),
+    # A separate shift with one released variant.
+    sample_row(star = "004", start = "1700", end = "1800"),
+    # Unresolved officers keep their released rows.
+    sample_row(star = "005", first = "UNKNOWN"), sample_row(star = "006", first = "UNKNOWN")
+  ))
+  keyed <- collect_data(pl$scan_parquet(paths$keyed)$sort("star", "rank"))
+  final <- collect_data(pl$scan_parquet(paths$final)$sort("star", "rank", nulls_last = TRUE))
+  shifts <- final[!is.na(final$aid), ]
+
+  expect_identical(nrow(keyed), 7L)
+  expect_identical(nrow(final), 5L)
+  expect_false(any(c("assignment_row_id", "assignment_source_rows") %in% names(final)))
+  expect_identical(names(final), setdiff(names(keyed), c("assignment_row_id", "assignment_source_rows")))
+  expect_identical(anyDuplicated(shifts$aid), 0L)
+  expect_true(all(grepl("^[0-9a-f]{24}$", shifts$aid)))
+  expect_identical(sort(shifts$aid), sort(unique(stats::na.omit(keyed$aid))))
+
+  expect_identical(final$star, c("003", "004", "005", "006", NA))
+  expect_identical(final$rank, c(NA, "PO", "PO", "PO", "PO"))
+  expect_equal(final$aid_variant_count, c(2, 1, NA, NA, 2))
+  expect_identical(final$aid_badge_ambiguous, c(FALSE, FALSE, NA, NA, TRUE))
+  expect_identical(final$uid_reason, c("officer_aliases", "officer_profile", "no_officer_candidate",
+                                       "no_officer_candidate", "officer_profile"))
+  expect_identical(final$uid, c("y", "x", NA, NA, "x"))
+  expect_equal(final$tenure, rep(7305, 5))
+  expect_identical(final$aid[[5]], keyed$aid[keyed$star == "001"])
+
+  # A single-variant shift passes through unchanged.
+  output <- names(final)
+  passed <- keyed[keyed$star == "004", output]
+  row.names(passed) <- NULL
+  single <- final[final$star %in% "004", ]
+  row.names(single) <- NULL
+  expect_identical(single, passed)
+
+  # Grouped and pass-through rows share the keyed column types. Collapse only
+  # the multi-variant shifts to check the grouped path's types on their own.
+  dtypes <- function(path) vapply(pl$scan_parquet(path)$collect_schema(), format, "")
+  expected <- dtypes(paths$keyed)[output]
+  expect_identical(dtypes(paths$final), expected)
+  multi_keyed <- tempfile(fileext = ".parquet")
+  multi_final <- tempfile(fileext = ".parquet")
+  pl$scan_parquet(paths$keyed)$filter(pl$col("aid_variant_count")$gt(1L))$sink_parquet(multi_keyed)
+  aid$collapse(multi_keyed)$sink_parquet(multi_final)
+  expect_identical(dtypes(multi_final), expected)
+  expect_identical(nrow(collect_data(pl$scan_parquet(multi_final))), 2L)
+})
+
+test_that("assignment stages write distinct files and only the shift stage is final", {
+  s <- spec$get("assignment")
+  paths <- c(spec$raw_path(s), spec$keyed_path(s), spec$shift_path(s))
+  expect_identical(paths, c("db/stages/raw/assignment.parquet",
+                            "db/stages/keyed/assignment.parquet", "db/assignment.parquet"))
+})
+
+test_that("each assignment stage has the columns of its declared sort key", {
+  s <- spec$get("assignment")
+  lines <- c(sample_row(star = "001"), sample_row(star = "002"), sample_row(first = "UNKNOWN"))
+  raw <- assignment$build(release_csv(lines))
+  paths <- shift_sample(lines)
+  columns <- list(
+    raw = names(raw$collect_schema()),
+    keyed = names(pl$scan_parquet(paths$keyed)$collect_schema()),
+    shift = names(pl$scan_parquet(paths$final)$collect_schema())
+  )
+  for (stage in names(columns)) {
+    expect_identical(setdiff(spec$sort_key(s, stage), columns[[stage]]), character())
+  }
 })
 
 test_that("event linkage checks every eligible shift and abstains from ties", {
@@ -110,9 +248,7 @@ test_that("event linkage checks every eligible shift and abstains from ties", {
     sample_row(star = "009", start = "1900", end = "", first = "OTHER"),
     sample_row(star = "010", start = "0800", end = "1000", duty = "False")
   )
-  keyed <- key_sample(assignment$build(release_csv(lines)))
-  shifts_path <- tempfile(fileext = ".parquet")
-  keyed$sink_parquet(shifts_path)
+  paths <- shift_sample(lines)
   events_path <- tempfile(fileext = ".parquet")
   events <- pl$DataFrame(
     id = 1:15,
@@ -127,8 +263,8 @@ test_that("event linkage checks every eligible shift and abstains from ties", {
     ), tz = "UTC")
   )
   events$write_parquet(events_path)
-  linked <- collect_data(aid$join_asof(events_path, assignment_path = shifts_path)$sort("id"))
-  badge_aid <- collect_data(keyed$select("star", "aid")$sort("star"))$aid
+  linked <- collect_data(aid$join_asof(events_path, assignment_path = paths$final)$sort("id"))
+  badge_aid <- collect_data(pl$scan_parquet(paths$keyed)$select("star", "aid")$sort("star"))$aid
 
   expect_identical(linked$id, 1:15)
   expect_identical(linked$uid_status[[9]], "ambiguous")
@@ -143,8 +279,10 @@ test_that("event linkage checks every eligible shift and abstains from ties", {
                                    NA, FALSE, NA, NA, TRUE, TRUE, FALSE))
   expect_identical(linked$aid, badge_aid[c(NA, 2, 2, 2, NA, NA, 2, NA, NA, 6, NA, NA, 6, 6, 5)])
 
-  reversed <- key_sample(assignment$build(release_csv(rev(lines))))
-  reversed$sink_parquet(shifts_path)
+  reversed <- shift_sample(rev(lines))
   events$sort("id", descending = TRUE)$write_parquet(events_path)
-  expect_identical(collect_data(aid$join_asof(events_path, assignment_path = shifts_path)$sort("id")), linked)
+  expect_identical(
+    collect_data(aid$join_asof(events_path, assignment_path = reversed$final)$sort("id")),
+    linked
+  )
 })

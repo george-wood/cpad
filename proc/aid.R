@@ -2,33 +2,16 @@
 
 box::use(
   polars[pl],
-  proc/assignment_id[assert_compatible, fingerprint, one_payload]
+  proc/assignment_id[aid_fields, aid_label, assert_unique, with_id]
 )
 
 #' Add analytical assignment IDs after officer resolution.
 #'
 #' Each released variant retains its row ID and source references. Only the
-#' resolved UID and operational shift fields define the analytical ID.
+#' resolved UID and operational shift fields define the analytical ID. Rows
+#' without a resolved UID have no AID.
 #' @export
-assign <- function(assignments) {
-  assert_compatible()
-  payload <- pl$struct(
-    pl$col("uid")$cast(pl$String),
-    pl$col("date")$cast(pl$Date),
-    pl$col("dt_start")$dt$epoch("us"),
-    pl$col("dt_end")$dt$epoch("us"),
-    pl$col("unit")$cast(pl$String),
-    pl$col("watch")$cast(pl$String),
-    pl$col("beat")$cast(pl$String),
-    pl$col("vehicle")$cast(pl$String),
-    pl$col("present_for_duty")$cast(pl$Boolean),
-    pl$col("absence_code")$cast(pl$String)
-  )
-  has_uid <- pl$col("uid")$is_not_null()
-  aid <- pl$when(has_uid)$then(fingerprint(payload, "aid-v1"))
-  payload_count <- pl$when(has_uid)$then(payload$n_unique()$over("aid"))$
-    otherwise(1L)
-
+assign <- function(assignments, chunk_size = 1e6) {
   # Keep source locations public. The raw stage retains the modifiers.
   if ("assignment_source_rows" %in% names(assignments)) {
     source_fields <- pl$element()$struct
@@ -38,40 +21,99 @@ assign <- function(assignments) {
       )
     )
   }
-  assignments$
-    with_columns(aid$alias("aid"))$
-    filter(one_payload(payload_count))$
-    with_columns(
-      pl$when(has_uid)$then(pl$col("assignment_row_id")$n_unique()$over("aid"))$
-        alias("aid_variant_count"),
-      pl$when(has_uid)$then(pl$col("star")$n_unique()$over("aid")$gt(1L))$
-        alias("aid_badge_ambiguous")
-    )
+  has_uid <- pl$col("uid")$is_not_null()
+  keyed <- with_id(assignments, "aid", aid_label, aid_fields, when = has_uid,
+                   chunk_size = chunk_size)
+  assert_unique(keyed, "aid", aid_fields)
+  keyed$with_columns(
+    pl$when(has_uid)$then(pl$col("assignment_row_id")$n_unique()$over("aid"))$
+      alias("aid_variant_count"),
+    pl$when(has_uid)$then(pl$col("star")$n_unique()$over("aid")$gt(1L))$
+      alias("aid_badge_ambiguous")
+  )
 }
+
+#' Collapse keyed assignment variants to one row per AID.
+#'
+#' The AID payload is identical within a shift. Every other released column
+#' keeps its value when all variants agree, nulls included, and is otherwise
+#' null. Differing `uid_reason` values become `officer_aliases`, as when
+#' `proc/uid.R` merges aliases of one UID. Rows without an AID pass through.
+#' A shift with one released variant (one keyed row) is already its own
+#' collapse, so it also passes through and only multi-variant shifts are
+#' grouped. Row IDs and source references remain in the keyed stage.
+#' @export
+collapse <- function(db) {
+  assignments <- pl$scan_parquet(db)
+  dropped <- c("assignment_row_id", "assignment_source_rows")
+  output <- setdiff(names(assignments), dropped)
+  constant <- c(aid_fields, "aid_variant_count", "aid_badge_ambiguous")
+  agreed <- setdiff(output, c("aid", constant, "uid_reason"))
+  agree <- function(name) {
+    column <- pl$col(name)
+    pl$when(column$n_unique()$eq(1L))$then(column$first())$alias(name)
+  }
+  reason <- pl$col("uid_reason")
+  resolved <- pl$col("aid")$is_not_null()
+  single <- resolved & pl$col("aid_variant_count")$eq(1L)$fill_null(FALSE)
+  shifts <- assignments$
+    filter(resolved & !single)$
+    group_by("aid")$
+    agg(
+      pl$col(constant)$first(),
+      !!!lapply(agreed, agree),
+      pl$when(reason$n_unique()$eq(1L))$then(reason$first())$
+        otherwise(pl$lit("officer_aliases"))$alias("uid_reason")
+    )
+  passed <- assignments$filter(!resolved | single)
+  pl$concat(shifts$select(!!!output), passed$select(!!!output))
+}
+
+hour_us <- 3600 * 1000000
+
+#' Event linkage window in microseconds. An event can link to a shift from
+#' `before` the shift start through `after` the shift end. A link within
+#' `strict` of the shift, at either end, is a strict match.
+#' @export
+window_us <- c(before = hour_us, after = 3 * hour_us, strict = hour_us)
+
+#' Values of `aid_match_status`. Only the matched statuses carry an AID.
+#' @export
+match_statuses <- c(
+  no_uid = "unresolved_uid",
+  no_time = "missing_event_time",
+  no_shift = "no_eligible_assignment",
+  ambiguous = "ambiguous_assignment",
+  strict = "matched_strict",
+  loose = "matched_loose"
+)
+#' @export
+matched_statuses <- match_statuses[c("strict", "loose")]
 
 #' Link events to eligible assignments for the resolved officer.
 #'
 #' Check every positive-duration shift whose buffered interval contains the
 #' event. The loose interval adds one hour before and three hours after the
-#' shift. The strict interval adds one hour at each end. Within the preferred
-#' duty class, minimize distance to the unbuffered shift interval. Shifts
-#' with missing duty status are ineligible. Ties across distinct AIDs remain
-#' unresolved. Multiple released variants of one AID count once.
+#' shift, and the strict interval adds one hour at each end (`window_us`).
+#' Within the preferred duty class, minimize distance to the unbuffered
+#' shift interval. Shifts with missing duty status are ineligible. Ties
+#' across distinct AIDs remain unresolved. `aid_match_status` takes one of
+#' `match_statuses`. The shift-level assignment table has one row per AID.
 #' @export
 join_asof <- function(db, validate = TRUE,
                       assignment_path = "db/assignment.parquet") {
-  hour_us <- 3600 * 1000000
-  loose_us <- 3 * hour_us
+  before_us <- window_us[["before"]]
+  after_us <- window_us[["after"]]
   day_us <- pl$lit(24 * hour_us)$cast(pl$Int64)
-  duty_penalty <- pl$lit(loose_us + 1)$cast(pl$Int64)
+  duty_penalty <- pl$lit(after_us + 1)$cast(pl$Int64)
 
   events <- pl$scan_parquet(db)
   event_dt <- pl$col("dt")
   dt_us <- event_dt$dt$epoch("us")
   start <- pl$col("dt_start")$dt$epoch("us")
   end <- pl$col("dt_end")$dt$epoch("us")
-  window_start <- start$sub(pl$lit(hour_us)$cast(pl$Int64))
-  window_end <- end$add(pl$lit(loose_us)$cast(pl$Int64))
+  window_start <- start$sub(pl$lit(before_us)$cast(pl$Int64))
+  window_end <- end$add(pl$lit(after_us)$cast(pl$Int64))
 
   # Bucket by officer and UTC calendar day to avoid comparing each event
   # with an officer's full assignment history. Shifts are copied into each
@@ -107,8 +149,8 @@ join_asof <- function(db, validate = TRUE,
     dt_us$sub(end),
     pl$lit(0L)
   )
-  # All eligible gaps are at most three hours. This penalty makes the
-  # rank lexicographic by duty class and then by distance.
+  # No eligible gap exceeds `after_us`, the longer side of the window. This
+  # penalty makes the rank lexicographic by duty class and then by distance.
   penalty <- pl$col("present_for_duty")$not()$cast(pl$Int64)$
     mul(duty_penalty)
   rank <- pl$col(".aid_rank")
@@ -119,7 +161,7 @@ join_asof <- function(db, validate = TRUE,
     agg(
       winners$first()$alias("aid"),
       winners$n_unique()$alias("aid_candidate_count"),
-      rank$min()$mod(duty_penalty)$le(hour_us)$alias("strict")
+      rank$min()$mod(duty_penalty)$le(window_us[["strict"]])$alias("strict")
     )
 
   matched <- pl$col("aid_candidate_count")$eq(1L)
@@ -131,12 +173,11 @@ join_asof <- function(db, validate = TRUE,
       pl$col("aid_candidate_count")$fill_null(0L)
     )$
     with_columns(
-      pl$when(pl$col("uid")$is_null())$then(pl$lit("unresolved_uid"))$
-        when(event_dt$is_null())$then(pl$lit("missing_event_time"))$
-        when(pl$col("aid_candidate_count")$eq(0L))$then(pl$lit("no_eligible_assignment"))$
-        when(pl$col("aid_candidate_count")$gt(1L))$then(pl$lit("ambiguous_assignment"))$
-        when(pl$col("strict"))$then(pl$lit("matched_strict"))$
-        otherwise(pl$lit("matched_loose"))$alias("aid_match_status")
-    )$
-    sort("dt")
+      pl$when(pl$col("uid")$is_null())$then(pl$lit(match_statuses[["no_uid"]]))$
+        when(event_dt$is_null())$then(pl$lit(match_statuses[["no_time"]]))$
+        when(pl$col("aid_candidate_count")$eq(0L))$then(pl$lit(match_statuses[["no_shift"]]))$
+        when(pl$col("aid_candidate_count")$gt(1L))$then(pl$lit(match_statuses[["ambiguous"]]))$
+        when(pl$col("strict"))$then(pl$lit(match_statuses[["strict"]]))$
+        otherwise(pl$lit(match_statuses[["loose"]]))$alias("aid_match_status")
+    )
 }

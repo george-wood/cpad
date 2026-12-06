@@ -3,16 +3,14 @@ Type: Project
 Title: Chicago Police Administrative Data Pipeline
 Version: 0.0.0
 Depends:
-    R (>= 4.4.1)
+    R (>= 4.6.1)
 Imports:
     box,
-    cli,
     digest,
     fs,
     polars,
-    purrr,
     targets (== 1.12.0),
     testthat,
     visNetwork
 Remotes:
-    pola-rs/r-polars@c4feac96133c25e4d4927ca684efdc3c376b60b2
+    pola-rs/r-polars@8af96e2ecbb8567c67bb50b7677b81a45872e87a

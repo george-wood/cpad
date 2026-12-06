@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/assignment_id[assert_compatible, fingerprint, one_payload],
+  proc/assignment_id[assert_unique, row_label, with_id],
   proc/utility[scan_aliased, data_files]
 )
 
@@ -70,11 +70,12 @@ alias <- function() {
   )
 }
 
-#' Scan the assignment release and preserve each staged payload once.
+#' Scan the assignment release and preserve each normalized payload once.
+#' Grouping uses the payload values. Records that differ only in the modifier
+#' fields share a row, and `assignment_source_rows` lists every occurrence.
 #' Source row numbers are one-based CSV records, excluding the header.
 #' @export
-build <- function(source = path()$p602033) {
-  assert_compatible()
+build <- function(source = path()$p602033, chunk_size = 1e6) {
   aliases <- alias()
   schema <- get_schema()
   released <- lapply(as.character(source), function(file) {
@@ -84,10 +85,9 @@ build <- function(source = path()$p602033) {
   })
   modifier_cols <- c("modified_by_last", "modified_by_first", "modified_date")
   payload_cols <- setdiff(unlist(aliases, use.names = FALSE), modifier_cols)
-  payload <- pl$struct(!!!payload_cols)
   source_row <- pl$struct("source_file", "source_row", !!!modifier_cols)
 
-  pl$concat(!!!released)$
+  distinct <- pl$concat(!!!released)$
     with_columns(
       pl$
         col("appointed")$
@@ -123,16 +123,14 @@ build <- function(source = path()$p602033) {
           pl$col("dt_end")
         )
     )$
-    with_columns(fingerprint(payload, "assignment-row-v1")$alias("assignment_row_id"))$
-    group_by("assignment_row_id")$
-    agg(
-      payload$first()$alias("payload"),
-      payload$n_unique()$alias(".payload_count"),
-      source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows")
-    )$
-    filter(one_payload(pl$col(".payload_count")))$
-    drop(".payload_count")$
-    unnest("payload")$
+    group_by(!!!payload_cols)$
+    agg(source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows"))
+
+  rows <- with_id(distinct, "assignment_row_id", row_label, payload_cols,
+                  chunk_size = chunk_size)
+  assert_unique(rows, "assignment_row_id", payload_cols)
+  rows$
+    select("assignment_row_id", !!!payload_cols, "assignment_source_rows")$
     with_columns(
       pl$col("date")$sub(pl$col("appointed"))$dt$total_days()$alias("tenure")
     )

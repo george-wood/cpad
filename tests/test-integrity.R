@@ -1,0 +1,264 @@
+options(box.path = normalizePath(if (file.exists("proc/integrity.R")) "." else ".."))
+box::use(
+  proc/aid, proc/integrity, proc/manifest, polars[pl],
+  testthat[expect_equal, expect_error, expect_identical, expect_match, expect_true, test_that]
+)
+
+# A small database with one shift source, one event source and one source
+# without a UID join, laid out by `proc/spec.R` under a temporary root.
+sources <- list(
+  list(name = "assignment", key = "regular", event = FALSE, shift = TRUE,
+       id = "assignment_row_id", unique = "assignment_row_id"),
+  list(name = "contact", key = "regular", event = TRUE, id = "uid_contact",
+       unique = c("uid_contact", "role")),
+  list(name = "beat", key = "none", event = FALSE)
+)
+
+uid <- function(i) sprintf("%016x", i)
+aid24 <- function(i) sprintf("%024x", i)
+at <- function(x) as.POSIXct(x, tz = "UTC")
+naive <- function(frame, columns) {
+  frame$with_columns(pl$col(columns)$dt$replace_time_zone(NULL))
+}
+
+tables <- function() {
+  shift_start <- at(c("2020-01-01 08:00:00", "2020-01-01 08:00:00", "2020-01-01 20:00:00", "2020-01-01 08:00:00"))
+  shift_end <- at(c("2020-01-01 16:00:00", "2020-01-01 16:00:00", "2020-01-02 04:00:00", "2020-01-01 16:00:00"))
+  keyed_assignment <- naive(pl$DataFrame(
+    assignment_row_id = aid24(101:104),
+    star = c("1", "2", "3", "4"),
+    dt_start = shift_start, dt_end = shift_end,
+    uid = c(uid(1), uid(1), uid(2), NA),
+    uid_status = c("resolved", "resolved", "resolved", "unmatched"),
+    uid_reason = c("officer_profile", "officer_profile", "officer_profile", "no_officer_candidate"),
+    aid = c(aid24(1), aid24(1), aid24(2), NA)
+  ), c("dt_start", "dt_end"))
+  event_times <- at(c("2020-01-01 09:00:00", "2020-01-02 06:30:00", "2020-01-01 10:00:00", "2020-03-01 12:00:00"))
+  raw_contact <- naive(pl$DataFrame(
+    uid_contact = c("c1", "c1", "c2", "c3"), role = c("a", "b", "a", "a"),
+    dt = event_times, last_name = c("ONE", "TWO", "NONE", "ONE")
+  ), "dt")
+  keyed_contact <- raw_contact$drop("last_name")$with_columns(
+    pl$Series("uid", c(uid(1), uid(2), NA, uid(1))),
+    pl$Series("uid_status", c("resolved", "resolved", "unmatched", "resolved")),
+    pl$Series("uid_reason", c("officer_profile", "officer_profile", "no_officer_candidate", "officer_profile"))
+  )
+  list(
+    "private/officer.parquet" = pl$DataFrame(
+      first_name = c("A", "B", "C", "C"), middle_initial = c(NA, "X", NA, "Y"),
+      last_name = c("ONE", "TWO", "THREE", "THREE"),
+      appointed = as.Date(c("2000-01-01", "2001-01-01", "2002-01-01", "2002-01-01")),
+      yob = c(1970L, 1971L, NA, NA),
+      uid = c(uid(1), uid(2), uid(3), NA),
+      uid_reason = c("officer_profile", "officer_profile", "officer_profile", "conflicting_middle_initial"),
+      uid_status = c("resolved", "resolved", "resolved", "ambiguous")
+    ),
+    "db/stages/raw/assignment.parquet" = naive(pl$DataFrame(
+      assignment_row_id = aid24(101:104), last_name = c("ONE", "ONE", "TWO", "NONE"),
+      star = c("1", "2", "3", "4"), dt_start = shift_start, dt_end = shift_end
+    ), c("dt_start", "dt_end")),
+    "db/stages/keyed/assignment.parquet" = keyed_assignment,
+    "db/assignment.parquet" = keyed_assignment$slice(1L, 3L)$drop("assignment_row_id"),
+    "db/stages/raw/contact.parquet" = raw_contact,
+    "db/stages/keyed/contact.parquet" = keyed_contact,
+    "db/contact.parquet" = keyed_contact$with_columns(
+      pl$Series("aid", c(aid24(1), aid24(2), NA, NA)),
+      pl$Series("aid_match_status", c("matched_strict", "matched_loose", "unresolved_uid",
+                                      "no_eligible_assignment"))
+    ),
+    "db/beat.parquet" = pl$DataFrame(beat = c("11", "11"), unit = c("1", "1"))
+  )
+}
+
+# Write the database under a new root, applying `edits` (functions of a
+# DataFrame, named by path) first. Returns the root.
+fixture <- function(edits = list()) {
+  root <- tempfile("cpad-integrity-")
+  frames <- tables()
+  for (path in names(frames)) {
+    frame <- frames[[path]]
+    if (!is.null(edits[[path]])) frame <- edits[[path]](frame)
+    dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
+    frame$write_parquet(file.path(root, path))
+  }
+  root
+}
+
+run <- function(root) integrity$check(sources, root = root)
+
+failures <- function(result) {
+  checks <- result$checks
+  bad <- is.na(checks$failed) | checks$failed != 0
+  paste(checks$table[bad], checks$check[bad], sep = ": ")
+}
+
+set_value <- function(column, row, value) {
+  function(frame) {
+    values <- frame$get_column(column)$to_r_vector()
+    values[[row]] <- value
+    frame$with_columns(pl$Series(column, values)$cast(frame$schema[[column]]))
+  }
+}
+
+expect_failures <- function(edits, expected) {
+  root <- fixture(edits)
+  on.exit(unlink(root, recursive = TRUE))
+  expect_identical(sort(failures(run(root))), sort(expected))
+  # validate() writes the report and names every failed check.
+  out <- file.path(root, "validation.md")
+  for (failure in expected) {
+    expect_error(integrity$validate(out, sources = sources, root = root), failure, fixed = TRUE)
+  }
+  expect_true(any(grepl(sprintf("%d of", length(expected)), readLines(out), fixed = TRUE)))
+}
+
+window <- aid$window_us
+
+test_that("a valid database passes every check and the report is deterministic", {
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root)
+  expect_identical(failures(result), character())
+  expect_true(nrow(result$checks) > 30L)
+  out <- file.path(root, "validation.md")
+  printed <- utils::capture.output(returned <- integrity$validate(out, sources = sources, root = root))
+  expect_identical(returned, out)
+  expect_match(printed, "all [0-9]+ checks pass")
+  first <- readLines(out)
+  utils::capture.output(integrity$validate(out, sources = sources, root = root))
+  expect_identical(readLines(out), first)
+  expect_match(first[[3L]], "^All [0-9]+ checks pass\\.$")
+  # Counts only: no officer names or other values from the officer lookup.
+  expect_true(!any(grepl("ONE|TWO|THREE", first)))
+  facts <- result$facts
+  expect_identical(facts$table[[3L]], "db/assignment.parquet")
+  expect_equal(facts$identifiers[[3L]], 2)
+  expect_equal(facts$null_aid[[3L]], 1)
+})
+
+test_that("events at the window and strict edges link; one microsecond beyond does not", {
+  statuses <- aid$match_statuses
+  expect_identical(length(unique(statuses)), 6L)
+  expect_identical(unname(aid$matched_statuses), c("matched_strict", "matched_loose"))
+  expect_true(all(aid$matched_statuses %in% statuses))
+
+  shifts <- tempfile(fileext = ".parquet")
+  events <- tempfile(fileext = ".parquet")
+  on.exit(unlink(c(shifts, events)))
+  # Times in microseconds since the epoch, as naive datetimes.
+  us <- function(frame, columns) {
+    frame$with_columns(pl$col(columns)$cast(pl$Int64)$cast(pl$Datetime("us")))
+  }
+  start <- 1577865600 * 1e6
+  end <- start + 8 * 3600 * 1e6
+  us(pl$DataFrame(aid = aid24(1), uid = uid(1), dt_start = start, dt_end = end,
+                  present_for_duty = TRUE), c("dt_start", "dt_end"))$write_parquet(shifts)
+  edges <- c(
+    start - window[["before"]], start - window[["before"]] - 1,
+    end + window[["strict"]], end + window[["strict"]] + 1,
+    end + window[["after"]], end + window[["after"]] + 1
+  )
+  us(pl$DataFrame(id = seq_along(edges), uid = uid(1), dt = edges), "dt")$write_parquet(events)
+  linked <- as.data.frame(aid$join_asof(events, assignment_path = shifts)$sort("id")$collect())
+  expect_identical(linked$aid, aid24(1)[c(1, NA, 1, 1, 1, NA)])
+  expect_identical(linked$aid_match_status,
+                   unname(statuses[c("strict", "no_shift", "strict", "loose", "loose", "no_shift")]))
+})
+
+test_that("a malformed uid fails its format check", {
+  expect_failures(
+    list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, "ZZZZZZZZZZZZZZZZ")),
+    c("db/stages/keyed/contact.parquet: `uid` is null or 16 lowercase hex characters",
+      "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup")
+  )
+})
+
+test_that("a uid missing from the officer lookup fails the officer link", {
+  expect_failures(
+    list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, uid(9))),
+    "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup"
+  )
+})
+
+test_that("a repeated AID in the shift stage fails uniqueness and the row count", {
+  expect_failures(
+    list("db/assignment.parquet" = function(frame) pl$concat(frame, frame$head(1L))),
+    c("db/assignment.parquet: `aid` is unique among non-null rows",
+      "assignment stages: the shift stage has one row per distinct keyed `aid` plus the keyed rows without one")
+  )
+})
+
+test_that("an event AID without a shift fails the event link", {
+  expect_failures(
+    list("db/contact.parquet" = function(frame) {
+      set_value("aid_match_status", 4L, "matched_strict")(set_value("aid", 4L, aid24(9))(frame))
+    }),
+    "db/contact.parquet: every non-null `aid` is a shift in db/assignment.parquet"
+  )
+})
+
+test_that("an event linked to another officer's shift fails", {
+  expect_failures(
+    list("db/contact.parquet" = set_value("uid", 2L, uid(1))),
+    "db/contact.parquet: the linked shift has the event's `uid`"
+  )
+})
+
+test_that("an event outside the linkage window fails", {
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  checks <- run(root)$checks$check
+  inside <- checks[grepl("inside the linkage window", checks, fixed = TRUE)][[1L]]
+  late <- at("2020-01-01 16:00:00") + window[["after"]] / 1e6 + 1
+  expect_failures(
+    list("db/contact.parquet" = function(frame) {
+      frame$with_columns(
+        pl$when(pl$int_range(pl$len())$eq(0L))$then(pl$lit(late)$dt$replace_time_zone(NULL))$
+          otherwise(pl$col("dt"))$alias("dt")
+      )
+    }),
+    paste0("db/contact.parquet: ", inside)
+  )
+})
+
+test_that("a repeated declared key fails, with nulls comparing equal", {
+  expect_failures(
+    list("db/stages/raw/contact.parquet" = set_value("role", 2L, "a")),
+    "db/stages/raw/contact.parquet: unique key (uid_contact, role) holds"
+  )
+  # Officer aliases that differ only by a null in the same key column collide.
+  expect_failures(
+    list("private/officer.parquet" = set_value("middle_initial", 4L, NA_character_)),
+    "private/officer.parquet: unique key (first_name, middle_initial, last_name, appointed, yob) holds"
+  )
+})
+
+test_that("a stage that adds rows fails the row count check", {
+  expect_failures(
+    list("db/stages/keyed/contact.parquet" = function(frame) {
+      pl$concat(frame, set_value("role", 1L, "z")(frame$tail(1L)))
+    }),
+    "contact stages: row count is equal at the raw, keyed and event stages"
+  )
+})
+
+test_that("the manifest lists raw inputs and outputs sorted by path with digests", {
+  root <- tempfile("cpad-manifest-")
+  dir.create(file.path(root, "raw", "b"), recursive = TRUE)
+  dir.create(file.path(root, "db"))
+  old <- setwd(root)
+  on.exit({ setwd(old); unlink(root, recursive = TRUE) })
+  writeLines("x,y", "raw/b/z.csv")
+  writeLines("x", "raw/a.csv")
+  pl$DataFrame(x = 1:3)$write_parquet("db/t.parquet")
+  inputs <- manifest$inputs(list(c("import/x.R", "raw/b/z.csv"), "raw/a.csv", "raw/a.csv"))
+  manifest$write(inputs, "db/t.parquet", "manifest.tsv")
+  lines <- readLines("manifest.tsv")
+  fields <- strsplit(lines, "\t", fixed = TRUE)
+  expect_identical(fields[[1L]], c("role", "path", "bytes", "rows", "sha256"))
+  expect_identical(vapply(fields[-1L], `[[`, "", 2L), c("db/t.parquet", "raw/a.csv", "raw/b/z.csv"))
+  expect_identical(vapply(fields[-1L], `[[`, "", 1L), c("output", "input", "input"))
+  expect_identical(vapply(fields[-1L], `[[`, "", 4L), c("3", "", ""))
+  expect_identical(fields[[3L]][[3L]], as.character(file.size("raw/a.csv")))
+  expect_identical(fields[[3L]][[5L]], digest::digest("raw/a.csv", algo = "sha256", file = TRUE))
+})

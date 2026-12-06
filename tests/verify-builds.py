@@ -16,6 +16,7 @@ event_keys = {
 officer_cols = ("first_name", "middle_initial", "last_name", "appointed", "yob")
 linkage_cols = ("uid", "uid_status", "uid_reason", "aid", "aid_match_status",
                 "aid_candidate_count", "strict")
+keyed_assignment = Path("db/stages/keyed/assignment.parquet")
 
 
 def literal(value):
@@ -61,8 +62,9 @@ def multiset_differences(db, left, right, cols):
 
 
 def assignment_differences(db, left, right):
-    # The independently checked non-null unique row ID makes this a 1:1
-    # comparison. DuckDB's struct comparison is null-safe, including lists.
+    # Compares keyed assignment stages. The independently checked non-null
+    # unique row ID makes this a 1:1 comparison. DuckDB's struct comparison
+    # is null-safe, including lists.
     return val(db, f"""
         SELECT count(*) FROM {parquet(left)} AS l
         FULL OUTER JOIN {parquet(right)} AS r USING (assignment_row_id)
@@ -72,6 +74,7 @@ def assignment_differences(db, left, right):
 
 def check_and_summarize(db, root):
     assignment = parquet(root / "db/assignment.parquet")
+    keyed = parquet(root / keyed_assignment)
     officer = parquet(root / "private/officer.parquet")
     staged = parquet(root / "db/stages/raw/assignment.parquet")
     n, unique_rows, occurrences, distinct_aid, unresolved, multi, badges = query(db, f"""
@@ -80,19 +83,21 @@ def check_and_summarize(db, root):
                count(*) FILTER (WHERE aid IS NULL),
                count(DISTINCT aid) FILTER (WHERE aid_variant_count > 1),
                count(DISTINCT aid) FILTER (WHERE aid_badge_ambiguous)
-        FROM {assignment}
+        FROM {keyed}
     """)[0]
     assert n == unique_rows, f"{root.name}: duplicate or null assignment row IDs"
+    assert distinct_aid + unresolved == val(db, f"SELECT count(*) FROM {assignment}"), \
+        f"{root.name}: final assignment is not one row per AID plus unresolved rows"
     assert (n, occurrences) == query(db, f"""
         SELECT count(*), sum(len(assignment_source_rows)) FROM {staged}
     """)[0], f"{root.name}: assignment rows or source occurrences were lost"
     assert 0 == val(db, f"""
         SELECT count(*) FROM {staged} AS raw
-        FULL OUTER JOIN {assignment} AS final USING (assignment_row_id)
-        WHERE raw.assignment_row_id IS NULL OR final.assignment_row_id IS NULL
+        FULL OUTER JOIN {keyed} AS keyed USING (assignment_row_id)
+        WHERE raw.assignment_row_id IS NULL OR keyed.assignment_row_id IS NULL
            OR list_transform(raw.assignment_source_rows, lambda ref : struct_pack(
                   source_file := ref.source_file, source_row := ref.source_row
-              )) IS DISTINCT FROM final.assignment_source_rows
+              )) IS DISTINCT FROM keyed.assignment_source_rows
     """), f"{root.name}: assignment source references differ from the raw stage"
     print(f"{root.name}: assignment_rows={n} source_occurrences={occurrences} "
           f"distinct_aids={distinct_aid} "
@@ -168,12 +173,14 @@ def verify(db, first, second):
         assert schema(db, left) == schema(db, right), f"{name}: schema mismatch"
 
         names = [c[0] for c in columns(db, left)]
-        differences = (
-            assignment_differences(db, left, right) if name == "assignment"
-            else multiset_differences(db, left, right, names)
-        )
+        differences = multiset_differences(db, left, right, names)
         print(f"{name}: full row differences={differences}", flush=True)
         assert differences == 0, name
+        if name == "assignment":
+            differences = assignment_differences(db, first / keyed_assignment,
+                                                 second / keyed_assignment)
+            print(f"{name}: keyed row differences={differences}", flush=True)
+            assert differences == 0, name
 
         if name in event_keys or name == "officer":
             keys = (*event_keys[name], *linkage_cols) if name in event_keys else (

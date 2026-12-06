@@ -2,12 +2,14 @@
 
 #' Shared source specifications for the CPAD pipeline. Single source of
 #' truth for: the set of sources, each source's join kind, its join
-#' key columns, whether it gets an event (AID) stage, and where each of
-#' its stage outputs lives on disk.
+#' key columns, whether it gets an event (AID) or shift stage, where
+#' each of its stage outputs lives on disk, the row order of each
+#' output file, and each source's identifier and unique key.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
-#' up automatically.
+#' up automatically. Sort keys reach the target commands literally, so a
+#' key change invalidates the affected targets.
 
 box::use(
   proc/officer
@@ -21,29 +23,73 @@ box::use(
 #'   on       character vector. Join key for regular UID joins.
 #'   by       character vector. Asof-join `by` columns for asof UID joins.
 #'   event    logical. Whether the source gets an AID (event) stage.
+#'   shift    logical, optional (default FALSE). Whether the keyed stage is
+#'            collapsed to one row per AID in a final shift stage. That stage
+#'            has one row per non-null `aid` plus the rows without one.
+#'   order    character vector. Leading sort key of the final table.
+#'   stages   named list, optional. Leading sort keys of intermediate stage
+#'            files ("raw", "keyed") that differ from `order`, usually
+#'            because a column such as `uid` does not exist yet. Before the
+#'            UID join, the officer name, appointment date and birth year
+#'            stand in for `uid`.
+#'   id       character, optional. Column that identifies the source record
+#'            or event. Never null in the raw, keyed and event stages, which
+#'            keep the source's rows. Several rows can share one value.
+#'   unique   character, optional. Columns that are unique together in the
+#'            raw, keyed and event stages, with nulls comparing equal.
+#'            Declared only where it holds.
+#' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
+#' checks `id` and `unique` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
+  officer_name <- c("last_name", "first_name", "appointed", "yob")
+  # Arrest, force, stop and warrant have several rows per identifier, and
+  # arrest, stop and warrant also per identifier and role, so they declare
+  # no unique key.
   list(
-    list(name = "arrest",     key = "regular", on = k,                                        event = TRUE),
-    list(name = "assignment", key = "regular", on = k,                                        event = FALSE),
-    list(name = "award",      key = "regular", on = k,                                        event = FALSE),
-    list(name = "beat",       key = "none",                                                   event = FALSE),
-    list(name = "contact",    key = "asof",    by = c("last_name", "first_name"),             event = TRUE),
-    list(name = "force",      key = "asof",    by = c("last_name", "first_name", "appointed"),event = TRUE),
-    list(name = "military",   key = "regular", on = k,                                        event = FALSE),
-    list(name = "roster",     key = "none",                                                   event = FALSE),
-    list(name = "stop",       key = "regular", on = k,                                        event = TRUE),
+    list(name = "arrest", key = "regular", on = k, event = TRUE,
+         order = c("dt", "uid_arrest", "role"), id = "uid_arrest"),
+    list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
+         order = c("uid", "dt_start", "aid"),
+         stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
+                       keyed = c("uid", "dt_start", "assignment_row_id")),
+         id = "assignment_row_id", unique = "assignment_row_id"),
+    list(name = "award", key = "regular", on = k, event = FALSE,
+         order = c("uid", "incident_start", "uid_award"),
+         stages = list(raw = c(officer_name, "incident_start", "uid_award")),
+         id = "uid_award", unique = "uid_award"),
+    list(name = "beat", key = "none", event = FALSE,
+         order = c("beat", "unit", "dt_start")),
+    list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
+         order = c("dt", "uid_contact", "role"), id = "uid_contact",
+         unique = c("uid_contact", "role")),
+    list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
+         event = TRUE, order = c("dt", "uid_force"), id = "uid_force"),
+    list(name = "military", key = "regular", on = k, event = FALSE,
+         order = "uid", stages = list(raw = officer_name)),
+    list(name = "roster", key = "none", event = FALSE,
+         order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
+    list(name = "stop", key = "regular", on = k, event = TRUE,
+         order = c("dt", "uid_contact", "role"), id = "uid_contact"),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.
     list(
       name = "warrant", key = "regular",
       on = c("first_name", "middle_initial", "last_name", "appointed_year", "yob"),
-      event = FALSE
+      event = FALSE, order = c("date", "uid_warrant", "role"), id = "uid_warrant"
     )
   )
 }
+
+#' Leading sort key of `private/officer.parquet`, one row per officer alias.
+#' @export
+officer_order <- function() officer$key()
+
+#' Unique key of `private/officer.parquet`, with nulls comparing equal.
+#' @export
+officer_unique <- function() officer$key()
 
 #' Final (canonical) output path — flat, regardless of stage count.
 #' @export
@@ -57,12 +103,12 @@ raw_path <- function(s) {
   else paste0("db/stages/raw/", s$name, ".parquet")
 }
 
-#' Keyed (stage-2) output path. If a source has no event stage, keyed
-#' IS the final stage, so it goes straight to db/<name>.parquet.
+#' Keyed (stage-2) output path. If a source has no event or shift stage,
+#' keyed IS the final stage, so it goes straight to db/<name>.parquet.
 #' Only defined for sources with key != "none".
 #' @export
 keyed_path <- function(s) {
-  if (s$event) paste0("db/stages/keyed/", s$name, ".parquet")
+  if (s$event || isTRUE(s$shift)) paste0("db/stages/keyed/", s$name, ".parquet")
   else final_path(s$name)
 }
 
@@ -70,6 +116,32 @@ keyed_path <- function(s) {
 #' Only defined for sources with event = TRUE.
 #' @export
 event_path <- function(s) final_path(s$name)
+
+#' Shift (stage-3) output path. Final stage for sources with shift = TRUE.
+#' @export
+shift_path <- function(s) final_path(s$name)
+
+#' Stages a source writes, in build order: "raw", then "keyed" for a source
+#' with a UID join, then "event" or "shift" where declared.
+#' @export
+stages <- function(s) {
+  c("raw", if (s$key != "none") "keyed", if (s$event) "event", if (isTRUE(s$shift)) "shift")
+}
+
+#' Output path of a source at one stage: "raw", "keyed", "event" or "shift".
+#' @export
+stage_path <- function(s, stage) {
+  switch(stage, raw = raw_path(s), keyed = keyed_path(s), event = event_path(s),
+         shift = shift_path(s), stop("unknown stage: ", stage))
+}
+
+#' Leading sort key of a source's output at one stage. The final table
+#' uses `order`. An intermediate stage uses its `stages` entry if declared.
+#' @export
+sort_key <- function(s, stage) {
+  final <- identical(stage_path(s, stage), final_path(s$name))
+  if (final || is.null(s$stages[[stage]])) s$order else s$stages[[stage]]
+}
 
 #' Look up a single source spec by name. Errors if unknown.
 #' @export

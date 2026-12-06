@@ -1,9 +1,9 @@
 title = "Keys"
 
 [primary]
-uid = "Stable officer identifier derived with the private UID key or supplied by the reviewed registry. Null for unresolved aliases."
-assignment_row_id = "Stable identifier for one distinct normalized assignment, with source occurrences recorded in assignment_source_rows."
-aid = "Analytical assignment identifier for a resolved officer and operational shift. Multiple released variants can share an AID."
+uid = "Stable officer identifier of 16 lowercase hexadecimal characters, derived with the private UID key (recipe.uid) or supplied by the reviewed registry. Null for unresolved aliases. All aliases of one profile (first_name, last_name, appointed, yob) share one UID whatever their middle_initial, unless two or more CLEAR employee numbers, a supplemental roster collision, two or more registry UIDs or a registry conflict, or verified aliases with different UIDs show two people. uid_reason middle_initial_variant marks aliases resolved only through the shared profile; treating them as unresolved (conflicting_middle_initial) reproduces the stricter rule."
+assignment_row_id = "Identifier of one distinct normalized released assignment record, 24 lowercase hexadecimal characters (recipe.assignment_row_id). In the raw and keyed assignment stages, with source occurrences recorded in assignment_source_rows."
+aid = "Analytical identifier of one operational shift of a resolved officer, 24 lowercase hexadecimal characters (recipe.aid). Unique among non-null values in db/assignment.parquet. Released variants of the shift share it in the keyed stage."
 uid_event = "Source event identifier. Event outputs may contain several rows per identifier."
 
 [alias]
@@ -12,3 +12,38 @@ uid_contact = "For contact, p058306 packet-relative CSV path and 1-based record 
 uid_force = "TRR_REPORT_ID"
 uid_warrant = "WARRANT_NO"
 uid_ticket = "ticket_number"
+
+# aid and assignment_row_id: the first 24 lowercase hexadecimal characters
+# (96 bits) of SHA-256 over the UTF-8 bytes of the canonical string, with no
+# prefix. The canonical string is the label followed by each field in order,
+# with no separators. Field values are those stored in the assignment stages.
+[recipe]
+digest = "First 24 lowercase hex characters of SHA-256(canonical string as UTF-8)."
+null_field = "-:"
+field = "<UTF-8 byte length of the rendered value, in decimal>:<rendered value>"
+string = "as stored"
+date = "YYYY-MM-DD"
+timestamp = "YYYY-MM-DDTHH:MM:SS, without a time zone"
+boolean = "true or false"
+integer = "decimal"
+
+[recipe.aid]
+label = "CPAD AID v2:"
+fields = ["uid", "date", "dt_start", "dt_end", "unit", "watch", "beat", "vehicle", "present_for_duty", "absence_code"]
+null_uid = "No AID."
+example_canonical = "CPAD AID v2:16:002cce80ec60e21010:2020-01-0119:2020-01-01T08:00:0019:2020-01-01T16:00:001:11:12:111:54:true-:"
+example_id = "f3804faa7cff85761870aa23"
+
+[recipe.assignment_row_id]
+label = "CPAD assignment row v2:"
+fields = ["date", "unit", "watch", "beat", "vehicle", "dt_start", "dt_end", "last_name", "first_name", "middle_initial", "rank", "star", "gender", "race", "yob", "appointed", "present_for_duty", "absence_code", "absence_description"]
+example_canonical = "CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:0019:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-014:true-:-:"
+example_id = "f05c81a1797570108484f1ea"
+
+[recipe.uid]
+digest = "First 16 lowercase hex characters of HMAC-SHA256(key, message)."
+key = "The ASCII text of the single 64-character lowercase hex line in private/officer-uid.key, without hex decoding."
+message = "CPAD officer UID v1:<domain>:<anchor>"
+profile = "Domain profile. The anchor is the normalized first_name, last_name, appointed and yob, each encoded as a recipe field."
+clear = "Domain clear, used when CLEAR employee numbers separate namesakes or link aliases. The anchor is the normalized employee number."
+registry = "A registry UID must have 16 hexadecimal characters."

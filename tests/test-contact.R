@@ -1,4 +1,5 @@
-box::use(import/contact)
+options(box.path = normalizePath(if (file.exists("proc/spec.R")) "." else ".."))
+box::use(import/contact, proc/spec)
 
 testthat::test_that("contact IDs track source records across file enumeration changes", {
   packet <- tempfile("contact-packet-")
@@ -46,4 +47,8 @@ testthat::test_that("contact IDs track source records across file enumeration ch
   testthat::expect_equal(nrow(before), 6L)
   testthat::expect_equal(anyDuplicated(before[c("uid_contact", "role")]), 0L)
   testthat::expect_true(all(after$race == "TEST"))
+
+  # The raw stage has the columns of its declared sort key.
+  columns <- names(contact$melt(contact$query(first, packet))$collect_schema())
+  testthat::expect_identical(setdiff(spec$sort_key(spec$get("contact"), "raw"), columns), character())
 })

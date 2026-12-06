@@ -155,16 +155,16 @@ build <- function() {
     with_columns(
       pl$
         col(
-          !!!c("notify_oemc",
-               "notify_district_sergeant",
-               "notify_operational_command",
-               "notify_detective_division",
-               "duty_status",
-               "officer_injured",
-               "in_uniform",
-               "civilian_armed",
-               "civilian_injured",
-               "civilian_alleged_injury")
+          c("notify_oemc",
+            "notify_district_sergeant",
+            "notify_operational_command",
+            "notify_detective_division",
+            "duty_status",
+            "officer_injured",
+            "in_uniform",
+            "civilian_armed",
+            "civilian_injured",
+            "civilian_alleged_injury")
         )$
         is_in(
           pl$lit(c("Y", "True", "TRUE"))$implode()

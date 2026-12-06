@@ -1,53 +1,123 @@
 '.__module__.'
 
-box::use(polars[pl])
+#' Portable assignment identifiers.
+#'
+#' An identifier is the first 24 lowercase hexadecimal characters (96 bits)
+#' of the SHA-256 digest of a canonical UTF-8 string. The string is a domain
+#' label followed by every payload field in a fixed order. A null field is
+#' `-:`. Any other field is `<UTF-8 byte length>:<value>`, with the value
+#' rendered from its column type:
+#'   String           as stored
+#'   Date             YYYY-MM-DD
+#'   naive Datetime   YYYY-MM-DDTHH:MM:SS
+#'   Boolean          true or false
+#'   integer          decimal
+#' Any other type is an error. `README.md` documents a worked example.
 
-# The v1 identifiers use two independently seeded Polars struct hashes.
-# The schema, field order and locked Polars release are part of v1. A
-# Polars upgrade must preserve the v1 test vectors or migrate the IDs.
-# Struct hashing retains typed field boundaries and distinguishes nulls.
+box::use(
+  digest[getVDigest],
+  polars[as_polars_series, pl]
+)
+
+id_chars <- 24L
+sha256 <- getVDigest(algo = "sha256")
+
+#' Domain label and ordered payload for the analytical shift ID.
 #' @export
-fingerprint <- function(payload, prefix) {
-  pl$concat_str(
-    pl$lit(prefix),
-    payload$hash(0L, 1L, 2L, 3L)$cast(pl$String),
-    payload$hash(4L, 5L, 6L, 7L)$cast(pl$String),
-    separator = "-"
-  )
+aid_label <- "CPAD AID v2:"
+#' @export
+aid_fields <- c(
+  "uid", "date", "dt_start", "dt_end", "unit", "watch", "beat", "vehicle",
+  "present_for_duty", "absence_code"
+)
+
+#' Domain label for the released assignment row ID. The importer supplies the
+#' ordered payload, which is every normalized released column except the
+#' modifier fields.
+#' @export
+row_label <- "CPAD assignment row v2:"
+
+render <- function(name, dtype) {
+  column <- pl$col(name)
+  if (inherits(dtype, "polars_dtype_string")) {
+    column
+  } else if (inherits(dtype, "polars_dtype_date")) {
+    column$dt$strftime("%Y-%m-%d")
+  } else if (inherits(dtype, "polars_dtype_datetime") && is.null(dtype$time_zone)) {
+    column$dt$strftime("%Y-%m-%dT%H:%M:%S")
+  } else if (inherits(dtype, "polars_dtype_boolean")) {
+    pl$when(column)$then(pl$lit("true"))$otherwise(pl$lit("false"))
+  } else if (inherits(dtype, "polars_dtype_integer")) {
+    column$cast(pl$String)
+  } else {
+    stop(sprintf("Cannot encode column `%s` of type %s in an ID.", name, format(dtype)))
+  }
 }
 
-# Confirm the locked native hashing behavior before building either ID.
+#' Canonical string expression for the named fields of a frame schema.
 #' @export
-assert_compatible <- local({
-  checked <- FALSE
-  function() {
-    if (checked) return(invisible(NULL))
+canonical <- function(schema, label, fields) {
+  absent <- setdiff(fields, names(schema))
+  if (length(absent)) stop("ID payload columns are missing: ", paste(absent, collapse = ", "))
+  parts <- lapply(fields, function(name) {
+    value <- render(name, schema[[name]])
+    pl$when(pl$col(name)$is_null())$then(pl$lit("-:"))$
+      otherwise(pl$concat_str(value$str$len_bytes()$cast(pl$String), pl$lit(":"), value))
+  })
+  pl$concat_str(pl$lit(label), !!!parts)
+}
 
-    dates <- c("2020-01-02", "2020-01-03")
-    sample <- pl$DataFrame(
-      text = c("alpha", NA_character_),
-      time = as.POSIXct(dates, tz = "UTC"),
-      date = as.Date(dates),
-      number = c(17L, NA_integer_),
-      flag = c(TRUE, FALSE)
-    )
-    payload <- pl$struct("text", "time", "date", "number", "flag")
-    result <- as.data.frame(sample$select(fingerprint(payload, "v1")))[[1]]
-    expected <- c(
-      "v1-14825888563188909027-12879398863487395909",
-      "v1-14555799948085702848-14609936540857745596"
-    )
-    if (!identical(result, expected)) {
-      stop("Polars does not reproduce the v1 assignment IDs. Restore the locked version.")
-    }
-    checked <<- TRUE
-    invisible(NULL)
+# Full SHA-256 hex digests of canonical strings. Missing input stays missing.
+digest_hex <- function(text) {
+  hex <- rep(NA_character_, length(text))
+  present <- !is.na(text)
+  if (any(present)) hex[present] <- sha256(text[present], serialize = FALSE)
+  hex
+}
+
+#' Append an ID column, hashing at most `chunk_size` rows at a time in R.
+#'
+#' The frame is materialized once to a temporary Parquet file. Each chunk is
+#' read back, hashed, and written with its IDs to a temporary Parquet part.
+#' The returned lazy frame scans those parts, which stay in the session
+#' temporary directory. Rows where `when` is false or null get a null ID.
+#' @export
+with_id <- function(frame, name, label, fields, when = NULL, chunk_size = 1e6) {
+  dir <- tempfile("cpad-id-")
+  dir.create(dir)
+  input <- file.path(dir, "input.parquet")
+  on.exit(unlink(input), add = TRUE)
+  frame$sink_parquet(input)
+
+  staged <- pl$scan_parquet(input)
+  text <- canonical(staged$collect_schema(), label, fields)
+  if (!is.null(when)) text <- pl$when(when)$then(text)
+  n <- as.data.frame(staged$select(pl$len())$collect())[[1]]
+  chunk_size <- as.integer(chunk_size)
+  starts <- seq(0L, by = chunk_size, length.out = max(1L, ceiling(n / chunk_size)))
+  parts <- file.path(dir, sprintf("part-%06d.parquet", seq_along(starts)))
+  for (i in seq_along(starts)) {
+    chunk <- staged$slice(starts[[i]], chunk_size)$collect()
+    hex <- digest_hex(chunk$select(text)$to_series()$to_r_vector())
+    chunk$with_columns(pl$lit(as_polars_series(hex))$str$head(id_chars)$alias(name))$
+      write_parquet(parts[[i]])
+    rm(chunk, hex)
   }
-})
+  pl$scan_parquet(parts)
+}
 
-# An identifier must never map to multiple payloads. This native Polars
-# expression raises an error during collection or sinking on any collision.
+#' Fail unless distinct payloads and distinct non-null IDs correspond 1:1.
+#' The same payload always yields the same ID, so a shortfall in distinct IDs
+#' means that two different payloads share one.
 #' @export
-one_payload <- function(count) {
-  count$replace_strict(old = 1L, new = TRUE)
+assert_unique <- function(frame, name, fields) {
+  counts <- as.data.frame(frame$filter(pl$col(name)$is_not_null())$select(
+    pl$col(name)$n_unique()$alias("ids"),
+    pl$struct(!!!fields)$n_unique()$alias("payloads")
+  )$collect())
+  if (nrow(counts) && counts$ids != counts$payloads) {
+    stop(sprintf("`%s` maps %s distinct payloads to %s distinct IDs.",
+                 name, counts$payloads, counts$ids))
+  }
+  invisible(frame)
 }

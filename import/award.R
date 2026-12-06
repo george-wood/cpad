@@ -226,7 +226,7 @@ post_legacy <- function(lf) {
     "incident_start", "incident_end", "ceremony_date"
   )
   lf$with_columns(
-    pl$col(!!!date_cols)$str$to_datetime(format = fmt, strict = FALSE)$dt$date()
+    pl$col(date_cols)$str$to_datetime(format = fmt, strict = FALSE)$dt$date()
   )
 }
 
@@ -240,7 +240,7 @@ post_p506887 <- function(lf) {
   )
   lf$
     with_columns(
-      pl$col(!!!date_cols)$str$to_date(format = fmt, strict = FALSE),
+      pl$col(date_cols)$str$to_date(format = fmt, strict = FALSE),
       # Build "LAST, FIRST M" to match the free-text `requester` produced
       # by the other packets. fill_null keeps the concat non-null when
       # any of the three parts is missing.
@@ -270,7 +270,7 @@ post_p583900 <- function(lf) {
   )
   lf$
     with_columns(
-      pl$col(!!!date_cols)$str$to_date(format = fmt, strict = FALSE)
+      pl$col(date_cols)$str$to_date(format = fmt, strict = FALSE)
     )$
     drop(!!!extra_cols)
 }

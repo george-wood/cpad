@@ -4,8 +4,8 @@ db/
 csv/
 private/
 
-# Temporary files
-compare.R
+# targets store. validation.md, manifest.tsv and diagnostics.md record a build.
+_targets/
 
 # OS
 .DS_Store

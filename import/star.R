@@ -160,23 +160,23 @@ build <- function() {
             col("sworn")$
             eq("Y"),
           pl$
-            col(!!!c("appointed", "resigned"))$
+            col(c("appointed", "resigned"))$
             str$to_date(format = "%m/%d/%y", strict = FALSE)
         )$
         drop("star_index"),
       scan_aliased(path()$p596580_2, get_schema(), alias())$
         with_columns(
           pl$
-            col(!!!c("appointed",
-                     "resigned",
-                     "title_effective",
-                     "title_start",
-                     "unit_start",
-                     "unit_end",
-                     "unit_next_start",
-                     "unit_next_end",
-                     "star_start",
-                     "star_end"))$
+            col(c("appointed",
+                  "resigned",
+                  "title_effective",
+                  "title_start",
+                  "unit_start",
+                  "unit_end",
+                  "unit_next_start",
+                  "unit_next_end",
+                  "star_start",
+                  "star_end"))$
             str$to_date(format = "%Y/%m/%d", strict = FALSE)
         )$
         join(
@@ -184,9 +184,9 @@ build <- function() {
             scan_aliased(path()$p596580_4, get_schema(), alias())$
               with_columns(
                 pl$
-                  col(!!!c("appointed",
-                           "star_start",
-                           "star_end"))$
+                  col(c("appointed",
+                        "star_start",
+                        "star_end"))$
                   str$to_date(format = "%Y/%m/%d", strict = FALSE)
               ),
           how = "left",

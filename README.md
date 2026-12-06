@@ -4,20 +4,20 @@ Ingest and process data obtained via public records requests from the Chicago Po
 
 ## Development
 
-The preprocessing pipeline is in development, and its input data is unavailable in a public repository. Place input CSVs under `raw/` at the project root, using the source-specific paths in `import/`. Git ignores `raw/`, `db/`, `csv/`, and `private/`.
+The preprocessing pipeline is in development, and its input data is unavailable in a public repository. Place input CSVs under `raw/` at the project root, using the source-specific paths in `import/`. Git ignores `raw/`, `db/`, `csv/`, `private/`, and the `targets` store `_targets/`.
 
 ### Set up R and restore packages
 
-Use R 4.4.1 from the repository root. With `rig`, run `rig add 4.4.1` if the version is missing, then select it in a shell for this project.
+Use R 4.6.1 from the repository root. With `rig`, run `rig add 4.6.1` if the version is missing, then select it in a shell for this project or make it the default with `rig default 4.6.1`.
 
 ```sh
-rig run -r 4.4.1 --shell
+rig run -r 4.6.1 --shell
 Rscript --version
 ```
 
-Alternatively, put the `bin` directory of your R 4.4.1 installation first on `PATH` for this shell. `./make.sh` uses the `Rscript` on `PATH`. For RStudio, open the project with `rig rstudio 4.4.1 cpad.Rproj`.
+Alternatively, put the `bin` directory of your R 4.6.1 installation first on `PATH` for this shell. `./make.sh` uses the `Rscript` on `PATH`. Before anything else, it compares that R with the version recorded in `renv.lock`. It stops when the major or minor version differs and warns when only the patch level differs. The check runs R with `--vanilla`, so the project `.Rprofile` and renv do not start under the wrong R. For RStudio, open the project with `rig rstudio 4.6.1 cpad.Rproj`.
 
-The project defaults to using the upstream static Rust library for the pinned `polars` 1.14.0. On Apple Silicon with arm64 R, the installer verifies the download's SHA-256 checksum and links the library against R. Use an R-compatible C/C++ toolchain for source package builds, such as the Xcode Command Line Tools on macOS. If the static library is unavailable for your platform, the Rust source build requires Rust 1.95.0 or later.
+The lockfile pins `polars` 2.1.0 from the `v2.1.0` tag of `pola-rs/r-polars` (commit `8af96e2ecbb8567c67bb50b7677b81a45872e87a`). The project defaults to using the upstream static Rust library for it, which requires R 4.5.0 or later. On Apple Silicon with arm64 R, the installer verifies the download's SHA-256 checksum and links the library against R. Use an R-compatible C/C++ toolchain for source package builds, such as the Xcode Command Line Tools on macOS. If the static library is unavailable for your platform, the Rust source build requires Rust 1.97.0 or later.
 
 ```sh
 Rscript -e 'renv::restore(prompt = FALSE)'
@@ -55,19 +55,101 @@ Rscript tests/run.R
 ./make.sh
 ```
 
-`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables are under `db/`, with match rates in `diagnostics.md`. Compare clean builds by schema and row values with duplicate counts preserved. The order of records and Parquet row groups can vary.
+`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables are under `db/`, with match rates in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs materializes temporary Parquet copies of the assignment stages in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
 
-To check reproducibility, prepare two copies of the project with empty output and caches. Give both copies the same raw data, UID key, registry (if present), and locked R packages. Build with different Polars thread counts and compare using Python with DuckDB 2.0.1. The full comparison can use tens of gigabytes of temporary disk space.
+Every Parquet file under `db/`, including the stages, and `private/officer.parquet` uses zstd compression at level 3 and row groups of 262,144 rows. Rows are written in a total order. The leading sort key below comes first. Every remaining column follows in schema order, and nulls sort last. Nested columns, such as `assignment_source_rows`, are not part of the order, so a table with a nested column has a unique ID in its key. Before the UID join, the officer's last name, first name, appointment date, and birth year take the place of `uid`. The keys are declared in `proc/spec.R` and applied in `proc/parquet.R`.
+
+| File | Leading sort key |
+| --- | --- |
+| `db/arrest.parquet` and its stages | `dt`, `uid_arrest`, `role` |
+| `db/assignment.parquet` | `uid`, `dt_start`, `aid` |
+| `db/stages/keyed/assignment.parquet` | `uid`, `dt_start`, `assignment_row_id` |
+| `db/stages/raw/assignment.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `dt_start`, `assignment_row_id` |
+| `db/award.parquet` | `uid`, `incident_start`, `uid_award` |
+| `db/stages/raw/award.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `incident_start`, `uid_award` |
+| `db/beat.parquet` | `beat`, `unit`, `dt_start` |
+| `db/contact.parquet` and its stages | `dt`, `uid_contact`, `role` |
+| `db/force.parquet` and its stages | `dt`, `uid_force` |
+| `db/military.parquet` | `uid` |
+| `db/stages/raw/military.parquet` | `last_name`, `first_name`, `appointed`, `yob` |
+| `db/roster.parquet` | `last_name`, `first_name`, `middle_initial`, `appointed`, `yob` |
+| `db/stop.parquet` and its stages | `dt`, `uid_contact`, `role` |
+| `db/warrant.parquet` and its stage | `date`, `uid_warrant`, `role` |
+| `private/officer.parquet` | `first_name`, `middle_initial`, `last_name`, `appointed`, `yob` |
+
+To check reproducibility, prepare two copies of the project with empty output and caches. Give both copies the same raw data, UID key, registry (if present), and locked R packages. Build with different Polars thread counts and compare the file digests. The two lists match line for line.
 
 ```sh
-(cd /path/to/build-1 && POLARS_MAX_THREADS=1 ./make.sh)
+(cd /path/to/build-1 && POLARS_MAX_THREADS=2 ./make.sh)
 (cd /path/to/build-2 && POLARS_MAX_THREADS=7 ./make.sh)
+digests() (cd "$1" && find db private/officer.parquet diagnostics.md -type f \( -name '*.parquet' -o -name '*.md' \) | LC_ALL=C sort | xargs shasum -a 256)
+diff <(digests /path/to/build-1) <(digests /path/to/build-2) && echo identical
+```
+
+When digests differ, the slower logical comparison reports which tables, rows, and linkage columns differ, independent of row order and row groups. It uses Python with DuckDB 2.0.1 and can use tens of gigabytes of temporary disk space.
+
+```sh
 python tests/verify-builds.py /path/to/build-1 /path/to/build-2
 ```
 
+### Checks and build records
+
+After every table and the officer lookup are built, `./make.sh` checks the files with `proc/integrity.R` and writes the counts to `validation.md`. Any failed check stops the build with a list of every failed check, after the report is written. The checks are:
+
+- `uid` is null or 16 lowercase hexadecimal characters. `aid` is null or 24, and `assignment_row_id` is always 24.
+- Every non-null `uid` is in `private/officer.parquet`. `uid` is non-null exactly when `uid_status` is `resolved`, and `uid_status` and `uid_reason` are never null.
+- `aid` is unique among the non-null rows of `db/assignment.parquet`. Outside the event tables, `aid` is null exactly when `uid` is null.
+- In each event table, every non-null `aid` is a shift in `db/assignment.parquet` with the event's `uid`, and the event time is inside the linkage window that `proc/aid.R` uses. `aid` is non-null exactly when `aid_match_status` is a `matched_*` status, and `aid_match_status` takes only the values `proc/aid.R` produces.
+- The identifier and unique key that `proc/spec.R` declares for each source hold in its raw, keyed, and event stages. Officer aliases are unique by first name, middle initial, last name, appointment date, and birth year, with nulls comparing equal.
+- Each source has the same number of rows at its raw, keyed, and event stages. `db/assignment.parquet` has one row per distinct keyed `aid` plus the keyed rows without one.
+
+`validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, and fully duplicate rows. It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
+
+`diagnostics.md`, `validation.md`, and `manifest.tsv` are the tracked records of a build. To confirm that a build matches the committed reference, build and then check that Git reports no change to them.
+
+```sh
+./make.sh
+git status --short -- manifest.tsv validation.md diagnostics.md
+git diff -- manifest.tsv validation.md diagnostics.md
+```
+
+Changed `input` lines mean the raw data differ. Changed `output` lines with unchanged inputs mean that the code or the R environment produced different bytes. `manifest.tsv` leaves out `private/`, so compare `private/officer.parquet` with the digest recipe above.
+
+`./make.sh outdated` lists the targets that `./make.sh` would rerun, or reports that nothing is outdated. Input targets discover their files when they run, so a build always reruns them. The command therefore reruns only the input targets first, which updates their record of the input files in `_targets/` and writes no output, and then judges every other target against that record. A changed code file, a changed raw input, or a new file that an importer would select makes its dependent targets outdated. `targets` also tracks each `box` module with its source references, which include the module file's modification time and the project directory. Touching a module file without changing it, or moving the project to another directory, therefore also marks the dependent targets outdated.
+
 ### Linkage columns
 
-- `uid_status` and `uid_reason` report how each officer alias resolved. The lookup compares normalized names, appointment information, and birth year against source aliases and available evidence. Competing identities or insufficient evidence can leave `uid` null. A legacy numeric UID has a different format and may reflect different linkage.
-- Every distinct normalized assignment receives an `assignment_row_id`. Records that differ only in editing metadata share that row ID. The nested `assignment_source_rows` records the CSV path and 1-based record number for each occurrence. The raw stage keeps the modifier fields for source audits. The analytical `aid` uses the resolved officer and operational shift fields. An operational shift change creates a new AID. Badge and other released variants sharing that shift keep their own row IDs. `aid_variant_count` and `aid_badge_ambiguous` describe the variants. A startup test checks the versioned assignment IDs against the locked Polars hashing behavior.
+- `uid` identifies an officer with 16 lowercase hexadecimal characters. `uid_status` and `uid_reason` report how each officer alias resolved. The lookup compares normalized names, appointment information, and birth year against source aliases and available evidence. All aliases of one profile (first name, last name, appointment date, and birth year) share one UID, whatever their middle initials. Evidence of two people overrides this: two or more CLEAR employee numbers, a supplemental roster collision, two or more registry UIDs or a registry conflict, or verified aliases with different UIDs. Then only aliases with their own CLEAR or registry evidence resolve. An undated alias takes the UID of its name and appointment date when they have one birth year, through the dated alias with the same middle initial or, for a middle initial not seen there, when every dated alias has the same UID. `uid_reason` is `middle_initial_variant` for aliases that resolve only through the shared profile. Treating those aliases as unresolved, with reason `conflicting_middle_initial`, reproduces the stricter rule that requires evidence for every middle-initial variant. Competing identities or insufficient evidence can leave `uid` null. A legacy numeric UID has a different format and may reflect different linkage.
+- Assignment has three stages. `db/stages/raw/assignment.parquet` has one row for every distinct normalized released record, with officer names. Records that differ only in editing metadata share that row. Its `assignment_row_id` identifies the record. The nested `assignment_source_rows` lists the CSV path, 1-based record number, and modifier fields of each occurrence. `db/stages/keyed/assignment.parquet` keeps the same rows and row IDs. It replaces the names with the UID columns, keeps only the path and record number in `assignment_source_rows`, and adds `aid`. This stage links each shift to its released records.
+- `aid` identifies one operational shift of a resolved officer. It uses the UID and the operational shift fields, so an operational shift change creates a new AID. Badge and other released variants of one shift share the AID. `aid_variant_count` counts the variants and `aid_badge_ambiguous` is true when their badge numbers (`star`) differ. Rows without a resolved UID have a null AID.
+- `db/assignment.parquet` has one row per AID, plus the rows with a null AID, unchanged. It omits `assignment_row_id` and `assignment_source_rows`. The AID fields are the same for every variant of a shift. Each other column keeps its value when all variants agree, with null counting as a value, and is otherwise null. When variants resolve through aliases with different `uid_reason` values, the reason is `officer_aliases`, as in the officer lookup.
 - Event matching examines the resolved officer’s eligible shifts within one hour before the start through three hours after the end. It prefers a present-for-duty shift and then the shortest distance to the shift interval. Equal best scores across distinct AIDs leave the event unresolved. `aid_match_status` records the outcome, `aid_candidate_count` counts tied best AIDs, and `strict` is true within one hour of either end of the shift, including the shift itself.
 - For legacy contact cards, `uid_contact` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` and each officer is taken from the same CSV record as the stop details. Repeated stop IDs and roles can occur.
+
+### Identifier recipes
+
+`aid` and `assignment_row_id` are the first 24 lowercase hexadecimal characters (96 bits) of the SHA-256 digest of a canonical UTF-8 string. The stored value has no prefix. The canonical string is a domain label followed by every payload field in the order below, with no separators.
+
+- A null field is `-:`.
+- Any other field is the UTF-8 byte length of its rendered value in decimal, a colon, and the rendered value.
+- Strings render as stored, dates as `YYYY-MM-DD`, timestamps as `YYYY-MM-DDTHH:MM:SS` without a time zone, booleans as `true` or `false`, and integers in decimal.
+
+| ID | Label | Fields in order |
+|---|---|---|
+| `aid` | `CPAD AID v2:` | `uid`, `date`, `dt_start`, `dt_end`, `unit`, `watch`, `beat`, `vehicle`, `present_for_duty`, `absence_code` |
+| `assignment_row_id` | `CPAD assignment row v2:` | `date`, `unit`, `watch`, `beat`, `vehicle`, `dt_start`, `dt_end`, `last_name`, `first_name`, `middle_initial`, `rank`, `star`, `gender`, `race`, `yob`, `appointed`, `present_for_duty`, `absence_code`, `absence_description` |
+
+The field values are those stored in the assignment stages, after the normalization in `import/assignment.R`. For example, a shift for UID `002cce80ec60e210` on 2020-01-01 from 08:00 to 16:00, in unit 1, watch 1, beat 11, and vehicle 5, present for duty and without an absence code, has this canonical string.
+
+```text
+CPAD AID v2:16:002cce80ec60e21010:2020-01-0119:2020-01-01T08:00:0019:2020-01-01T16:00:001:11:12:111:54:true-:
+```
+
+Its AID is `f3804faa7cff85761870aa23`.
+
+```sh
+printf '%s' 'CPAD AID v2:16:002cce80ec60e21010:2020-01-0119:2020-01-01T08:00:0019:2020-01-01T16:00:001:11:12:111:54:true-:' |
+  shasum -a 256 | cut -c1-24
+```
+
+A UID is the first 16 lowercase hexadecimal characters (64 bits) of HMAC-SHA256. The key is the ASCII text of the single 64-character line in `private/officer-uid.key`, without hex decoding. The message is `CPAD officer UID v1:profile:` followed by the normalized `first_name`, `last_name`, `appointed`, and `yob`, each encoded as an ID field above. When CLEAR employee numbers separate namesakes or link aliases, the message is `CPAD officer UID v1:clear:` followed by the normalized employee number. A registry UID must have 16 hexadecimal characters. `tests/test-assignment.R` and `tests/test-officer.R` pin these recipes with fixed vectors.

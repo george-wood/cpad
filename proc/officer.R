@@ -126,7 +126,7 @@ registry_evidence <- function(path) {
   )
   rows$uid <- tolower(rows$uid)
   if (any(!stats::complete.cases(rows[c(name_date, "uid")])) ||
-      any(!grepl("^[0-9a-f]{64}$", rows$uid))) {
+      any(!grepl(paste0("^[0-9a-f]{", uid_chars, "}$"), rows$uid))) {
     stop("The officer UID registry requires names, a full appointment date and a valid UID.")
   }
   rows
@@ -142,6 +142,10 @@ tuple <- function(rows, columns) {
   do.call(paste0, parts)
 }
 
+# A UID is the first 16 lowercase hexadecimal characters (64 bits) of
+# HMAC-SHA256. The HMAC key is the ASCII text of the 64-character key line.
+uid_chars <- 16L
+
 uid_hasher <- function(path) {
   if (is.null(path) || !file.exists(path)) {
     stop("An officer UID key file is required. Supply uid_key_path.")
@@ -151,8 +155,8 @@ uid_hasher <- function(path) {
     stop("The officer UID key file must contain one line of 64 lowercase hexadecimal characters.")
   }
   function(domain, anchor) {
-    hmac(secret, paste0("CPAD officer UID v1:", domain, ":", anchor),
-      algo = "sha256", serialize = FALSE)
+    substr(hmac(secret, paste0("CPAD officer UID v1:", domain, ":", anchor),
+      algo = "sha256", serialize = FALSE), 1L, uid_chars)
   }
 }
 
@@ -178,6 +182,15 @@ with_missing_middle <- function(rows) {
 # Supplemental UID disagreements put a profile under review, but those IDs
 # alone cannot establish a linkage. A reviewed registry can bind observed
 # aliases to the original UID when identifying attributes are corrected.
+#
+# A profile (name, appointment date and birth year) identifies one officer
+# whatever the middle initials of its aliases, unless there is evidence of
+# two people: two or more CLEAR employee numbers, a supplemental roster
+# collision, two or more registry UIDs or a registry conflict, or verified
+# aliases that resolve to different UIDs. Aliases that resolve only through
+# the shared profile have the reason `middle_initial_variant`. Treating them
+# as unresolved, with reason `conflicting_middle_initial`, reproduces the
+# stricter rule that requires evidence for every middle-initial variant.
 resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash) {
   employees <- known(clear$employee)
   disputed <- length(known(supplemental$supplemental)) > 1L
@@ -246,6 +259,20 @@ resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash
     uid[is.na(aliases$middle_initial)] <- identified[1]
     reasons[is.na(aliases$middle_initial)] <- "missing_middle_initial"
   }
+  # Without evidence of two people, the remaining aliases are middle-initial
+  # variants and take the UID the profile has or would have.
+  if (identical(reason, "conflicting_middle_initial")) {
+    profile_uid <- if (length(registered)) registered else if (length(employees)) {
+      employee_uid(employees)
+    } else {
+      hash("profile", anchor)
+    }
+    if (length(profile_uid) == 1L && all(known(uid) == profile_uid)) {
+      variant <- is.na(uid)
+      uid[variant] <- profile_uid
+      reasons[variant] <- "middle_initial_variant"
+    }
+  }
   status(aliases, uid, reasons)
 }
 
@@ -289,22 +316,32 @@ anchor_clear <- function(clear, registry, hash) {
 
 complete_profiles <- function(rows) rows[stats::complete.cases(rows[profile]), , drop = FALSE]
 
+# An undated alias takes the UID of the dated alias with the same middle
+# token when its name and appointment date have one birth year. The first
+# pass treats dated middle-initial variants as unresolved. The second pass
+# resolves, as middle-initial variants, undated aliases that match such a
+# variant and undated aliases with an unseen token when every dated alias
+# shares one UID.
 resolve_no_year <- function(rows, candidates, registry) {
   years <- known(candidates$yob)
   if (length(years) > 1L) return(status(rows, NA_character_, "multiple_birth_years"))
   # A reviewed exact alias can support an undated record when the registry
   # itself declares a missing birth year.
   reviewed <- unique(registry[is.na(registry$yob), c("middle_initial", "uid"), drop = FALSE])
+  variant <- candidates$uid_reason %in% "middle_initial_variant"
+  verified <- candidates
+  verified$uid[variant] <- NA_character_
+  verified$uid_reason[variant] <- "conflicting_middle_initial"
   if (!length(years)) {
     output <- status(rows, NA_character_, "missing_birth_year")
   } else {
-    undated <- candidates
+    undated <- verified
     undated$yob <- NA_integer_
     m <- match(tuple(rows, key()), tuple(undated, key()))
-    uid <- candidates$uid[m]
+    uid <- verified$uid[m]
     reason <- ifelse(
       is.na(m), "conflicting_middle_initial",
-      ifelse(is.na(uid), candidates$uid_reason[m], "unique_birth_year")
+      ifelse(is.na(uid), verified$uid_reason[m], "unique_birth_year")
     )
     output <- status(rows, uid, reason)
   }
@@ -314,6 +351,17 @@ resolve_no_year <- function(rows, candidates, registry) {
       output[i, ] <- status(rows[i, ], NA_character_, "conflicting_registry")
     } else if (length(ids) == 1L && output$uid_status[i] != "ambiguous") {
       output[i, ] <- status(rows[i, ], ids, "registered_alias")
+    }
+  }
+  if (length(years)) {
+    shared <- known(candidates$uid)
+    shared <- if (length(shared) == 1L && !anyNA(candidates$uid)) shared else NA_character_
+    variant_uid <- ifelse(is.na(m), shared, ifelse(variant[m], candidates$uid[m], NA_character_))
+    for (i in which(output$uid_reason == "conflicting_middle_initial" & !is.na(variant_uid))) {
+      ids <- known(reviewed$uid[reviewed$middle_initial %in% rows$middle_initial[i]])
+      if (!length(ids) || identical(ids, variant_uid[i])) {
+        output[i, ] <- status(rows[i, ], variant_uid[i], "middle_initial_variant")
+      }
     }
   }
   output
