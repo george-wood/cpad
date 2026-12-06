@@ -67,7 +67,7 @@ alias_p061715 <- function() {
     RANK                = "rank",
     LAST_PROMOTION_DATE = "last_promotion",
     RESIGNATION_DATE    = "resigned",
-    PPS_AWARD_DETAIL_ID = "uid_award",
+    PPS_AWARD_DETAIL_ID = "award_id",
     AWARD_TYPE          = "award_type",
     AWARD_REQUEST_DATE  = "award_requested",
     TRACKING_NO         = "tracking_no",
@@ -95,7 +95,7 @@ alias_p456632 <- function() {
   a <- alias_p061715()
   a$PPS_AWARD_DETAIL_ID <- NULL
   c(a, list(
-    AWARD_ID       = "uid_award",
+    AWARD_ID       = "award_id",
     DELAYED_REASON = "delayed_reason"
   ))
 }
@@ -141,7 +141,7 @@ alias_p506887 <- function() {
     SENIORITY_DATE      = "last_promotion",
     RESIGNATION_DATE    = "resigned",
     AWARDEE_RANK        = "rank",
-    AWARD_REF_NUMBER    = "uid_award",
+    AWARD_REF_NUMBER    = "award_id",
     AWARD_TYPE          = "award_type",
     AWARD_REQUEST_DATE  = "award_requested",
     CURRENT_STATUS      = "status",
@@ -198,7 +198,7 @@ alias_p583900 <- function() {
     LAST_PROMOTION_SENIORITY_DATE = "last_promotion",
     AWARD_TYPE                    = "award_type",
     AWARD_REQUEST_DATE            = "award_requested",
-    AWARD_REF_NUMBER              = "uid_award",
+    AWARD_REF_NUMBER              = "award_id",
     CURRENT_STATUS                = "status",
     REQ_NAME                      = "requester",
     INCIDENT_START_DATE           = "incident_start",
@@ -277,10 +277,10 @@ post_p583900 <- function(lf) {
 
 #' Read all four packets, normalize, concat, and dedupe.
 #'
-#' Packets overlap by `uid_award` (same system-wide IDs recur across
+#' Packets overlap by `award_id` (same system-wide IDs recur across
 #' releases). We concat in release order (oldest -> newest) and dedupe
 #' with `keep = "last"` so the most recent release's values win on shared
-#' IDs. Rows with a null `uid_award` are dropped — they can't be joined
+#' IDs. Rows with a null `award_id` are dropped — they can't be joined
 #' to anything downstream.
 #' @export
 build <- function() {
@@ -316,6 +316,6 @@ build <- function() {
   }
 
   unified$
-    filter(pl$col("uid_award")$is_not_null())$
-    unique("uid_award", keep = "last", maintain_order = TRUE)
+    filter(pl$col("award_id")$is_not_null())$
+    unique("award_id", keep = "last", maintain_order = TRUE)
 }

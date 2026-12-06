@@ -80,7 +80,14 @@ test_that("every stage of every source declares a sort key", {
                    c("last_name", "first_name", "appointed", "yob", "dt_start", "assignment_row_id"))
   expect_identical(spec$sort_key(assignment, "keyed"), c("uid", "dt_start", "assignment_row_id"))
   expect_identical(spec$sort_key(assignment, "shift"), c("uid", "dt_start", "aid"))
-  expect_identical(spec$sort_key(spec$get("award"), "keyed"), c("uid", "incident_start", "uid_award"))
-  expect_identical(spec$sort_key(spec$get("arrest"), "raw"), c("dt", "uid_arrest", "role"))
+  expect_identical(spec$sort_key(spec$get("award"), "keyed"), c("uid", "incident_start", "award_id"))
+  expect_identical(spec$sort_key(spec$get("arrest"), "raw"), c("dt", "arrest_id", "role"))
   expect_error(spec$stage_path(assignment, "other"), "unknown stage")
+})
+
+test_that("source identifiers are distinct and not named like the officer uid", {
+  ids <- unlist(lapply(spec$sources(), function(s) s$id))
+  expect_identical(anyDuplicated(ids), 0L)
+  expect_identical(grep("^uid", ids, value = TRUE), character())
+  expect_identical(c(spec$get("contact")$id, spec$get("stop")$id), c("contact_id", "stop_id"))
 })

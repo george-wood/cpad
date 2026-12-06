@@ -29,23 +29,23 @@ testthat::test_that("contact IDs track source records across file enumeration ch
 
   keys <- function(files) {
     contact$melt(contact$query(files, packet))$
-      select("uid_contact", "role", "race")$
-      sort("uid_contact", "role")$
+      select("contact_id", "role", "race")$
+      sort("contact_id", "role")$
       collect() |>
       as.data.frame()
   }
 
   before <- keys(c(first, second))
   after <- keys(c(modern_2015, second, first))
-  original_rows <- after[after$uid_contact %in% before$uid_contact, ]
+  original_rows <- after[after$contact_id %in% before$contact_id, ]
   row.names(original_rows) <- NULL
   testthat::expect_identical(original_rows, before)
-  testthat::expect_setequal(before$uid_contact, c(
+  testthat::expect_setequal(before$contact_id, c(
     "p058306/packet_2014.csv:1", "p058306/packet_2014.csv:2",
     "p058306/more/packet_2014.csv:1"
   ))
   testthat::expect_equal(nrow(before), 6L)
-  testthat::expect_equal(anyDuplicated(before[c("uid_contact", "role")]), 0L)
+  testthat::expect_equal(anyDuplicated(before[c("contact_id", "role")]), 0L)
   testthat::expect_true(all(after$race == "TEST"))
 
   # The raw stage has the columns of its declared sort key.

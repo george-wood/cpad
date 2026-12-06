@@ -64,37 +64,37 @@ sources <- function() {
   # record in `assignment_source_rows` instead.
   list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
-         order = c("dt", "uid_arrest", "role"), id = "uid_arrest"),
+         order = c("dt", "arrest_id", "role"), id = "arrest_id"),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
          order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
                        keyed = c("uid", "dt_start", "assignment_row_id")),
          id = "assignment_row_id", unique = "assignment_row_id"),
     list(name = "award", key = "regular", on = k, event = FALSE,
-         order = c("uid", "incident_start", "uid_award"),
-         stages = list(raw = c(officer_name, "incident_start", "uid_award")),
-         id = "uid_award", unique = "uid_award"),
+         order = c("uid", "incident_start", "award_id"),
+         stages = list(raw = c(officer_name, "incident_start", "award_id")),
+         id = "award_id", unique = "award_id"),
     list(name = "beat", key = "none", event = FALSE,
          order = c("beat", "unit", "dt_start")),
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
-         distinct = TRUE, order = c("dt", "uid_contact", "role"), id = "uid_contact",
-         unique = c("uid_contact", "role")),
+         distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
+         unique = c("contact_id", "role")),
     list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
-         event = TRUE, distinct = TRUE, order = c("dt", "uid_force"), id = "uid_force"),
+         event = TRUE, distinct = TRUE, order = c("dt", "force_id"), id = "force_id"),
     list(name = "military", key = "regular", on = k, event = FALSE,
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
     list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
-         order = c("dt", "uid_contact", "role"), id = "uid_contact",
-         unique = c("uid_contact", "role")),
+         order = c("dt", "stop_id", "role"), id = "stop_id",
+         unique = c("stop_id", "role")),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.
     list(
       name = "warrant", key = "regular",
       on = c("first_name", "middle_initial", "last_name", "appointed_year", "yob"),
-      event = FALSE, order = c("date", "uid_warrant", "role"), id = "uid_warrant"
+      event = FALSE, order = c("date", "warrant_id", "role"), id = "warrant_id"
     )
   )
 }

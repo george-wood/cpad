@@ -199,7 +199,7 @@ query <- function(files = path()$p058306, packet_root = file.path("raw", packet_
           pl$lit(paste0("p058306/", path_rel(file, start = packet_root))),
           pl$col("source_row"),
           separator = ":"
-        )$alias("uid_contact")
+        )$alias("contact_id")
       )$
       drop("source_row")
   }, files, conventions[year])
@@ -243,7 +243,7 @@ query <- function(files = path()$p058306, packet_root = file.path("raw", packet_
 #' Emit one row per populated officer role.
 #' @export
 melt <- function(q) {
-  expand_officer_roles(q, c("uid_contact", unname(unlist(alias()))))$
+  expand_officer_roles(q, c("contact_id", unname(unlist(alias()))))$
     with_columns(
       pl$col("dt")$dt$year()$
         sub(pl$col("age")$cast(pl$Int32))$

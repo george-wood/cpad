@@ -12,8 +12,8 @@ box::use(
 sources <- list(
   list(name = "assignment", key = "regular", event = FALSE, shift = TRUE,
        id = "assignment_row_id", unique = "assignment_row_id"),
-  list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, id = "uid_contact",
-       unique = c("uid_contact", "role")),
+  list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, id = "contact_id",
+       unique = c("contact_id", "role")),
   list(name = "beat", key = "none", event = FALSE)
 )
 removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0))
@@ -39,7 +39,7 @@ tables <- function() {
   ), c("dt_start", "dt_end"))
   event_times <- at(c("2020-01-01 09:00:00", "2020-01-02 06:30:00", "2020-01-01 10:00:00", "2020-03-01 12:00:00"))
   raw_contact <- naive(pl$DataFrame(
-    uid_contact = c("c1", "c1", "c2", "c3"), role = c("a", "b", "a", "a"),
+    contact_id = c("c1", "c1", "c2", "c3"), role = c("a", "b", "a", "a"),
     dt = event_times, last_name = c("ONE", "TWO", "NONE", "ONE")
   ), "dt")
   keyed_contact <- raw_contact$drop("last_name")$with_columns(
@@ -233,7 +233,7 @@ test_that("an event outside the linkage window fails", {
 test_that("a repeated declared key fails, with nulls comparing equal", {
   expect_failures(
     list("db/stages/raw/contact.parquet" = set_value("role", 2L, "a")),
-    "db/stages/raw/contact.parquet: unique key (uid_contact, role) holds"
+    "db/stages/raw/contact.parquet: unique key (contact_id, role) holds"
   )
   # Officer aliases that differ only by a null in the same key column collide.
   expect_failures(

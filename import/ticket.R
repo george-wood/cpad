@@ -57,7 +57,7 @@ get_schema <- function() {
 #' Alias for column names
 alias <- function() {
   list(
-    ticket_number = "uid_ticket",
+    ticket_number = "ticket_id",
     issue_date = "dt",
     officer = "star",
     geocoded_lng = "longitude",

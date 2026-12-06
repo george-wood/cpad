@@ -52,7 +52,7 @@ alias <- function() {
     `PO RACE`          = "race",
     `PO GENDER`        = "gender",
     `ROLE`             = "role",
-    `CB`               = "uid_arrest",
+    `CB`               = "arrest_id",
     `RD`               = "rd",
     `ARREST DATE/TIME` = "dt",
     `ARRESTEE RACE`    = "civilian_race",
@@ -61,7 +61,7 @@ alias <- function() {
     `STATUTE`          = "statute",
     `CHARGE TYPE`      = "charge_type",
     # p708085
-    `CB NO`            = "uid_arrest",
+    `CB NO`            = "arrest_id",
     `DATETIME`         = "dt",
     `EMPLOYEE ROLE`    = "role",
     `FIRST NAME`       = "first_name",
@@ -75,7 +75,7 @@ alias <- function() {
 query <- function(x) {
   scan_aliased(x, get_schema(), alias())$
     filter(
-      pl$col("uid_arrest")$ne("J")
+      pl$col("arrest_id")$ne("J")
     )$
     with_columns(
       pl$coalesce(
@@ -107,7 +107,7 @@ build <- function() {
         path()$p708085
       ),
       on = c(
-        "uid_arrest",
+        "arrest_id",
         "dt",
         "role",
         "last_name",

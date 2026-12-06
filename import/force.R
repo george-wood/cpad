@@ -80,7 +80,7 @@ get_schema <- function() {
 alias <- function() {
   list(
     # report
-    TRR_REPORT_ID = "uid_force",
+    TRR_REPORT_ID = "force_id",
     RD_NO = "rd",
     CR_NO_OBTAINED = "cr",
     SUBJECT_CB_NO = "cb",
@@ -229,7 +229,7 @@ build <- function() {
           how = "diagonal"
         )$
         unique(),
-      on = "uid_force",
+      on = "force_id",
       how = "left"
     )
 

@@ -61,20 +61,20 @@ Every Parquet file under `db/`, including the stages, and `private/officer.parqu
 
 | File | Leading sort key |
 | --- | --- |
-| `db/arrest.parquet` and its stages | `dt`, `uid_arrest`, `role` |
+| `db/arrest.parquet` and its stages | `dt`, `arrest_id`, `role` |
 | `db/assignment.parquet` | `uid`, `dt_start`, `aid` |
 | `db/stages/keyed/assignment.parquet` | `uid`, `dt_start`, `assignment_row_id` |
 | `db/stages/raw/assignment.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `dt_start`, `assignment_row_id` |
-| `db/award.parquet` | `uid`, `incident_start`, `uid_award` |
-| `db/stages/raw/award.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `incident_start`, `uid_award` |
+| `db/award.parquet` | `uid`, `incident_start`, `award_id` |
+| `db/stages/raw/award.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `incident_start`, `award_id` |
 | `db/beat.parquet` | `beat`, `unit`, `dt_start` |
-| `db/contact.parquet` and its stages | `dt`, `uid_contact`, `role` |
-| `db/force.parquet` and its stages | `dt`, `uid_force` |
+| `db/contact.parquet` and its stages | `dt`, `contact_id`, `role` |
+| `db/force.parquet` and its stages | `dt`, `force_id` |
 | `db/military.parquet` | `uid` |
 | `db/stages/raw/military.parquet` | `last_name`, `first_name`, `appointed`, `yob` |
 | `db/roster.parquet` | `last_name`, `first_name`, `middle_initial`, `appointed`, `yob` |
-| `db/stop.parquet` and its stages | `dt`, `uid_contact`, `role` |
-| `db/warrant.parquet` and its stage | `date`, `uid_warrant`, `role` |
+| `db/stop.parquet` and its stages | `dt`, `stop_id`, `role` |
+| `db/warrant.parquet` and its stage | `date`, `warrant_id`, `role` |
 | `private/officer.parquet` | `first_name`, `middle_initial`, `last_name`, `appointed`, `yob` |
 
 To check reproducibility, prepare two copies of the project with empty output and caches. Give both copies the same raw data, UID key, registry (if present), and locked R packages. Build with different Polars thread counts and compare the file digests. The two lists match line for line.
@@ -110,7 +110,7 @@ Every file outside the tables named by `--allow` must have the same columns and 
 The event sources (arrest, contact, force, and stop) declare `distinct = TRUE` in `proc/spec.R`. `proc/repeats.R` applies one rule to them, in two places.
 
 - A source row that repeats another row in every column, officer names included, is kept once. The raw stage drops these repeats when it is written, so `db/stages/raw/<name>.parquet` has none. In the current data this is stop, where some contact cards are released in more than one CSV record that differ only in one officer's star number. The rows of the card's other officers repeat exactly and are kept once.
-- A source can also declare columns that may vary, in `vary`. Source rows that are identical in every other column, officer names included, become one row in the raw stage. A varying column keeps its value where all copies agree, with null counting as a value, and is null where they disagree. Exact repeats are the case without varying columns. Stop declares `star`, so the officer listed on one card in one role with two star numbers has one row with a null `star`. Neither number can be preferred: in the assignment records, most of these officers worked shifts under both star numbers within 30 days of the stop, and the others under neither. Stop is then unique by `uid_contact` and `role`, which `proc/spec.R` declares as its unique key.
+- A source can also declare columns that may vary, in `vary`. Source rows that are identical in every other column, officer names included, become one row in the raw stage. A varying column keeps its value where all copies agree, with null counting as a value, and is null where they disagree. Exact repeats are the case without varying columns. Stop declares `star`, so the officer listed on one card in one role with two star numbers has one row with a null `star`. Neither number can be preferred: in the assignment records, most of these officers worked shifts under both star numbers within 30 days of the stop, and the others under neither. Stop is then unique by `stop_id` and `role`, which `proc/spec.R` declares as its unique key.
 - After the UID join replaces the officer names, a row with a non-null `uid` that repeats another row in every column is kept once. The keyed stage drops these repeats, before AID linkage, and the event table keeps the keyed rows. In the current data this is force and arrest, where one officer is listed twice on an event under two spellings of the name (force) or two middle initials (arrest) that resolve to the same UID.
 - Rows with a null `uid` that become identical only because the names were dropped are all kept, because they can be different unresolved officers.
 
@@ -149,7 +149,7 @@ Changed `input` lines mean the raw data differ. Changed `output` lines with unch
 - `aid` identifies one operational shift of a resolved officer. It uses the UID and the operational shift fields, so an operational shift change creates a new AID. Badge and other released variants of one shift share the AID. `aid_variant_count` counts the variants and `aid_badge_ambiguous` is true when their badge numbers (`star`) differ. Rows without a resolved UID have a null AID.
 - `db/assignment.parquet` has one row per AID, plus the rows with a null AID, unchanged. It omits `assignment_row_id` and `assignment_source_rows`. The AID fields are the same for every variant of a shift. Each other column keeps its value when all variants agree, with null counting as a value, and is otherwise null. When variants resolve through aliases with different `uid_reason` values, the reason is `officer_aliases`, as in the officer lookup.
 - Event matching examines the resolved officer’s eligible shifts within one hour before the start through three hours after the end. It prefers a present-for-duty shift and then the shortest distance to the shift interval. Equal best scores across distinct AIDs leave the event unresolved. `aid_match_status` records the outcome, `aid_candidate_count` counts tied best AIDs, and `strict` is true within one hour of either end of the shift, including the shift itself.
-- For legacy contact cards, `uid_contact` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` and each officer is taken from the same CSV record as the stop details. Pair it with `role` for the officer row: stop is unique by `uid_contact` and `role`. Where the release lists an officer on one card in one role with two star numbers, the row has a null `star` (see [Exact repeats](#exact-repeats)).
+- For legacy contact cards, `contact_id` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` as `stop_id`, and each officer is taken from the same CSV record as the stop details. Pair it with `role` for the officer row: stop is unique by `stop_id` and `role`. Where the release lists an officer on one card in one role with two star numbers, the row has a null `star` (see [Exact repeats](#exact-repeats)).
 
 ### Identifier recipes
 

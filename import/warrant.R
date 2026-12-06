@@ -45,7 +45,7 @@ get_schema <- function() {
 #' Alias for column names
 alias <- function() {
   list(
-    WARRANT_NO = "uid_warrant",
+    WARRANT_NO = "warrant_id",
     WARRANT_TYPE = "type",
     WARRANT_EXECUTED_DATE = "date",
     CITY = "city",

@@ -13,14 +13,14 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 
 | table | check | checked | violations |
 |---|---|---:|---:|
-| db/stages/raw/arrest.parquet | identifier `uid_arrest` is never null | 3,629,106 | 0 |
+| db/stages/raw/arrest.parquet | identifier `arrest_id` is never null | 3,629,106 | 0 |
 | db/stages/raw/arrest.parquet | no row repeats another row in every column | 3,629,106 | 0 |
 | db/stages/keyed/arrest.parquet | `uid` is null or 16 lowercase hex characters | 3,629,104 | 0 |
 | db/stages/keyed/arrest.parquet | `uid_status` is never null | 3,629,104 | 0 |
 | db/stages/keyed/arrest.parquet | `uid_reason` is never null | 3,629,104 | 0 |
 | db/stages/keyed/arrest.parquet | `uid` is non-null exactly when `uid_status` is resolved | 3,629,104 | 0 |
 | db/stages/keyed/arrest.parquet | every `uid` is in the officer lookup | 3,628,340 | 0 |
-| db/stages/keyed/arrest.parquet | identifier `uid_arrest` is never null | 3,629,104 | 0 |
+| db/stages/keyed/arrest.parquet | identifier `arrest_id` is never null | 3,629,104 | 0 |
 | db/stages/keyed/arrest.parquet | no row with a non-null `uid` repeats another row in every column | 3,628,340 | 0 |
 | db/arrest.parquet | `uid` is null or 16 lowercase hex characters | 3,629,104 | 0 |
 | db/arrest.parquet | `aid` is null or 24 lowercase hex characters | 3,629,104 | 0 |
@@ -33,7 +33,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/arrest.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 2,275,415 | 0 |
 | db/arrest.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 3,629,104 | 0 |
 | db/arrest.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 3,629,104 | 0 |
-| db/arrest.parquet | identifier `uid_arrest` is never null | 3,629,104 | 0 |
+| db/arrest.parquet | identifier `arrest_id` is never null | 3,629,104 | 0 |
 | db/arrest.parquet | no row with a non-null `uid` repeats another row in every column | 3,628,340 | 0 |
 | arrest stages | the raw stage has the importer's rows less the exact repeats removed | 3,629,106 | 0 |
 | arrest stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 3,629,106 | 0 |
@@ -60,26 +60,26 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/assignment.parquet | `aid` is unique among non-null rows | 30,119,809 | 0 |
 | assignment stages | row count is equal at the raw and keyed stages | 30,142,817 | 0 |
 | assignment stages | the shift stage has one row per distinct keyed `aid` plus the keyed rows without one | 30,119,853 | 0 |
-| db/stages/raw/award.parquet | identifier `uid_award` is never null | 114,027 | 0 |
-| db/stages/raw/award.parquet | unique key uid_award holds | 114,027 | 0 |
+| db/stages/raw/award.parquet | identifier `award_id` is never null | 114,027 | 0 |
+| db/stages/raw/award.parquet | unique key award_id holds | 114,027 | 0 |
 | db/award.parquet | `uid` is null or 16 lowercase hex characters | 114,027 | 0 |
 | db/award.parquet | `uid_status` is never null | 114,027 | 0 |
 | db/award.parquet | `uid_reason` is never null | 114,027 | 0 |
 | db/award.parquet | `uid` is non-null exactly when `uid_status` is resolved | 114,027 | 0 |
 | db/award.parquet | every `uid` is in the officer lookup | 114,023 | 0 |
-| db/award.parquet | identifier `uid_award` is never null | 114,027 | 0 |
-| db/award.parquet | unique key uid_award holds | 114,027 | 0 |
+| db/award.parquet | identifier `award_id` is never null | 114,027 | 0 |
+| db/award.parquet | unique key award_id holds | 114,027 | 0 |
 | award stages | row count is equal at the raw and keyed stages | 114,027 | 0 |
-| db/stages/raw/contact.parquet | identifier `uid_contact` is never null | 4,235,178 | 0 |
-| db/stages/raw/contact.parquet | unique key (uid_contact, role) holds | 4,235,178 | 0 |
+| db/stages/raw/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
+| db/stages/raw/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/stages/raw/contact.parquet | no row repeats another row in every column | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid` is null or 16 lowercase hex characters | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid_status` is never null | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid_reason` is never null | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid` is non-null exactly when `uid_status` is resolved | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | every `uid` is in the officer lookup | 4,226,961 | 0 |
-| db/stages/keyed/contact.parquet | identifier `uid_contact` is never null | 4,235,178 | 0 |
-| db/stages/keyed/contact.parquet | unique key (uid_contact, role) holds | 4,235,178 | 0 |
+| db/stages/keyed/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
+| db/stages/keyed/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,226,961 | 0 |
 | db/contact.parquet | `uid` is null or 16 lowercase hex characters | 4,235,178 | 0 |
 | db/contact.parquet | `aid` is null or 24 lowercase hex characters | 4,235,178 | 0 |
@@ -92,19 +92,19 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/contact.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,894,721 | 0 |
 | db/contact.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 4,235,178 | 0 |
 | db/contact.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 4,235,178 | 0 |
-| db/contact.parquet | identifier `uid_contact` is never null | 4,235,178 | 0 |
-| db/contact.parquet | unique key (uid_contact, role) holds | 4,235,178 | 0 |
+| db/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
+| db/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,226,961 | 0 |
 | contact stages | the raw stage has the importer's rows less the exact repeats removed | 4,235,178 | 0 |
 | contact stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 4,235,178 | 0 |
-| db/stages/raw/force.parquet | identifier `uid_force` is never null | 650,699 | 0 |
+| db/stages/raw/force.parquet | identifier `force_id` is never null | 650,699 | 0 |
 | db/stages/raw/force.parquet | no row repeats another row in every column | 650,699 | 0 |
 | db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 650,378 | 0 |
 | db/stages/keyed/force.parquet | `uid_status` is never null | 650,378 | 0 |
 | db/stages/keyed/force.parquet | `uid_reason` is never null | 650,378 | 0 |
 | db/stages/keyed/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 650,378 | 0 |
 | db/stages/keyed/force.parquet | every `uid` is in the officer lookup | 648,095 | 0 |
-| db/stages/keyed/force.parquet | identifier `uid_force` is never null | 650,378 | 0 |
+| db/stages/keyed/force.parquet | identifier `force_id` is never null | 650,378 | 0 |
 | db/stages/keyed/force.parquet | no row with a non-null `uid` repeats another row in every column | 648,095 | 0 |
 | db/force.parquet | `uid` is null or 16 lowercase hex characters | 650,378 | 0 |
 | db/force.parquet | `aid` is null or 24 lowercase hex characters | 650,378 | 0 |
@@ -117,7 +117,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 195,923 | 0 |
 | db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 650,378 | 0 |
 | db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 650,378 | 0 |
-| db/force.parquet | identifier `uid_force` is never null | 650,378 | 0 |
+| db/force.parquet | identifier `force_id` is never null | 650,378 | 0 |
 | db/force.parquet | no row with a non-null `uid` repeats another row in every column | 648,095 | 0 |
 | force stages | the raw stage has the importer's rows less the exact repeats removed | 650,699 | 0 |
 | force stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 650,699 | 0 |
@@ -127,8 +127,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/military.parquet | `uid` is non-null exactly when `uid_status` is resolved | 406 | 0 |
 | db/military.parquet | every `uid` is in the officer lookup | 406 | 0 |
 | military stages | row count is equal at the raw and keyed stages | 406 | 0 |
-| db/stages/raw/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
-| db/stages/raw/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stages/raw/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
+| db/stages/raw/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stages/raw/stop.parquet | no row repeats another row in every column | 1,725,729 | 0 |
 | db/stages/raw/stop.parquet | no two rows agree in every column other than `star` | 1,725,729 | 0 |
 | db/stages/keyed/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,725,729 | 0 |
@@ -136,8 +136,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stages/keyed/stop.parquet | `uid_reason` is never null | 1,725,729 | 0 |
 | db/stages/keyed/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,725,729 | 0 |
 | db/stages/keyed/stop.parquet | every `uid` is in the officer lookup | 1,725,702 | 0 |
-| db/stages/keyed/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
-| db/stages/keyed/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stages/keyed/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |
 | db/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,725,729 | 0 |
 | db/stop.parquet | `aid` is null or 24 lowercase hex characters | 1,725,729 | 0 |
@@ -150,18 +150,18 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,046 | 0 |
 | db/stop.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 1,725,729 | 0 |
 | db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 1,725,729 | 0 |
-| db/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
-| db/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
+| db/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |
 | stop stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `star` variants | 1,729,582 | 0 |
 | stop stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 1,725,729 | 0 |
-| db/stages/raw/warrant.parquet | identifier `uid_warrant` is never null | 312,178 | 0 |
+| db/stages/raw/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid` is null or 16 lowercase hex characters | 312,178 | 0 |
 | db/warrant.parquet | `uid_status` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid_reason` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid` is non-null exactly when `uid_status` is resolved | 312,178 | 0 |
 | db/warrant.parquet | every `uid` is in the officer lookup | 291,115 | 0 |
-| db/warrant.parquet | identifier `uid_warrant` is never null | 312,178 | 0 |
+| db/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | warrant stages | row count is equal at the raw and keyed stages | 312,178 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 77,953 | 0 |
 | private/officer.parquet | `uid_status` is never null | 77,953 | 0 |

@@ -16,7 +16,7 @@ without_names <- function(frame) {
 
 test_that("a source row that repeats another in every column is kept once", {
   source <- pl$LazyFrame(
-    uid_contact = c("s1", "s1", "s1", "s2", "s2", "s3", "s3"),
+    stop_id = c("s1", "s1", "s1", "s2", "s2", "s3", "s3"),
     role = c("first", "first", "first", "first", "second", "first", "first"),
     last_name = c("ALPHA", "ALPHA", "ALPHA", "BETA", "BETA", "GAMMA", "GAMMA"),
     star = c("1", "1", "1", "2", "2", NA, "3")
@@ -24,7 +24,7 @@ test_that("a source row that repeats another in every column is kept once", {
   kept <- rows(repeats$drop(source))
   # Three copies of s1 become one. Rows that differ in a column, or only by
   # a null, are all kept.
-  expect_identical(kept$uid_contact, c("s1", "s2", "s2", "s3", "s3"))
+  expect_identical(kept$stop_id, c("s1", "s2", "s2", "s3", "s3"))
   expect_identical(kept$star, c("1", "2", "2", "3", NA))
   expect_equal(repeats$removed(source), 2)
   expect_equal(repeats$removed(repeats$drop(source)), 0)
@@ -42,7 +42,7 @@ fixture <- function() {
                appointed = as.Date("2000-06-01"), yob = 1950L)$write_parquet(paths$stage)
   officer$generate_key(paths$stage, uid_key_path = paths$key)$collect()$write_parquet(paths$lookup)
   source <- pl$LazyFrame(
-    uid_force = "f1",
+    force_id = "f1",
     action = c("hold", "hold", "hold", "push", "hold", "hold"),
     first_name = c("Alice", " ALICE ", "Alice", "Alice", "NOBODY", "SOMEBODY"),
     middle_initial = "D",
@@ -59,7 +59,7 @@ test_that("after the UID join, a repeated row with a non-null uid is kept once",
   # The repeated source row (the third) is dropped from the raw stage.
   expect_equal(nrow(rows(pl$scan_parquet(f$raw))), 5L)
   keyed <- rows(f$keyed)
-  expect_equal(names(keyed), c("uid_force", "action", "appointed", "uid", "uid_status", "uid_reason"))
+  expect_equal(names(keyed), c("force_id", "action", "appointed", "uid", "uid_status", "uid_reason"))
   resolved <- keyed[!is.na(keyed$uid), ]
   # The two spellings of one officer become identical rows once the names
   # are replaced by the UID.
@@ -89,25 +89,25 @@ test_that("rows with a null uid that repeat only after the names are dropped are
 
 test_that("rows that differ only in vary columns become one row, null where the copies disagree", {
   source <- pl$LazyFrame(
-    uid_contact = c("s1", "s1", "s2", "s2", "s3", "s3", "s4", "s4", "s5", "s6", "s6"),
+    stop_id = c("s1", "s1", "s2", "s2", "s3", "s3", "s4", "s4", "s5", "s6", "s6"),
     role = "first",
     last_name = c("A", "A", "B", "B", "C", "C", "D", "E", "F", "G", "G"),
     star = c("1", "2", "3", "3", "4", NA, "5", "6", "7", "8", "8"),
     unit = c("u", "u", "u", "v", "u", "u", "u", "u", "u", "w", "w")
   )
   kept <- rows(repeats$drop(source, vary = c("star", "unit")))
-  expect_identical(names(kept), c("uid_contact", "role", "last_name", "star", "unit"))
+  expect_identical(names(kept), c("stop_id", "role", "last_name", "star", "unit"))
   # s1 disagrees on `star` and s3 too, null counting as a value: null. s2
   # agrees on `star` and keeps it, but not on `unit`. s4 differs in a column
   # outside `vary`, so both rows stay unchanged, as does the single row s5.
   # The exact repeat s6 keeps its values.
-  expect_identical(kept$uid_contact, c("s1", "s2", "s3", "s4", "s4", "s5", "s6"))
+  expect_identical(kept$stop_id, c("s1", "s2", "s3", "s4", "s4", "s5", "s6"))
   expect_identical(kept$star, c(NA, "3", NA, "5", "6", "7", "8"))
   expect_identical(kept$unit, c("u", NA, "u", "u", "u", "u", "w"))
 
   # With `star` alone varying, s2 differs in `unit` and is untouched.
   star_only <- rows(repeats$drop(source, vary = "star"))
-  expect_identical(star_only$uid_contact, c("s1", "s2", "s2", "s3", "s4", "s4", "s5", "s6"))
+  expect_identical(star_only$stop_id, c("s1", "s2", "s2", "s3", "s4", "s4", "s5", "s6"))
   expect_identical(star_only$star, c(NA, "3", "3", NA, "5", "6", "7", "8"))
 
   # Without `vary`, only the exact repeat goes.
@@ -126,5 +126,5 @@ test_that("the event sources drop exact repeats, and stop collapses its star var
   expect_identical(vapply(vary, function(s) s$name, ""), "stop")
   stop <- spec$get("stop")
   expect_identical(stop$vary, "star")
-  expect_identical(stop$unique, c("uid_contact", "role"))
+  expect_identical(stop$unique, c("stop_id", "role"))
 })

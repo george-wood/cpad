@@ -207,7 +207,7 @@ get_schema <- function() {
 #' Alias for column names
 alias <- function() {
   list(
-    CONTACT_CARD_ID = "uid_contact",
+    CONTACT_CARD_ID = "stop_id",
     CONTACT_TYPE_CD = "contact_type",
     CONTACT_TYPE_DESCR = "contact_type_description",
     CARD_NO = "card",
