@@ -35,7 +35,8 @@ tables <- function() {
     uid = c(uid(1), uid(1), uid(2), NA),
     uid_status = c("resolved", "resolved", "resolved", "unmatched"),
     uid_reason = c("officer_profile", "officer_profile", "officer_profile", "no_officer_candidate"),
-    aid = c(aid24(1), aid24(1), aid24(2), NA)
+    aid = c(aid24(1), aid24(1), aid24(2), NA),
+    present_for_duty = c(TRUE, TRUE, TRUE, TRUE)
   ), c("dt_start", "dt_end"))
   event_times <- at(c("2020-01-01 09:00:00", "2020-01-02 06:30:00", "2020-01-01 10:00:00", "2020-03-01 12:00:00"))
   raw_contact <- naive(pl$DataFrame(
@@ -227,7 +228,7 @@ test_that("uid_sources must be the union of the source names over the aliases of
 
 test_that("events at the window and strict edges link; one microsecond beyond does not", {
   statuses <- aid$match_statuses
-  expect_identical(length(unique(statuses)), 6L)
+  expect_identical(length(unique(statuses)), 7L)
   expect_identical(unname(aid$matched_statuses), c("matched_strict", "matched_loose"))
   expect_true(all(aid$matched_statuses %in% statuses))
 
@@ -252,6 +253,47 @@ test_that("events at the window and strict edges link; one microsecond beyond do
   expect_identical(linked$aid, aid24(1)[c(1, NA, 1, 1, 1, NA)])
   expect_identical(linked$aid_match_status,
                    unname(statuses[c("strict", "no_shift", "strict", "loose", "loose", "no_shift")]))
+})
+
+records_check <- paste(
+  "db/contact.parquet: `aid_match_status` is no_assignment_records exactly on the rows with a `uid`",
+  "that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records",
+  "or no_eligible_assignment"
+)
+nearby_check <- paste("db/contact.parquet: every no_eligible_assignment row has a `uid` with at least one",
+                      "eligible shift in db/assignment.parquet")
+
+test_that("no_assignment_records marks exactly the events of officers without an eligible shift", {
+  path <- "db/contact.parquet"
+  no_records <- set_value("aid_match_status", 4L, "no_assignment_records")
+  # Officer 1 has an eligible shift, so its event has assignment records.
+  expect_failures(setNames(list(no_records), path), records_check)
+  # Officer 3 has no shift, so its event is never no_eligible_assignment.
+  officer_3 <- set_value("uid", 4L, uid(3))
+  expect_failures(setNames(list(officer_3), path), c(records_check, nearby_check))
+  root <- fixture(setNames(list(function(frame) no_records(officer_3(frame))), path))
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root)
+  expect_identical(failures(result), character())
+  checks <- result$checks
+  checked <- checks$checked[paste(checks$table, checks$check, sep = ": ") %in% c(records_check, nearby_check)]
+  expect_equal(checked, c(1, 0))
+  # A row without a uid is unresolved, not without assignment records.
+  unresolved <- function(frame) {
+    set_value("uid_status", 4L, "unmatched")(set_value("uid", 4L, NA_character_)(frame))
+  }
+  expect_failures(setNames(list(function(frame) no_records(unresolved(frame))), path), records_check)
+
+  # A shift without a duty status, or that does not end after it starts, is
+  # not eligible: officer 1 then has no eligible shift.
+  shifts <- "db/assignment.parquet"
+  expect_failures(setNames(list(set_value("present_for_duty", 1L, NA)), shifts),
+                  c(records_check, nearby_check))
+  instant <- function(frame) {
+    first <- pl$int_range(pl$len())$eq(0L)
+    frame$with_columns(pl$when(first)$then(pl$col("dt_start"))$otherwise(pl$col("dt_end"))$alias("dt_end"))
+  }
+  expect_failures(setNames(list(instant), shifts), c(records_check, nearby_check))
 })
 
 test_that("a malformed uid fails its format check", {

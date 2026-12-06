@@ -82,6 +82,7 @@ window_us <- c(before = hour_us, after = 3 * hour_us, strict = hour_us)
 match_statuses <- c(
   no_uid = "unresolved_uid",
   no_time = "missing_event_time",
+  no_records = "no_assignment_records",
   no_shift = "no_eligible_assignment",
   ambiguous = "ambiguous_assignment",
   strict = "matched_strict",
@@ -90,15 +91,31 @@ match_statuses <- c(
 #' @export
 matched_statuses <- match_statuses[c("strict", "loose")]
 
+#' Eligible shifts of the shift-level assignment table at `path`: the rows
+#' with an AID, a UID, start and end times and a duty status, that end after
+#' they start. Events link only to these shifts.
+#' @export
+eligible_shifts <- function(path) {
+  columns <- c("aid", "uid", "dt_start", "dt_end", "present_for_duty")
+  pl$scan_parquet(path)$
+    select(!!!columns)$
+    drop_nulls(columns)$
+    filter(pl$col("dt_start")$lt(pl$col("dt_end")))$
+    unique()
+}
+
 #' Link events to eligible assignments for the resolved officer.
 #'
-#' Check every positive-duration shift whose buffered interval contains the
-#' event. The loose interval adds one hour before and three hours after the
-#' shift, and the strict interval adds one hour at each end (`window_us`).
-#' Within the preferred duty class, minimize distance to the unbuffered
-#' shift interval. Shifts with missing duty status are ineligible. Ties
-#' across distinct AIDs remain unresolved. `aid_match_status` takes one of
-#' `match_statuses`. The shift-level assignment table has one row per AID.
+#' Check every eligible shift (`eligible_shifts()`) whose buffered interval
+#' contains the event. The loose interval adds one hour before and three
+#' hours after the shift, and the strict interval adds one hour at each end
+#' (`window_us`). Within the preferred duty class, minimize distance to the
+#' unbuffered shift interval. Ties across distinct AIDs remain unresolved.
+#' `aid_match_status` takes one of `match_statuses`. An event of an officer
+#' without any eligible shift is `no_assignment_records`, and one of an
+#' officer whose eligible shifts all lie outside its window is
+#' `no_eligible_assignment`. The shift-level assignment table has one row per
+#' AID.
 #' @export
 join_asof <- function(db, validate = TRUE,
                       assignment_path = "db/assignment.parquet") {
@@ -118,11 +135,8 @@ join_asof <- function(db, validate = TRUE,
   # Bucket by officer and UTC calendar day to avoid comparing each event
   # with an officer's full assignment history. Shifts are copied into each
   # day touched by their buffered interval, including overnight shifts.
-  candidates <- pl$scan_parquet(assignment_path)$
-    select("aid", "uid", "dt_start", "dt_end", "present_for_duty")$
-    drop_nulls(c("aid", "uid", "dt_start", "dt_end", "present_for_duty"))$
-    filter(start$lt(end))$
-    unique()$
+  shifts <- eligible_shifts(assignment_path)
+  candidates <- shifts$
     with_columns(
       pl$int_ranges(
         window_start$floordiv(day_us),
@@ -164,9 +178,15 @@ join_asof <- function(db, validate = TRUE,
       rank$min()$mod(duty_penalty)$le(window_us[["strict"]])$alias("strict")
     )
 
+  # Officers with at least one eligible shift, on any date.
+  officers <- shifts$select("uid")$unique()$with_columns(pl$lit(TRUE)$alias(".aid_officer"))
+  on_record <- pl$col(".aid_officer")$fill_null(FALSE)
+
   matched <- pl$col("aid_candidate_count")$eq(1L)
+  cardinality <- if (validate) "m:1" else "m:m"
   events$
-    join(chosen, on = keys, how = "left", validate = if (validate) "m:1" else "m:m")$
+    join(chosen, on = keys, how = "left", validate = cardinality)$
+    join(officers, on = "uid", how = "left", validate = cardinality)$
     with_columns(
       pl$when(matched)$then(pl$col("aid"))$alias("aid"),
       pl$when(matched)$then(pl$col("strict"))$alias("strict"),
@@ -175,9 +195,11 @@ join_asof <- function(db, validate = TRUE,
     with_columns(
       pl$when(pl$col("uid")$is_null())$then(pl$lit(match_statuses[["no_uid"]]))$
         when(event_dt$is_null())$then(pl$lit(match_statuses[["no_time"]]))$
+        when(!on_record)$then(pl$lit(match_statuses[["no_records"]]))$
         when(pl$col("aid_candidate_count")$eq(0L))$then(pl$lit(match_statuses[["no_shift"]]))$
         when(pl$col("aid_candidate_count")$gt(1L))$then(pl$lit(match_statuses[["ambiguous"]]))$
         when(pl$col("strict"))$then(pl$lit(match_statuses[["strict"]]))$
         otherwise(pl$lit(match_statuses[["loose"]]))$alias("aid_match_status")
-    )
+    )$
+    drop(".aid_officer")
 }

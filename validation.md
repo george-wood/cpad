@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 180 checks pass.
+All 188 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -32,7 +32,9 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/arrest.parquet | the linked shift has the event's `uid` | 2,275,415 | 0 |
 | db/arrest.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 2,275,415 | 0 |
 | db/arrest.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 3,629,104 | 0 |
-| db/arrest.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 3,629,104 | 0 |
+| db/arrest.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 3,629,104 | 0 |
+| db/arrest.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 1,349,352 | 0 |
+| db/arrest.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,026,614 | 0 |
 | db/arrest.parquet | identifier `arrest_id` is never null | 3,629,104 | 0 |
 | db/arrest.parquet | no row with a non-null `uid` repeats another row in every column | 3,628,340 | 0 |
 | arrest stages | the raw stage has the importer's rows less the exact repeats removed | 3,629,106 | 0 |
@@ -91,7 +93,9 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/contact.parquet | the linked shift has the event's `uid` | 1,894,721 | 0 |
 | db/contact.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,894,721 | 0 |
 | db/contact.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 4,235,178 | 0 |
-| db/contact.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 4,235,178 | 0 |
+| db/contact.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 4,235,178 | 0 |
+| db/contact.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 2,330,074 | 0 |
+| db/contact.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,960,527 | 0 |
 | db/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,226,961 | 0 |
@@ -116,7 +120,9 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force.parquet | the linked shift has the event's `uid` | 195,923 | 0 |
 | db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 195,923 | 0 |
 | db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 650,378 | 0 |
-| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 650,378 | 0 |
+| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 650,378 | 0 |
+| db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 451,702 | 0 |
+| db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 374,022 | 0 |
 | db/force.parquet | identifier `force_id` is never null | 650,378 | 0 |
 | db/force.parquet | no row with a non-null `uid` repeats another row in every column | 648,095 | 0 |
 | force stages | the raw stage has the importer's rows less the exact repeats removed | 650,699 | 0 |
@@ -155,7 +161,9 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | the linked shift has the event's `uid` | 1,514,046 | 0 |
 | db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,046 | 0 |
 | db/stop.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 1,725,729 | 0 |
-| db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 1,725,729 | 0 |
+| db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 1,725,729 | 0 |
+| db/stop.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 208,620 | 0 |
+| db/stop.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 145,054 | 0 |
 | db/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
 | db/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |

@@ -19,6 +19,14 @@
 #'                 event.dt falls in the loose-only band
 #'                 (dt_end + 1h, dt_end + 3h] of the matched shift
 #'                 (i.e., matched but outside the strict window).
+#'   no assignment records
+#'                 among in-timeframe rows, % whose officer has no
+#'                 eligible shift in the assignment table
+#'                 (`no_assignment_records`).
+#'   no shift near event
+#'                 among in-timeframe rows, % whose officer has eligible
+#'                 shifts, none of which is within the linkage window of
+#'                 the event (`no_eligible_assignment`).
 #'
 #' With badge consumers, a second table checks the star + date fallback
 #' (`proc/badge.R`) on each consumer's own rows that the name key resolves
@@ -32,6 +40,7 @@
 
 box::use(
   polars[pl],
+  proc/aid[match_statuses],
   proc/badge,
   proc/uid
 )
@@ -57,12 +66,15 @@ rates <- function(path, bounds) {
     )$collect()
   )
 
+  status <- pl$col("aid_match_status")
   panel <- as.data.frame(
     lf$filter(in_tf)$select(
       (pl$col("aid")$is_not_null() & pl$col("strict")$eq(TRUE))$
         cast(pl$Float64)$mean()$alias("strict_rate"),
       (pl$col("aid")$is_not_null() & pl$col("strict")$eq(FALSE))$
-        cast(pl$Float64)$mean()$alias("loose_rate")
+        cast(pl$Float64)$mean()$alias("loose_rate"),
+      status$eq(match_statuses[["no_records"]])$cast(pl$Float64)$mean()$alias("no_records_rate"),
+      status$eq(match_statuses[["no_shift"]])$cast(pl$Float64)$mean()$alias("no_shift_rate")
     )$collect()
   )
 
@@ -70,7 +82,9 @@ rates <- function(path, bounds) {
     total        = top$total,
     in_timeframe = top$in_timeframe_rate,
     strict       = panel$strict_rate,
-    loose        = panel$loose_rate
+    loose        = panel$loose_rate,
+    no_records   = panel$no_records_rate,
+    no_shift     = panel$no_shift_rate
   )
 }
 
@@ -81,7 +95,9 @@ build_rows <- function(event_paths, results) {
       rows      = format(results["total", s], big.mark = ","),
       timeframe = sprintf("%.1f%%", 100 * results["in_timeframe", s]),
       strict    = sprintf("%.1f%%", 100 * results["strict", s]),
-      loose     = sprintf("%.1f%%", 100 * results["loose", s])
+      loose     = sprintf("%.1f%%", 100 * results["loose", s]),
+      records   = sprintf("%.1f%%", 100 * results["no_records", s]),
+      shift     = sprintf("%.1f%%", 100 * results["no_shift", s])
     )
   })
 }
@@ -98,7 +114,8 @@ fmt_window <- function(bounds) {
 print_text <- function(bounds, rows) {
   cat(sprintf("Assignment window: %s\n\n", fmt_window(bounds)))
 
-  cols <- c("source", "rows", "in timeframe", "strict match", "loose match")
+  cols <- c("source", "rows", "in timeframe", "strict match", "loose match",
+            "no assignment records", "no shift near event")
   widths <- pmax(
     nchar(cols),
     vapply(seq_along(cols), function(i) {
@@ -159,11 +176,16 @@ write_markdown <- function(path, bounds, rows, checked = NULL) {
     "",
     sprintf("_Assignment window: %s._", fmt_window(bounds)),
     "",
-    "| source | rows | in timeframe | strict match | loose match |",
-    "|---|---:|---:|---:|---:|",
-    vapply(rows, function(r) {
-      sprintf("| %s | %s | %s | %s | %s |", r[[1]], r[[2]], r[[3]], r[[4]], r[[5]])
-    }, character(1)),
+    paste("Among the rows in timeframe, those with a `uid` and a time in the assignment window,",
+          "_no assignment records_ is the share whose officer has no eligible shift in the assignment",
+          "table and _no shift near event_ the share whose officer has eligible shifts but none whose",
+          "linkage window contains the event."),
+    "",
+    paste("| source | rows | in timeframe | strict match | loose match | no assignment records |",
+          "no shift near event |"),
+    "|---|---:|---:|---:|---:|---:|---:|",
+    vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
+                                                 as.list(unname(r)))), character(1)),
     badge_lines(checked)
   )
   writeLines(lines, path)
@@ -185,7 +207,7 @@ write_markdown <- function(path, bounds, rows, checked = NULL) {
 #' @export
 build <- function(event_paths, assignment_path, out_path, badge = NULL) {
   bounds <- assignment_bounds(assignment_path)
-  results <- vapply(event_paths, \(p) rates(p, bounds), numeric(4))
+  results <- vapply(event_paths, \(p) rates(p, bounds), numeric(6))
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
   checked <- if (!is.null(badge) && length(badge$consumers)) self_check(badge)

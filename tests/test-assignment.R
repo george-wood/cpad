@@ -286,3 +286,34 @@ test_that("event linkage checks every eligible shift and abstains from ties", {
     linked
   )
 })
+
+test_that("events of officers without an eligible shift have no assignment records", {
+  paths <- shift_sample(c(
+    sample_row(star = "001"),
+    # The other officer's shifts are all ineligible: no duty status, no
+    # positive duration and no end.
+    sample_row(star = "002", first = "OTHER", duty = ""),
+    sample_row(star = "003", first = "OTHER", start = "1200", end = "1200"),
+    sample_row(star = "004", first = "OTHER", start = "1300", end = "")
+  ))
+  events_path <- tempfile(fileext = ".parquet")
+  pl$DataFrame(
+    id = 1:6,
+    uid = c("x", "x", "y", "z", NA, "z"),
+    dt = as.POSIXct(c(
+      "2020-01-01 10:00:00", "2020-03-01 10:00:00", "2020-01-01 12:00:00",
+      "2020-01-01 10:00:00", "2020-01-01 10:00:00", NA
+    ), tz = "UTC")
+  )$write_parquet(events_path)
+  linked <- collect_data(aid$join_asof(events_path, assignment_path = paths$final)$sort("id"))
+
+  # An officer with an eligible shift on another date has no shift near the
+  # event. Officers with only ineligible shifts, or none, have no records.
+  expect_identical(linked$aid_match_status, unname(aid$match_statuses[c(
+    "strict", "no_shift", "no_records", "no_records", "no_uid", "no_time"
+  )]))
+  expect_equal(linked$aid_candidate_count, c(1, 0, 0, 0, 0, 0))
+  expect_identical(is.na(linked$aid), c(FALSE, TRUE, TRUE, TRUE, TRUE, TRUE))
+  expect_identical(names(linked), c("id", "uid", "dt", "aid", "aid_candidate_count", "strict",
+                                    "aid_match_status"))
+})

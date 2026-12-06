@@ -398,9 +398,11 @@ event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
 
 # Pipeline-health report. Depends on every event_* target plus the
 # assignment file (for the coverage bounds), so it re-renders only when
-# the underlying parquets change. Runs last in the DAG. With badge consumers,
-# it also runs the star + date rule on each consumer's name-resolved rows,
-# from its raw stage, the officer lookup and the badge history.
+# the underlying parquets change. Runs last in the DAG. The match statuses
+# it counts are the constants of proc/aid.R, so it also depends on aid_code.
+# With badge consumers, it also runs the star + date rule on each consumer's
+# name-resolved rows, from its raw stage, the officer lookup and the badge
+# history.
 event_specs <- Filter(function(s) s$event, specs)
 event_syms <- lapply(event_specs, function(s) {
   as.symbol(paste0("event_", s$name))
@@ -420,6 +422,7 @@ diagnostics_target <- tar_target_raw(
     substitute(
       {
         diagnostics_code
+        aid_code
         uid_code
         badge_code
         diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
@@ -432,6 +435,7 @@ diagnostics_target <- tar_target_raw(
     substitute(
       {
         diagnostics_code
+        aid_code
         diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md")
       },
       list(

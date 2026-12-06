@@ -7,8 +7,9 @@
 #' exact repeats come from `proc/spec.R`.
 #' The remaining checks follow the columns that carry the shared keys:
 #' `uid`, `uid_status`, `uid_reason`, `aid`, `assignment_row_id` and
-#' `aid_match_status`. The event linkage window and the match statuses are
-#' the constants that `aid$join_asof` uses, imported from `proc/aid.R`.
+#' `aid_match_status`. The event linkage window, the match statuses and the
+#' eligible shifts are the constants and the shift filter that
+#' `aid$join_asof` uses, imported from `proc/aid.R`.
 #'
 #' The rows that a distinct source drops as exact repeats or collapses as
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
@@ -33,7 +34,7 @@
 
 box::use(
   polars[as_polars_series, pl],
-  proc/aid[match_statuses, matched_statuses, window_us],
+  proc/aid[eligible_shifts, match_statuses, matched_statuses, window_us],
   proc/badge,
   proc/spec,
   proc/uid
@@ -88,12 +89,13 @@ full_duplicates <- function(frame, key = NULL, uncovered = NULL, key_holds = TRU
 
 # One table file: its checks (`check`, `checked`, `failed`) and its facts.
 # `shifts` is the path and lazy frame of the shift stage that event AIDs
-# link to. `statuses` are the values of `aid_match_status` and `matched`
-# those that carry an AID. `entry$distinct` marks the raw, keyed and event
-# stages of a distinct source, and `entry$removed` holds the rows that its
-# raw or keyed stage dropped as exact repeats. In the raw stage, `entry$vary`
-# names the columns its rows may differ in and `entry$variants` holds the
-# rows collapsed as variants.
+# link to, and in `officers` the UIDs with an eligible shift in it.
+# `statuses` are the values of `aid_match_status`, named as in
+# `match_statuses`, and `matched` those that carry an AID. `entry$distinct`
+# marks the raw, keyed and event stages of a distinct source, and
+# `entry$removed` holds the rows that its raw or keyed stage dropped as exact
+# repeats. In the raw stage, `entry$vary` names the columns its rows may
+# differ in and `entry$variants` holds the rows collapsed as variants.
 check_table <- function(entry, root, officer_uids, shifts, window, statuses, matched) {
   frame <- pl$scan_parquet(file.path(root, entry$path))
   columns <- names(frame$collect_schema())
@@ -178,6 +180,13 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
     carries <- sprintf("`aid` is non-null exactly when `aid_match_status` is %s",
                        and_list(sorted(matched), "or"))
     known <- sprintf("`aid_match_status` is one of %s", and_list(sorted(statuses), "or"))
+    no_records <- statuses[["no_records"]]
+    no_shift <- statuses[["no_shift"]]
+    records <- sprintf(paste("`aid_match_status` is %s exactly on the rows with a `uid` that has no",
+                             "eligible shift in %s, among the rows that are %s"),
+                       no_records, shifts$path, and_list(sorted(c(no_records, no_shift)), "or"))
+    nearby <- sprintf("every %s row has a `uid` with at least one eligible shift in %s",
+                      no_shift, shifts$path)
     if (has("aid", "uid", "dt", "aid_match_status")) {
       dt <- pl$col("dt")$dt$epoch("us")
       found <- pl$col(".shift_found")$is_not_null()
@@ -197,9 +206,29 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
       add(inside, n$aid_present, linked$outside)
       add(carries, rows, n$matched)
       add(known, rows, n$known)
+      # The rows without a shift in their window: no eligible shift at all,
+      # or eligible shifts elsewhere.
+      status <- pl$col("aid_match_status")
+      unrecorded <- status$eq(no_records)
+      off_shift <- status$eq(no_shift)
+      on_record <- pl$col(".shift_officer")$fill_null(FALSE)
+      unshifted <- collect_list(
+        frame$filter(unrecorded | off_shift)$select("uid", "aid_match_status")$
+          join(shifts$officers, on = "uid", how = "left")$
+          select(
+            pl$len()$alias("rows"),
+            off_shift$sum()$alias("off_shift"),
+            unrecorded$ne(pl$col("uid")$is_not_null() & !on_record)$sum()$alias("records"),
+            (off_shift & !on_record)$sum()$alias("nearby")
+          )
+      )
+      add(records, unshifted$rows, unshifted$records)
+      add(nearby, unshifted$off_shift, unshifted$nearby)
     } else {
       absent <- setdiff(c("aid", "uid", "dt", "aid_match_status"), columns)
-      for (check in c(link, same, inside, carries, known)) missing_column(check, absent[[1L]])
+      for (check in c(link, same, inside, carries, known, records, nearby)) {
+        missing_column(check, absent[[1L]])
+      }
     }
   }
 
@@ -653,11 +682,11 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 
 #' Run every check. Paths in `sources` and `officer_path` are relative to
 #' `root`. `window`, `statuses` and `matched` are the event linkage window in
-#' microseconds, the values of `aid_match_status` and those that carry an
-#' AID. `removed` has, for each source declared distinct, a vector of its
-#' importer's rows (`source`), the rows removed as exact repeats at the `raw`
-#' and `keyed` stages, and the rows collapsed as `variants` at the raw stage,
-#' as `repeats$tally()` returns. `officer_labels` are the labels that the
+#' microseconds, the values of `aid_match_status`, named as in
+#' `match_statuses`, and those that carry an AID. `removed` has, for each
+#' source declared distinct, a vector of its importer's rows (`source`), the
+#' rows removed as exact repeats at the `raw` and `keyed` stages, and the rows
+#' collapsed as `variants` at the raw stage, as `repeats$tally()` returns. `officer_labels` are the labels that the
 #' lookup's `sources` may hold in place of source names. `badge_path` is the
 #' badge history, checked when a source declares badge evidence or a badge
 #' consumer. Returns the `checks` (one row per check, with the rows checked
@@ -692,7 +721,9 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
         pl$col("dt_start")$alias(".shift_start"),
         pl$col("dt_end")$alias(".shift_end"),
         pl$lit(TRUE)$alias(".shift_found")
-      ))
+      ),
+      officers = eligible_shifts(file.path(root, path))$select("uid")$unique()$
+        with_columns(pl$lit(TRUE)$alias(".shift_officer")))
   }
 
   checks <- list()
