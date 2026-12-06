@@ -92,6 +92,19 @@ When digests differ, the slower logical comparison reports which tables, rows, a
 python tests/verify-builds.py /path/to/build-1 /path/to/build-2
 ```
 
+To see what a change to the pipeline did to the data, compare the build before it (OLD) with the build after it (NEW). The release diff reports counts, file and column names, and status and reason labels only, so its output can be shared.
+
+```sh
+python tests/verify-builds.py diff /path/to/old /path/to/new --allow stop
+```
+
+- Files: every Parquet file under `db/` and `private/officer.parquet`, whether it is in both builds and byte-identical, its rows, and its added, removed and retyped columns.
+- Rows: for each file whose bytes differ, the rows only in OLD and only in NEW. Where a unique key is declared (in `db/assignment.parquet`, the AID), the keys whose rows changed, added or removed, and the columns that changed. Otherwise, the identifiers on the changed rows.
+- Officers: aliases added and removed, aliases whose UID changed, appeared or disappeared, `uid_reason` transitions, and UIDs issued and retired.
+- Linkage: in each event table, rows paired on their columns other than the linkage columns, the pairs that gained or lost `uid` and `aid`, and `aid_match_status` transitions.
+
+Every file outside the tables named by `--allow` must have the same columns and rows. A source name covers its stages, `officer` names the lookup, and a path names one file. No officer alias in both builds may lose or change its issued UID unless `--allow-uid-changes` is given. `--rename [TABLE:]OLD=NEW` compares a renamed column under its new name. The exit status is 0 when these expectations hold, 1 when one fails, and 2 when the builds cannot be compared. The script reads sources, stage paths, identifiers, and unique keys from `proc/spec.R` through `Rscript`, so run it from the checkout that built NEW. DuckDB keeps to `--memory-limit` (default 8GB) and spills under `--temp-dir`. On the full database a comparison takes about a minute and can spill about 15 GB. `Rscript tests/run.R` tests the release diff when `CPAD_PYTHON` names a Python with DuckDB, or `python3` has it, and skips it otherwise.
+
 ### Exact repeats
 
 The event sources (arrest, contact, force, and stop) declare `distinct = TRUE` in `proc/spec.R`. `proc/repeats.R` applies one rule to them, in two places.

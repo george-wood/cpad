@@ -1,0 +1,352 @@
+options(box.path = normalizePath(if (file.exists("proc/spec.R")) "." else ".."))
+box::use(
+  polars[pl], proc/spec,
+  testthat[expect_equal, expect_false, expect_true, skip_if, test_that]
+)
+
+# The release diff of `tests/verify-builds.py` runs on small builds laid out
+# by `proc/spec.R`. It needs Python with DuckDB: `CPAD_PYTHON`, or `python3`
+# on PATH. The script reads the spec through Rscript, so the key names it
+# reports must be the ones `proc/spec.R` declares.
+script <- file.path(getOption("box.path"), "tests", "verify-builds.py")
+python <- local({
+  candidates <- c(Sys.getenv("CPAD_PYTHON"), Sys.which(c("python3", "python")))
+  found <- ""
+  for (candidate in candidates[nzchar(candidates)]) {
+    status <- suppressWarnings(system2(candidate, c("-I", "-c", shQuote("import duckdb")),
+                                       stdout = FALSE, stderr = FALSE))
+    if (identical(status, 0L)) {
+      found <- candidate
+      break
+    }
+  }
+  found
+})
+
+contact <- spec$get("contact")  # event table with a unique key
+arrest <- spec$get("arrest")    # event table with an identifier only
+award <- spec$get("award")      # unique key, no event stage
+assignment <- spec$get("assignment")
+beat <- spec$get("beat")
+
+uid <- function(i) sprintf("%016x", i)
+aid <- function(i) sprintf("%024x", i)
+naive <- function(x) as.POSIXct(x, tz = "UTC")
+frame <- function(columns) {
+  times <- names(columns)[vapply(columns, inherits, logical(1), "POSIXct")]
+  out <- pl$DataFrame(!!!columns)
+  if (length(times)) out <- out$with_columns(pl$col(times)$dt$replace_time_zone(NULL))
+  out
+}
+with_id <- function(source, id, columns) frame(c(setNames(list(id), source$id), columns))
+# Status columns of event rows from their match status.
+linked <- function(status, uids, aids) {
+  matched <- status %in% c("matched_strict", "matched_loose")
+  list(uid = uids, uid_status = ifelse(is.na(uids), "unmatched", "resolved"),
+       uid_reason = ifelse(is.na(uids), "no_officer_candidate", "officer_profile"),
+       aid = aids, aid_candidate_count = as.numeric(matched),
+       strict = ifelse(matched, status == "matched_strict", NA), aid_match_status = status)
+}
+
+# Values that must never appear in the output.
+secrets <- c("ZEBRAFINCH", "QUOKKA", "NARWHAL", "PANGOLIN", "AXOLOTL", "OKAPI", "SEVEN GECKO",
+             "CARD-0001", "CARD-0006", "ARREST-0001", "AWARD-0001", "district-x1", "district-x2",
+             "STAR-0001", "STAR-0002", uid(1:9), uid(41), aid(1:6))
+
+# OLD: every table below. NEW: the same, with `change = TRUE`:
+# - contact: one row loses its AID, one gains a UID and an AID, one changes
+#   another column, one is removed and one added; its raw stage is unchanged.
+# - arrest: two rows of one identifier and role that differ only in `star`
+#   become one row with a null star.
+# - assignment: one shift and one row without an AID change unit.
+# - award: a column is added and one retyped.
+# - officer: one alias loses its UID, one gains one, one has a different UID,
+#   one is removed and one added.
+tables <- function(change = FALSE) {
+  status <- c("matched_strict", "matched_loose", "unresolved_uid", "no_eligible_assignment",
+              "matched_strict", "no_eligible_assignment")
+  uids <- c(uid(1), uid(2), NA, uid(1), uid(3), uid(2))
+  aids <- c(aid(1), aid(2), NA, NA, aid(3), NA)
+  ids <- sprintf("CARD-%04d", 1:6)
+  role <- c("a", "b", "a", "a", "a", "a")
+  district <- c(rep("district-x1", 6))
+  if (change) {
+    status[2:3] <- c("no_eligible_assignment", "matched_strict")
+    uids[3] <- uid(4)
+    aids[2:3] <- c(NA, aid(4))
+    district[5] <- "district-x2"
+    ids[6] <- "CARD-0007"
+    status[6] <- "unresolved_uid"
+    uids[6] <- NA
+  }
+  times <- naive("2020-01-01 09:00:00") + 3600 * (1:6)
+  contact_event <- with_id(contact, ids, c(list(role = role, dt = times, district = district),
+                                            linked(status, uids, aids)))
+  contact_raw <- with_id(contact, sprintf("CARD-%04d", 1:6), list(
+    role = role, dt = times,
+    last_name = c("ZEBRAFINCH", "QUOKKA", "NARWHAL", "ZEBRAFINCH", "PANGOLIN", "QUOKKA")
+  ))
+
+  # The first two arrest rows differ only in `star`.
+  rows <- if (change) 2:3 else 1:3
+  star <- if (change) c(NA, NA, "STAR-0001") else c("STAR-0001", "STAR-0002", "STAR-0001")
+  arrest_event <- with_id(arrest, c("ARREST-0001", "ARREST-0001", "ARREST-0002")[rows], c(
+    list(role = "r", star = star[rows], dt = naive("2020-02-01 10:00:00") + c(0, 0, 60)[rows]),
+    lapply(linked(rep("matched_strict", 3), rep(uid(1), 3), rep(aid(1), 3)), function(x) x[rows])
+  ))
+
+  shift <- frame(list(uid = c(uid(1), uid(2), NA), aid = c(aid(1), aid(2), NA),
+                      dt_start = naive("2020-01-01 08:00:00") + c(0, 0, 86400),
+                      unit = if (change) c("001", "003", "004") else c("001", "002", "003")))
+
+  award_frame <- with_id(award, c("AWARD-0001", "AWARD-0002"), list(
+    uid = c(uid(1), uid(2)), award_type = c("honorable_mention", "commendation"),
+    points = if (change) c(1, 2) else c(1L, 2L)
+  ))
+  if (change) award_frame <- award_frame$with_columns(pl$lit(TRUE)$alias("ceremony"))
+
+  first <- c("ZEBRAFINCH", "QUOKKA", "NARWHAL", "PANGOLIN", "AXOLOTL", "SEVEN GECKO")
+  officer <- frame(list(
+    first_name = first, middle_initial = c(NA, NA, "X", NA, NA, NA),
+    last_name = c("ONE", "TWO", "THREE", "FOUR", "FIVE", "SEVEN"),
+    appointed = as.Date("2000-01-01") + 0:5, yob = 1970L + 0:5,
+    uid = c(uid(1), uid(2), NA, uid(5), uid(6), NA),
+    uid_reason = c("officer_profile", "officer_profile", "conflicting_middle_initial",
+                   "clear_employee", "officer_profile", "SEVEN GECKO"),
+    uid_status = c("resolved", "resolved", "ambiguous", "resolved", "resolved", "ambiguous")
+  ))
+  if (change) {
+    officer <- officer$with_columns(
+      pl$Series("first_name", replace(first, 5, "OKAPI")),
+      pl$Series("uid", c(uid(1), NA, uid(7), uid(8), uid(9), NA)),
+      pl$Series("uid_reason", c("officer_profile", "multiple_birth_years", "middle_initial_variant",
+                                "clear_employee", "officer_profile", "SEVEN GECKO")),
+      pl$Series("uid_status", c("resolved", "ambiguous", "resolved", "resolved", "resolved",
+                                "ambiguous"))
+    )
+  }
+
+  out <- list(contact_event, contact_raw, arrest_event, shift, award_frame,
+              frame(list(beat = c("0111", "0112"), unit = c("001", "001"))), officer)
+  names(out) <- c(spec$stage_path(contact, "event"), spec$stage_path(contact, "raw"),
+                  spec$stage_path(arrest, "event"), spec$stage_path(assignment, "shift"),
+                  spec$final_path(award$name), spec$final_path(beat$name), "private/officer.parquet")
+  out
+}
+
+build <- function(frames, edit = function(frame, path) frame) {
+  root <- tempfile("cpad-diff-")
+  for (path in names(frames)) {
+    dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
+    edit(frames[[path]], path)$write_parquet(file.path(root, path))
+  }
+  root
+}
+
+release_diff <- function(old, new, ...) {
+  err <- tempfile()
+  lines <- suppressWarnings(system2(
+    python, c("-I", shQuote(script), "diff", shQuote(old), shQuote(new), ...),
+    stdout = TRUE, stderr = err
+  ))
+  status <- attr(lines, "status")
+  list(status = if (is.null(status)) 0L else status, lines = lines,
+       stderr = paste(readLines(err), collapse = "\n"))
+}
+
+# The lines of one section, from its heading to the next numbered heading.
+section <- function(result, n) {
+  lines <- result$lines
+  start <- grep(sprintf("^%d\\. ", n), lines)
+  end <- c(grep("^[0-9]\\. ", lines), length(lines) + 1L)
+  lines[start:(min(end[end > start]) - 1L)]
+}
+
+# The block of lines that report one file in a section.
+block <- function(lines, path) {
+  start <- which(lines == path)
+  if (!length(start)) return(character())
+  next_file <- which(seq_along(lines) > start & grepl("^[a-z]", lines))
+  lines[start:(c(next_file, length(lines) + 1L)[[1L]] - 1L)]
+}
+
+has <- function(lines, pattern) any(grepl(pattern, lines, perl = TRUE))
+quote_re <- function(x) gsub("([][{}()+*^$|\\\\.?])", "\\\\\\1", x)
+
+test_that("identical builds and the same build report no difference", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  new <- build(tables())
+  on.exit(unlink(c(old, new), recursive = TRUE))
+  for (result in list(release_diff(old, new), release_diff(old, old))) {
+    expect_equal(result$status, 0L, info = result$stderr)
+    expect_true(has(result$lines, "^VERDICT: PASS$"))
+    expect_true(has(result$lines, "^note  0 of 7 files differ in content$"))
+    expect_true(has(section(result, 2), "^  none$"))
+    expect_true(has(result$lines, "issued uid changed: 0$"))
+  }
+})
+
+test_that("the release diff counts row, key, officer and linkage changes", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  new <- build(tables(change = TRUE))
+  on.exit(unlink(c(old, new), recursive = TRUE))
+  result <- release_diff(old, new)
+  lines <- result$lines
+  expect_equal(result$status, 1L, info = result$stderr)
+
+  # Files.
+  files <- section(result, 1)
+  expect_true(has(files, paste0("^", quote_re(spec$stage_path(contact, "raw")),
+                                " +yes +yes +identical +identical +6 +6 +same$")))
+  expect_true(has(files, paste0("^", quote_re(spec$stage_path(arrest, "event")),
+                                " +yes +yes +differ +differ +3 +2 +same$")))
+  expect_true(has(files, "award.parquet: added ceremony; retyped points \\(INTEGER -> DOUBLE\\)$"))
+
+  # Rows: the contact table pairs rows by its unique key.
+  rows <- block(section(result, 2), spec$stage_path(contact, "event"))
+  expect_true(has(rows, "^  rows only in OLD: 4 +rows only in NEW: 4 +net: \\+0$"))
+  expect_true(has(rows, sprintf("^  key \\(%s\\), unique key in proc/spec\\.R:$",
+                                paste(contact$unique, collapse = ", "))))
+  expect_true(has(rows, "same key, different content: 3 keys$"))
+  expect_true(has(rows, "key only in OLD: 1 key \\(1 row\\)$"))
+  expect_true(has(rows, "key only in NEW: 1 key \\(1 row\\)$"))
+  expect_true(has(rows, "^ +aid +2 +gained 1, lost 1, replaced 0$"))
+  expect_true(has(rows, "^ +uid +1 +gained 1, lost 0, replaced 0$"))
+  expect_true(has(rows, "^ +district +1$"))
+  expect_true(has(rows, "^ +aid_match_status +2$"))
+  # The arrest table has an identifier only.
+  rows <- block(section(result, 2), spec$stage_path(arrest, "event"))
+  expect_true(has(rows, "^  rows only in OLD: 2 +rows only in NEW: 1 +net: -1$"))
+  expect_true(has(rows, sprintf("^  identifier %s \\(no unique key declared\\): 1 identifier on differing rows; 0 no longer in NEW; 0 not in OLD$",
+                                arrest$id)))
+  # The shift table pairs rows by AID.
+  rows <- block(section(result, 2), spec$stage_path(assignment, "shift"))
+  expect_true(has(rows, "same key, different content: 1 key$"))
+  expect_true(has(rows, "rows with a null key: 1 OLD, 1 NEW$"))
+  expect_true(has(rows, "^ +unit +1$"))
+  # The award table is compared on the columns with the same type.
+  rows <- block(section(result, 2), spec$final_path(award$name))
+  expect_true(has(rows, "^  compared on 3 of 5 columns"))
+  expect_true(has(rows, "^  rows identical as a multiset on the compared columns$"))
+
+  # Officers.
+  officers <- section(result, 3)
+  expect_true(has(officers, "aliases: OLD 6, NEW 6; in both 5, added 1, removed 1$"))
+  expect_true(has(officers, "issued uid changed: 1$"))
+  expect_true(has(officers, "uid gained: 1 +uid lost: 1$"))
+  expect_true(has(officers, "uid unchanged: 1 +unresolved in both: 1$"))
+  expect_true(has(officers, "distinct uids: OLD 4, NEW 4; issued 3, retired 3$"))
+  expect_true(has(officers, "^ +conflicting_middle_initial +-> +middle_initial_variant +1$"))
+  expect_true(has(officers, "^ +officer_profile +-> +multiple_birth_years +1$"))
+  expect_true(has(officers, "^ +officer_profile +-> +\\(absent\\) +1$"))
+  expect_true(has(officers, "^ +\\(absent\\) +-> +officer_profile +1$"))
+  expect_true(has(officers, "^ +\\(other value\\) +-> +\\(other value\\) +1$"))
+
+  # Linkage of the contact table: rows pair on their non-linkage columns.
+  link <- block(section(result, 4), spec$stage_path(contact, "event"))
+  expect_true(has(link, "rows in both builds: 4 \\(2 unchanged, 2 with changed linkage\\)$"))
+  expect_true(has(link, "rows only in OLD: 2 +rows only in NEW: 2 "))
+  expect_true(has(link, "^  uid: gained 1, lost 0, replaced 0$"))
+  expect_true(has(link, "^  aid: gained 1, lost 1, replaced 0$"))
+  expect_true(has(link, "^ +matched_loose +-> +no_eligible_assignment +1$"))
+  expect_true(has(link, "^ +unresolved_uid +-> +matched_strict +1$"))
+  expect_true(has(link, "^ +matched_strict +-> +matched_strict +1$"))
+  expect_true(has(link, "^ +matched_strict +-> +\\(absent\\) +1$"))
+  expect_true(has(link, "^ +\\(absent\\) +-> +unresolved_uid +1$"))
+  expect_true(has(section(result, 4), paste0("^", quote_re(spec$stage_path(arrest, "event")), "$")))
+
+  # Verdict: both expectations fail; the unchanged files are not listed.
+  verdict <- section(result, 5)
+  expect_true(has(verdict, "^FAIL  content is identical outside the allowed set \\(5 other files differ\\)$"))
+  expect_true(has(verdict, "^FAIL  no alias in both builds lost or changed its issued uid \\(1 changed, 1 lost\\)$"))
+  expect_false(has(verdict, quote_re(spec$stage_path(contact, "raw"))))
+  expect_false(has(verdict, "beat\\.parquet"))
+  expect_true(has(lines, "^VERDICT: FAIL \\(2 expectations failed\\)$"))
+
+  # No name, identifier or row value reaches the output.
+  for (secret in secrets) expect_false(any(grepl(secret, lines, fixed = TRUE)), info = secret)
+})
+
+test_that("expectations follow the allowed tables and the UID option", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  new <- build(tables(change = TRUE))
+  # Also change a table that is not allowed.
+  other <- build(tables(change = TRUE), function(frame, path) {
+    if (identical(path, spec$final_path(beat$name))) frame$with_columns(pl$lit("009")$alias("unit"))
+    else frame
+  })
+  on.exit(unlink(c(old, new, other), recursive = TRUE))
+  allowed <- paste(c(contact$name, arrest$name, assignment$name, award$name, "officer"),
+                   collapse = ",")
+
+  result <- release_diff(old, new, "--allow", allowed)
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(result$lines, "^PASS  content is identical outside the allowed set"))
+  expect_true(has(result$lines, "^VERDICT: FAIL \\(1 expectation failed\\)$"))
+
+  result <- release_diff(old, new, "--allow", allowed, "--allow-uid-changes")
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_true(has(result$lines, "^NOTE  no alias in both builds lost or changed its issued uid \\(1 changed, 1 lost\\) \\[allowed\\]$"))
+  expect_true(has(result$lines, "^VERDICT: PASS$"))
+
+  # A file path allows one stage only: the raw contact stage is unchanged.
+  result <- release_diff(old, new, "--allow", spec$stage_path(contact, "event"),
+                         "--allow", paste(c(arrest$name, assignment$name, award$name, "officer"),
+                                          collapse = ","),
+                         "--allow-uid-changes")
+  expect_equal(result$status, 0L, info = result$stderr)
+
+  result <- release_diff(old, other, "--allow", allowed, "--allow-uid-changes")
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(result$lines, sprintf("^        %s: rows differ$",
+                                        quote_re(spec$final_path(beat$name)))))
+
+  # Unknown names and a missing database cannot be compared.
+  expect_equal(release_diff(old, new, "--allow", "no_such_table")$status, 2L)
+  expect_equal(release_diff(old, tempfile())$status, 2L)
+})
+
+test_that("a renamed column is compared under its new name", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables(), function(frame, path) {
+    if (startsWith(basename(path), paste0(contact$name, "."))) frame$rename(!!!setNames(list("old_id"), contact$id))
+    else frame
+  })
+  new <- build(tables())
+  on.exit(unlink(c(old, new), recursive = TRUE))
+
+  result <- release_diff(old, new, "--rename", paste0(contact$name, ":old_id=", contact$id))
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_true(has(result$lines, sprintf("^  %s: renamed old_id -> %s$",
+                                        quote_re(spec$stage_path(contact, "event")), contact$id)))
+
+  # Without the rename, the column is removed and another added, the rows
+  # agree on the remaining columns and are not paired by key.
+  result <- release_diff(old, new)
+  expect_equal(result$status, 1L, info = result$stderr)
+  rows <- block(section(result, 2), spec$stage_path(contact, "event"))
+  expect_true(has(result$lines, sprintf("^  %s: added %s; removed old_id",
+                                        quote_re(spec$stage_path(contact, "event")), contact$id)))
+  expect_true(has(rows, "rows identical as a multiset on the compared columns$"))
+})
+
+test_that("a lost AID is counted when every changed row lost it", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  new <- build(tables(), function(frame, path) {
+    if (!identical(path, spec$stage_path(contact, "event"))) return(frame)
+    frame$with_columns(pl$Series("aid", c(NA, aid(2), NA, NA, aid(3), NA)))
+  })
+  on.exit(unlink(c(old, new), recursive = TRUE))
+  result <- release_diff(old, new, "--allow", contact$name)
+  expect_equal(result$status, 0L, info = result$stderr)
+  rows <- block(section(result, 2), spec$stage_path(contact, "event"))
+  expect_true(has(rows, "^ +aid +1 +gained 0, lost 1, replaced 0$"))
+  link <- block(section(result, 4), spec$stage_path(contact, "event"))
+  expect_true(has(link, "rows in both builds: 6 \\(5 unchanged, 1 with changed linkage\\)$"))
+  expect_true(has(link, "^  aid: gained 0, lost 1, replaced 0$"))
+  expect_false(has(result$lines, "—"))
+})
