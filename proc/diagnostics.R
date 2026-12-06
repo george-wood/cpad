@@ -19,9 +19,21 @@
 #'                 event.dt falls in the loose-only band
 #'                 (dt_end + 1h, dt_end + 3h] of the matched shift
 #'                 (i.e., matched but outside the strict window).
+#'
+#' With badge consumers, a second table checks the star + date fallback
+#' (`proc/badge.R`) on each consumer's own rows that the name key resolves
+#' and that have a star and a date, as if the name were not known:
+#'   rows          those rows
+#'   one officer   rows where the rule returns exactly one officer
+#'   coverage      one officer / rows
+#'   agrees        rows where that officer is the name-key uid
+#'   precision     agrees / one officer
+#'   floor         the least precision declared in proc/spec.R
 
 box::use(
-  polars[pl]
+  polars[pl],
+  proc/badge,
+  proc/uid
 )
 
 assignment_bounds <- function(path) {
@@ -102,7 +114,46 @@ print_text <- function(bounds, rows) {
   }
 }
 
-write_markdown <- function(path, bounds, rows) {
+# The badge self-check of each consumer in `settings$consumers`, a list
+# named by source of `list(raw, on, dates, floor)`, with the badge history at
+# `settings$path` and the officer lookup at `settings$officer_path`.
+self_check <- function(settings) {
+  pct <- function(part, whole) if (whole == 0) "—" else sprintf("%.2f%%", 100 * part / whole)
+  lapply(names(settings$consumers), function(name) {
+    consumer <- settings$consumers[[name]]
+    n <- badge$tally(uid$badge_outcomes(consumer$raw, consumer$on, consumer$dates, settings$path,
+                                        settings$officer_path))
+    c(
+      consumer  = name,
+      rows      = format(n[["named"]], big.mark = ","),
+      one       = format(n[["one"]], big.mark = ","),
+      coverage  = pct(n[["one"]], n[["named"]]),
+      agrees    = format(n[["agree"]], big.mark = ","),
+      precision = pct(n[["agree"]], n[["one"]]),
+      floor     = sprintf("%.2f%%", 100 * consumer$floor)
+    )
+  })
+}
+
+badge_lines <- function(checked) {
+  if (is.null(checked)) return(character())
+  c(
+    "",
+    "## Badge fallback self-check",
+    "",
+    paste("The star + date rule of `proc/badge.R` runs on each badge consumer's rows that the name",
+          "key resolves and that have a star and a date, as if the name were not known. _One",
+          "officer_ counts the rows where it returns exactly one officer and _agrees_ those where",
+          "that officer is the name-key `uid`. Validation fails when precision is below the floor."),
+    "",
+    "| consumer | rows | one officer | coverage | agrees | precision | floor |",
+    "|---|---:|---:|---:|---:|---:|---:|",
+    vapply(checked, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
+                                                    as.list(unname(r)))), character(1))
+  )
+}
+
+write_markdown <- function(path, bounds, rows, checked = NULL) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -112,7 +163,8 @@ write_markdown <- function(path, bounds, rows) {
     "|---|---:|---:|---:|---:|",
     vapply(rows, function(r) {
       sprintf("| %s | %s | %s | %s | %s |", r[[1]], r[[2]], r[[3]], r[[4]], r[[5]])
-    }, character(1))
+    }, character(1)),
+    badge_lines(checked)
   )
   writeLines(lines, path)
 }
@@ -124,16 +176,22 @@ write_markdown <- function(path, bounds, rows) {
 #' @param assignment_path Path to assignment.parquet (for the coverage
 #'   bounds).
 #' @param out_path Where to write the markdown file.
+#' @param badge Optional. For the badge self-check: `path`, the badge
+#'   history; `officer_path`, the officer lookup; and `consumers`, a list
+#'   named by source of `list(raw, on, dates, floor)`: the raw stage, the UID
+#'   join key, the date columns and the floor of each badge consumer.
 #' @return out_path (so callers — including the {targets} target — can
 #'   chain on it for `format = "file"` tracking).
 #' @export
-build <- function(event_paths, assignment_path, out_path) {
+build <- function(event_paths, assignment_path, out_path, badge = NULL) {
   bounds <- assignment_bounds(assignment_path)
   results <- vapply(event_paths, \(p) rates(p, bounds), numeric(4))
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
+  checked <- if (!is.null(badge) && length(badge$consumers)) self_check(badge)
 
   print_text(bounds, rows)
-  write_markdown(out_path, bounds, rows)
+  if (!is.null(checked)) cat("\n", paste(badge_lines(checked)[-1L], collapse = "\n"), "\n", sep = "")
+  write_markdown(out_path, bounds, rows, checked)
   out_path
 }

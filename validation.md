@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 159 checks pass.
+All 180 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -127,6 +127,12 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/military.parquet | `uid` is non-null exactly when `uid_status` is resolved | 406 | 0 |
 | db/military.parquet | every `uid` is in the officer lookup | 406 | 0 |
 | military stages | row count is equal at the raw and keyed stages | 406 | 0 |
+| db/stages/keyed/star.parquet | `uid` is null or 16 lowercase hex characters | 148,872 | 0 |
+| db/stages/keyed/star.parquet | `uid_status` is never null | 148,872 | 0 |
+| db/stages/keyed/star.parquet | `uid_reason` is never null | 148,872 | 0 |
+| db/stages/keyed/star.parquet | `uid` is non-null exactly when `uid_status` is resolved | 148,872 | 0 |
+| db/stages/keyed/star.parquet | every `uid` is in the officer lookup | 148,853 | 0 |
+| star stages | row count is equal at the raw and keyed stages | 148,872 | 0 |
 | db/stages/raw/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
 | db/stages/raw/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stages/raw/stop.parquet | no row repeats another row in every column | 1,725,729 | 0 |
@@ -160,9 +166,24 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/warrant.parquet | `uid_status` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid_reason` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid` is non-null exactly when `uid_status` is resolved | 312,178 | 0 |
-| db/warrant.parquet | every `uid` is in the officer lookup | 291,115 | 0 |
+| db/warrant.parquet | every `uid` is in the officer lookup | 291,132 | 0 |
 | db/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | warrant stages | row count is equal at the raw and keyed stages | 312,178 | 0 |
+| db/badge.parquet | `uid` is null or 16 lowercase hex characters | 83,331 | 0 |
+| db/badge.parquet | every `uid` is in the officer lookup | 83,314 | 0 |
+| db/badge.parquet | unique key (star, dt_start, uid, badge_source, dt_end) holds | 83,331 | 0 |
+| db/badge.parquet | `star` is a whole number without leading zeros, never null | 83,331 | 0 |
+| db/badge.parquet | `dt_start` and `as_of` are never null | 83,331 | 0 |
+| db/badge.parquet | `dt_end` is null or on or after `dt_start` | 83,331 | 0 |
+| db/badge.parquet | `dt_start` and `dt_end` are on or before `as_of` | 83,331 | 0 |
+| db/badge.parquet | `badge_source` is one of `p596580_star`, `p540798`, `p596580_title`, `assignment` or `stop` | 83,331 | 0 |
+| db/badge.parquet | `uid` is never null on observed rows | 31,646 | 0 |
+| db/badge.parquet | `days` is at least 1 exactly on observed rows, which have no `star_type` | 83,331 | 0 |
+| db/badge.parquet | `overlap` is true exactly when a row of another holder for the same star overlaps in time | 83,331 | 0 |
+| db/badge.parquet | roster rows are the keyed star rows less those without a star or start date, with an end before the start, repeated in one release, or superseded by a higher-ranked release | 148,872 | 0 |
+| db/badge.parquet | observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows resolved by name with a star and a date | 31,646 | 0 |
+| db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid` | 312,178 | 0 |
+| db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,912 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 77,953 | 0 |
 | private/officer.parquet | `uid_status` is never null | 77,953 | 0 |
 | private/officer.parquet | `uid_reason` is never null | 77,953 | 0 |
@@ -203,11 +224,14 @@ where the copies agree and are null where they disagree.
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
 | db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
+| db/stages/raw/star.parquet | 148,872 | — | — | — | 2 | — | — |
+| db/stages/keyed/star.parquet | 148,872 | — | 19 | — | 2 | — | — |
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
 | db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | — |
 | db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,683 | 0 | — | — |
 | db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | — | — |
-| db/warrant.parquet | 312,178 | 21,045 | 21,063 | — | 0 | — | — |
+| db/warrant.parquet | 312,178 | 21,045 | 21,046 | — | 0 | — | — |
+| db/badge.parquet | 83,331 | — | 17 | — | 0 | — | — |
 | private/officer.parquet | 77,953 | — | 159 | — | 0 | — | — |
 
 ## Officer sources
@@ -236,3 +260,42 @@ distinct `uid` values, and their supporting sources are the sources in `uid_sour
 | aliases in no source, labelled `clear` | 66 |
 | aliases in no source, labelled `derived` | 29,118 |
 | aliases in no source, labelled `registry` | 0 |
+
+## Badge history and fallback
+
+The badge history has one row per released star interval, from the badge roster source,
+or per officer, star and observed source, the span of the officer's observed use of the
+star (`proc/badge.R`). For each officer and star, only the intervals of the highest-ranked
+release that lists the pair are kept. Star-days count, per star, the days on which two or
+more holders hold it, a null `uid` counting as one holder. For each badge consumer, the
+star + date rule runs on the rows the name key leaves unresolved, and those it cannot
+settle keep their name-key status and reason. On the rows resolved by name, coverage is
+the share where the rule returns one officer, and precision the share of those where it
+is the name-key `uid`.
+
+| fact | value |
+|---|---:|
+| rows from `p596580_star` | 51,462 |
+| rows from `p540798` | 157 |
+| rows from `p596580_title` | 66 |
+| rows from `assignment` | 18,693 |
+| rows from `stop` | 12,953 |
+| keyed star rows | 148,872 |
+| roster rows left out: no star or no start date | 2 |
+| roster rows left out: end before start | 131 |
+| roster rows left out: repeated in one release | 3 |
+| roster rows left out: superseded by a higher-ranked release | 97,051 |
+| rows without a `uid` (an unknown holder) | 17 |
+| rows with `overlap` | 1,855 |
+| star-days held by two or more holders | 323,375 |
+| `warrant`: rows the name key leaves unresolved, with a star and a date | 17 |
+| `warrant`: resolved by star and date (`badge_date`) | 17 |
+| `warrant`: left unresolved: two or more holders | 0 |
+| `warrant`: left unresolved: a holder without a `uid` | 0 |
+| `warrant`: left unresolved: no holder | 0 |
+| `warrant`: left unresolved: no holder with the row's last name | 0 |
+| `warrant`: left unresolved: holder not among the name-key candidates | 0 |
+| `warrant`: rows resolved by name, with a star and a date | 290,970 |
+| `warrant`: the rule returns one officer (coverage) | 247,912 (85.20%) |
+| `warrant`: that officer is the name-key `uid` (precision) | 247,524 (99.84%) |
+| `warrant`: least precision (`floor` in `proc/spec.R`) | 99.50% |

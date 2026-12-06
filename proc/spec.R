@@ -4,8 +4,9 @@
 #' truth for: the set of sources, each source's join kind, its join
 #' key columns, whether it gets an event (AID) or shift stage, whether
 #' exact repeats are dropped, whether it lists personnel, where each of its
-#' stage outputs lives on disk, the row order of each output file, and each
-#' source's identifier and unique key.
+#' stage outputs lives on disk, the row order of each output file, each
+#' source's identifier and unique key, and the sources that feed the badge
+#' history or take the star + date fallback.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -54,8 +55,31 @@ box::use(
 #'            department personnel: assignment records or the roster.
 #'            `validation.md` counts the officers in these sources and the
 #'            officers supported only by others.
+#'   lookup   logical, optional (default TRUE). Whether the aliases in the
+#'            source's raw stage feed the officer lookup. Star sets FALSE: its
+#'            aliases come from roster files that roster already reads, and
+#'            the lookup does not depend on it.
+#'   badge_evidence list, optional. The source is evidence for the badge
+#'            history at `badge_path()`, built by `proc/badge.R`.
+#'            kind = "roster": the keyed stage has one row per released star
+#'              interval, with `star`, `dt_start`, `dt_end`, `star_type`,
+#'              `badge_source` and `as_of`. `precedence` lists the
+#'              `badge_source` values from the highest rank to the lowest.
+#'              The badge history stands in for the source's final table, so
+#'              its keyed stage is written under db/stages/.
+#'            kind = "observed": the history adds, for each officer and
+#'              star, the first and last day the keyed stage shows the star in
+#'              use, from the rows resolved by name, dated by the column `date`.
+#'   badge_consumer list, optional. Rows that the name key leaves unresolved
+#'            take the star + date fallback of `proc/badge.R`, at the dates in
+#'            the columns `dates`. Needs key = "regular". `floor` is the least
+#'            share of the source's own name-resolved rows, among those where
+#'            the rule returns one officer, on which that officer is the
+#'            name-key `uid`. `validation.md` fails the build below it. A
+#'            source cannot be both badge evidence and a badge consumer.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct` and `vary` in the built files.
+#' `check_sources()` checks the badge fields.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -66,14 +90,15 @@ sources <- function() {
   # officer listed on one card in one role with two star numbers, which
   # makes it unique by identifier and role. Assignment keeps every released
   # record in `assignment_source_rows` instead.
-  list(
+  check_sources(list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
          order = c("dt", "arrest_id", "role"), id = "arrest_id"),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
          personnel = TRUE, order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
                        keyed = c("uid", "dt_start", "assignment_row_id")),
-         id = "assignment_row_id", unique = "assignment_row_id"),
+         id = "assignment_row_id", unique = "assignment_row_id",
+         badge_evidence = list(kind = "observed", date = "date")),
     list(name = "award", key = "regular", on = k, event = FALSE,
          order = c("uid", "incident_start", "award_id"),
          stages = list(raw = c(officer_name, "incident_start", "award_id")),
@@ -89,19 +114,102 @@ sources <- function() {
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE, personnel = TRUE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
+    # Star holds the released star intervals of three roster files, one row
+    # per interval. Its aliases repeat roster's, so they stay out of the
+    # lookup, and the badge history replaces its final table.
+    list(name = "star", key = "regular", on = k, event = FALSE, lookup = FALSE,
+         order = c("uid", "star", "dt_start"),
+         stages = list(raw = c(officer_name, "star", "dt_start")),
+         badge_evidence = list(kind = "roster",
+                               precedence = c("p596580_star", "p540798", "p596580_title"))),
     list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
          order = c("dt", "stop_id", "role"), id = "stop_id",
-         unique = c("stop_id", "role")),
+         unique = c("stop_id", "role"),
+         badge_evidence = list(kind = "observed", date = "dt")),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.
     list(
       name = "warrant", key = "regular",
       on = c("first_name", "middle_initial", "last_name", "appointed_year", "yob"),
-      event = FALSE, order = c("date", "warrant_id", "role"), id = "warrant_id"
+      event = FALSE, order = c("date", "warrant_id", "role"), id = "warrant_id",
+      badge_consumer = list(dates = "date", floor = 0.995)
     )
-  )
+  ))
 }
+
+#' Check the badge fields of `sources` and return `sources`. Stops when a
+#' source is both badge evidence and a badge consumer, when a field is
+#' malformed, or when badge evidence or consumers lack exactly one roster.
+#' @export
+check_sources <- function(sources) {
+  fail <- function(name, ...) {
+    stop(sprintf("proc/spec.R: source `%s` %s", name, paste0(...)), call. = FALSE)
+  }
+  text <- function(x) is.character(x) && length(x) > 0L && !anyNA(x) && all(nzchar(x))
+  rosters <- character()
+  badged <- FALSE
+  for (s in sources) {
+    evidence <- s$badge_evidence
+    consumer <- s$badge_consumer
+    if (!is.null(evidence) && !is.null(consumer)) {
+      fail(s$name, "is declared as both badge evidence and a badge consumer. The star + date ",
+           "fallback cannot resolve a source's rows with a badge history built from them.")
+    }
+    if (!is.null(s$lookup) && !(is.logical(s$lookup) && length(s$lookup) == 1L && !is.na(s$lookup))) {
+      fail(s$name, "declares `lookup`, which must be TRUE or FALSE.")
+    }
+    if (!is.null(evidence)) {
+      badged <- TRUE
+      if (identical(s$key, "none")) fail(s$name, "is badge evidence without a UID join.")
+      if (identical(evidence$kind, "roster")) {
+        if (!text(evidence$precedence) || anyDuplicated(evidence$precedence)) {
+          fail(s$name, "is a badge roster without distinct `precedence` values.")
+        }
+        rosters <- c(rosters, s$name)
+      } else if (identical(evidence$kind, "observed")) {
+        if (!text(evidence$date) || length(evidence$date) != 1L) {
+          fail(s$name, "is observed badge evidence without one `date` column.")
+        }
+      } else {
+        fail(s$name, "declares badge evidence of a kind other than \"roster\" or \"observed\".")
+      }
+    }
+    if (!is.null(consumer)) {
+      badged <- TRUE
+      if (!identical(s$key, "regular")) fail(s$name, "is a badge consumer without a regular UID join.")
+      if (!text(consumer$dates) || anyDuplicated(consumer$dates)) {
+        fail(s$name, "is a badge consumer without distinct `dates` columns.")
+      }
+      floor <- consumer$floor
+      if (!is.numeric(floor) || length(floor) != 1L || is.na(floor) || floor <= 0 || floor > 1) {
+        fail(s$name, "is a badge consumer whose `floor` is not a share in (0, 1].")
+      }
+    }
+  }
+  if (badged && length(rosters) != 1L) {
+    stop(sprintf("proc/spec.R: badge evidence and consumers need exactly one badge roster source, not %d.",
+                 length(rosters)), call. = FALSE)
+  }
+  sources
+}
+
+#' Path of the badge history, the table of star evidence that `proc/badge.R`
+#' builds from the badge evidence sources.
+#' @export
+badge_path <- function() "db/badge.parquet"
+
+#' Leading sort key of the badge history.
+#' @export
+badge_order <- function() c("star", "dt_start", "uid")
+
+#' Unique key of the badge history, with nulls comparing equal.
+#' @export
+badge_unique <- function() c("star", "dt_start", "uid", "badge_source", "dt_end")
+
+#' Whether a source holds the released star intervals of the badge history.
+#' @export
+badge_roster <- function(s) identical(s$badge_evidence$kind, "roster")
 
 #' Leading sort key of `private/officer.parquet`, one row per officer alias.
 #' @export
@@ -129,11 +237,13 @@ raw_path <- function(s) {
 }
 
 #' Keyed (stage-2) output path. If a source has no event or shift stage,
-#' keyed IS the final stage, so it goes straight to db/<name>.parquet.
+#' keyed IS the final stage, so it goes straight to db/<name>.parquet. The
+#' badge roster source has no final table: the badge history stands in for
+#' it, so its keyed stage stays under db/stages/keyed/.
 #' Only defined for sources with key != "none".
 #' @export
 keyed_path <- function(s) {
-  if (s$event || isTRUE(s$shift)) paste0("db/stages/keyed/", s$name, ".parquet")
+  if (s$event || isTRUE(s$shift) || badge_roster(s)) paste0("db/stages/keyed/", s$name, ".parquet")
   else final_path(s$name)
 }
 

@@ -2,6 +2,7 @@
 
 box::use(
   polars[pl],
+  proc/badge,
   proc/officer
 )
 
@@ -26,7 +27,8 @@ lookup <- function(path, columns) {
 
 # Every equally ranked alias participates. Multiple aliases for one UID may
 # collapse, but multiple UIDs or disputed aliases keep the result unresolved.
-ranked <- function(frame, grouping, appointed = FALSE) {
+# `candidates` adds the distinct candidate UIDs in `.uid_candidates`.
+ranked <- function(frame, grouping, appointed = FALSE, candidates = FALSE) {
   aggregations <- list(
     pl$col("uid")$drop_nulls()$n_unique()$alias(".uid_count"),
     pl$col("uid")$drop_nulls()$min()$alias(".uid_candidate"),
@@ -38,6 +40,11 @@ ranked <- function(frame, grouping, appointed = FALSE) {
     aggregations <- c(aggregations, list(
       pl$when(pl$col("appointed")$n_unique()$eq(1))$then(pl$col("appointed")$min())$
         otherwise(pl$lit(as.Date(NA)))$alias("appointed")
+    ))
+  }
+  if (candidates) {
+    aggregations <- c(aggregations, list(
+      pl$col("uid")$drop_nulls()$unique()$sort()$alias(".uid_candidates")
     ))
   }
   frame$group_by(!!!grouping)$agg(!!!aggregations)$
@@ -56,7 +63,8 @@ ranked <- function(frame, grouping, appointed = FALSE) {
         when(pl$col("uid_status")$eq("unmatched"))$then(pl$lit("no_resolved_officer_candidate"))$
         otherwise(pl$lit("officer_aliases"))$alias("uid_reason")
     )$
-    select(!!!c(grouping, "uid", "uid_status", "uid_reason", if (appointed) "appointed"))
+    select(!!!c(grouping, "uid", "uid_status", "uid_reason", if (appointed) "appointed",
+                if (candidates) ".uid_candidates"))
 }
 
 incomplete_key <- function(columns) {
@@ -76,29 +84,73 @@ finalize <- function(result, original, validate, drop) {
   result
 }
 
-#' Join UID to other data using all equally ranked exact candidates.
-#' An appointment-year key with no birth year needs an existing missing-year
-#' alias in the lookup. It cannot infer a birth year from the coarse date.
-#' @export
-join <- function(db, on, validate = TRUE,
-                 officer_path = "private/officer.parquet") {
-  if (missing(on)) on <- officer$key()
+# The name-key join of `db` before its key columns are dropped: the source
+# columns, the comparison keys, `uid`, `uid_status`, `uid_reason`, the
+# candidates' `appointed` when the source has none and, with `candidates`, the
+# candidate UIDs in `.uid_candidates`.
+name_key <- function(db, on, officer_path, candidates = FALSE) {
   original <- pl$scan_parquet(db)
   keys <- comparison_key(on)
-  source <- with_key(original, on)
-  candidates <- ranked(
+  matched <- ranked(
     lookup(officer_path, on)$filter(!incomplete_key(on)), keys,
-    appointed = !"appointed" %in% names(original)
+    appointed = !"appointed" %in% names(original), candidates = candidates
   )
-  result <- source$join(candidates, on = keys, how = "left", nulls_equal = TRUE)$
+  with_key(original, on)$join(matched, on = keys, how = "left", nulls_equal = TRUE)$
     with_columns(
       pl$col("uid_status")$fill_null("unmatched"),
       pl$when(incomplete_key(on))$then(pl$lit("incomplete_officer_key"))$
         otherwise(pl$col("uid_reason")$fill_null("no_officer_candidate"))$alias("uid_reason")
     )
+}
+
+# A row that the badge resolves takes the appointment date that every alias
+# of its officer in the lookup shares, or else null.
+officer_appointed <- function(frame, officer_path) {
+  dates <- pl$scan_parquet(officer_path)$
+    filter(pl$col("uid")$is_not_null())$
+    group_by("uid")$
+    agg(pl$when(pl$col("appointed")$drop_nulls()$n_unique()$eq(1))$
+          then(pl$col("appointed")$drop_nulls()$min())$
+          otherwise(pl$lit(as.Date(NA)))$alias(".uid_appointed"))
+  frame$join(dates, on = "uid", how = "left")$
+    with_columns(pl$when(pl$col(".badge_settled"))$then(pl$col(".uid_appointed"))$
+                   otherwise(pl$col("appointed"))$alias("appointed"))$
+    drop(".uid_appointed")
+}
+
+#' Join UID to other data using all equally ranked exact candidates.
+#' An appointment-year key with no birth year needs an existing missing-year
+#' alias in the lookup. It cannot infer a birth year from the coarse date.
+#' With `badge_path`, the badge history, rows that the name key leaves
+#' unresolved take the star + date fallback of `proc/badge.R` at the date
+#' columns `badge_dates`. A source without `appointed` then gives a row the
+#' fallback resolves its officer's appointment date.
+#' @export
+join <- function(db, on, validate = TRUE,
+                 officer_path = "private/officer.parquet",
+                 badge_path = NULL, badge_dates = NULL) {
+  if (missing(on)) on <- officer$key()
+  original <- pl$scan_parquet(db)
+  keys <- comparison_key(on)
+  result <- name_key(db, on, officer_path, candidates = !is.null(badge_path))
+  if (!is.null(badge_path)) {
+    result <- badge$settle(result, keys, badge_dates, badge_path, officer_path)
+    if (!"appointed" %in% names(original)) result <- officer_appointed(result, officer_path)
+    result <- result$drop(".uid_candidates", ".badge_settled")
+  }
   finalize(result, original, validate,
     c(keys, setdiff(unique(c(on, officer$key())), "appointed"))
   )
+}
+
+#' The outcome of the star + date rule on every row of `db` with a star and a
+#' date, beside the name-key `uid` and `uid_status` (see `badge$assess()`),
+#' for the checks and diagnostics of a badge consumer.
+#' @export
+badge_outcomes <- function(db, on, dates, badge_path,
+                           officer_path = "private/officer.parquet") {
+  badge$assess(name_key(db, on, officer_path, candidates = TRUE), comparison_key(on), dates,
+               badge_path, officer_path)
 }
 
 #' Join UID at the nearest eligible birth year on or above the source bound.

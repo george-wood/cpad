@@ -19,6 +19,14 @@
 #' Their checks and the officers by supporting sources are in
 #' `check_officer_sources()`.
 #'
+#' The badge history (`spec$badge_path()`) is checked when a source declares
+#' badge evidence or a badge consumer: its values, its unique key, its
+#' `overlap` flag and its rows against the keyed stages it is built from, in
+#' `check_badge()`. For each badge consumer, `check_consumer()` reruns the
+#' star + date rule from the consumer's raw stage. The `badge_date` rows must
+#' be the rows it resolves, and on the rows resolved by name the rule must
+#' return the name-key `uid` at least as often as the consumer's `floor`.
+#'
 #' `validate()` writes every count to a Markdown report and then stops with
 #' the list of failed checks if any check fails. The report holds counts
 #' only, in a fixed order.
@@ -26,7 +34,9 @@
 box::use(
   polars[as_polars_series, pl],
   proc/aid[match_statuses, matched_statuses, window_us],
-  proc/spec
+  proc/badge,
+  proc/spec,
+  proc/uid
 )
 
 # Identifier columns and their number of lowercase hexadecimal characters.
@@ -277,6 +287,7 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
 # `uid`) by their supporting sources, those in a source declared `personnel`
 # and those only in other sources, and the aliases in no source by label.
 check_officer_sources <- function(path, root, sources, labels) {
+  sources <- Filter(function(s) !isFALSE(s$lookup), sources)
   frame <- pl$scan_parquet(file.path(root, path))
   columns <- names(frame$collect_schema())
   names <- vapply(sources, function(s) s$name, character(1))
@@ -407,6 +418,239 @@ check_rows <- function(s, root, rows, removed = NULL) {
   do.call(rbind, checks)
 }
 
+# ---------------------------------------------------------------------------
+# Badge history and badge consumers.
+# ---------------------------------------------------------------------------
+
+percent <- function(part, whole) {
+  if (whole == 0) "—" else sprintf("%.2f%%", 100 * part / whole)
+}
+
+# Star-days on which two or more holders hold a star: per star, each holder's
+# rows merged into disjoint spans, then the days that two or more spans cover.
+# A null `uid` counts as one holder.
+shared_star_days <- function(frame) {
+  day <- function(column) column$cast(pl$Int32)
+  spans <- frame$select(
+    "star", "uid", day(pl$col("dt_start"))$alias("s"),
+    day(pl$coalesce("dt_end", "as_of"))$alias("e")
+  )$sort("star", "uid", "s", "e", nulls_last = TRUE)$
+    with_columns(pl$col("e")$cum_max()$shift(1)$over("star", "uid")$alias(".reach"))$
+    with_columns(pl$col("s")$gt(pl$col(".reach"))$fill_null(TRUE)$cum_sum()$over("star", "uid")$
+                   alias(".block"))$
+    group_by("star", "uid", ".block")$
+    agg(pl$col("s")$min(), pl$col("e")$max())
+  events <- pl$concat(
+    spans$select("star", pl$col("s")$alias("t"), pl$lit(1L)$alias("d")),
+    spans$select("star", (pl$col("e") + 1L)$alias("t"), pl$lit(-1L)$alias("d")),
+    how = "vertical"
+  )$group_by("star", "t")$agg(pl$col("d")$sum())$sort("star", "t")$
+    with_columns(
+      pl$col("d")$cum_sum()$over("star")$alias(".held"),
+      (pl$col("t")$shift(-1)$over("star") - pl$col("t"))$alias(".length")
+    )
+  collect_list(events$select(
+    pl$when(pl$col(".held")$ge(2))$then(pl$col(".length"))$otherwise(0L)$sum()$alias("n")
+  ))$n
+}
+
+# The badge history at `path`: its values, its `overlap` flag, and its rows
+# against the keyed stages of the badge roster source and the observed
+# evidence. The generic checks of `check_table()` cover `uid` and the unique
+# key. Facts count its rows by source and the roster rows left out.
+check_badge <- function(path, root, sources, officer_uids) {
+  roster <- Filter(spec$badge_roster, sources)[[1L]]
+  observed <- Filter(function(s) identical(s$badge_evidence$kind, "observed"), sources)
+  observed_names <- vapply(observed, function(s) s$name, character(1))
+  precedence <- roster$badge_evidence$precedence
+  generic <- check_table(list(path = path, stage = "badge", unique = spec$badge_unique()),
+                         root, officer_uids, NULL, NULL, NULL, NULL)
+  frame <- pl$scan_parquet(file.path(root, path))
+  columns <- names(frame$collect_schema())
+  absent <- setdiff(badge$columns, columns)
+  checks <- c(
+    "`star` is a whole number without leading zeros, never null",
+    "`dt_start` and `as_of` are never null",
+    "`dt_end` is null or on or after `dt_start`",
+    "`dt_start` and `dt_end` are on or before `as_of`",
+    sprintf("`badge_source` is one of %s", and_list(sprintf("`%s`", c(precedence, observed_names)), "or")),
+    "`uid` is never null on observed rows",
+    "`days` is at least 1 exactly on observed rows, which have no `star_type`",
+    "`overlap` is true exactly when a row of another holder for the same star overlaps in time",
+    paste("roster rows are the keyed", roster$name, "rows less those without a star or start date,",
+          "with an end before the start, repeated in one release, or superseded by a higher-ranked release"),
+    paste("observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows",
+          "resolved by name with a star and a date")
+  )
+  if (length(absent)) {
+    return(list(
+      checks = rbind(generic$checks, data.frame(
+        table = path, check = sprintf("%s (column `%s` is missing)", checks, absent[[1L]]),
+        checked = NA_real_, failed = NA_real_
+      )),
+      facts = generic$facts, badge = NULL
+    ))
+  }
+
+  is_observed <- in_set("badge_source", observed_names)
+  is_roster <- in_set("badge_source", precedence)
+  n <- collect_list(frame$select(
+    pl$len()$alias("rows"),
+    (!pl$col("star")$str$contains("^[1-9][0-9]*$")$fill_null(FALSE))$sum()$alias("star"),
+    (pl$col("dt_start")$is_null() | pl$col("as_of")$is_null())$sum()$alias("dates"),
+    pl$col("dt_end")$lt(pl$col("dt_start"))$fill_null(FALSE)$sum()$alias("inverted"),
+    (pl$col("dt_start")$gt(pl$col("as_of"))$fill_null(FALSE) |
+       pl$col("dt_end")$gt(pl$col("as_of"))$fill_null(FALSE))$sum()$alias("as_of"),
+    (!(is_observed | is_roster))$sum()$alias("source"),
+    is_observed$sum()$alias("observed"),
+    is_roster$sum()$alias("roster"),
+    (is_observed & pl$col("uid")$is_null())$sum()$alias("observed_uid"),
+    (is_observed$ne(pl$col("days")$ge(1L)$fill_null(FALSE)) |
+       (is_observed & pl$col("star_type")$is_not_null()))$sum()$alias("kinds"),
+    pl$col("uid")$is_null()$sum()$alias("no_uid"),
+    pl$col("overlap")$fill_null(FALSE)$sum()$alias("overlap")
+  ))
+
+  # `overlap`, recomputed. Rows are told apart by the unique key.
+  key <- spec$badge_unique()
+  spans <- frame$with_columns(pl$coalesce("dt_end", "as_of")$alias(".end"))
+  others <- spans$select("star", pl$col("uid")$alias(".uid"), pl$col("dt_start")$alias(".start"),
+                         pl$col(".end")$alias(".stop"))
+  hits <- spans$select(!!!key, ".end")$join(others, on = "star")$
+    filter(pl$col("uid")$ne_missing(pl$col(".uid")) & pl$col("dt_start")$le(pl$col(".stop")) &
+             pl$col(".start")$le(pl$col(".end")))$
+    select(!!!key)$unique()$with_columns(pl$lit(TRUE)$alias(".hit"))
+  overlap <- collect_list(spans$join(hits, on = key, how = "left", nulls_equal = TRUE)$select(
+    pl$col("overlap")$ne_missing(pl$col(".hit")$fill_null(FALSE))$sum()$alias("n")
+  ))$n
+
+  # Roster rows: the keyed roster stage less the rows left out, counted here.
+  keyed <- pl$scan_parquet(file.path(root, spec$stage_path(roster, "keyed")))$
+    with_columns(badge$normalize_star(pl$col("star"))$alias("star"))
+  unusable <- pl$col("star")$is_null() | pl$col("dt_start")$is_null()
+  inverted <- pl$col("dt_end")$lt(pl$col("dt_start"))$fill_null(FALSE)
+  left_out <- collect_list(keyed$select(
+    pl$len()$alias("keyed"), unusable$sum()$alias("unusable"),
+    (!unusable & inverted)$sum()$alias("inverted")
+  ))
+  valid <- keyed$filter(!unusable & !inverted)
+  intervals <- valid$select(!!!key)$unique()
+  ranks <- pl$LazyFrame(badge_source = precedence, .rank = seq_along(precedence))
+  superseded <- count_rows(intervals$join(ranks, on = "badge_source", how = "left")$
+    filter(pl$col("uid")$is_not_null())$
+    filter(pl$col(".rank")$gt(pl$col(".rank")$min()$over("uid", "star"))))
+  repeated <- count_rows(valid) - count_rows(intervals)
+  expected_roster <- left_out$keyed - left_out$unusable - left_out$inverted - repeated - superseded
+
+  # Observed rows: one per (uid, star) pair of each observed source.
+  observed_rows <- frame$filter(is_observed)$group_by("badge_source")$agg(pl$len()$alias("n"))
+  observed_rows <- collect_list(observed_rows)
+  pairs <- vapply(observed, function(s) {
+    count_rows(pl$scan_parquet(file.path(root, spec$stage_path(s, "keyed")))$
+      filter(pl$col("uid_status")$eq("resolved"))$
+      select("uid", badge$normalize_star(pl$col("star"))$alias("star"),
+             pl$col(s$badge_evidence$date)$cast(pl$Date)$alias("date"))$
+      filter(pl$col("star")$is_not_null() & pl$col("date")$is_not_null())$
+      select("uid", "star")$unique())
+  }, numeric(1))
+  actual_pairs <- vapply(observed_names, function(name) {
+    as.numeric(sum(observed_rows$n[observed_rows$badge_source == name]))
+  }, numeric(1))
+
+  checks <- rbind(generic$checks, data.frame(
+    table = path, check = checks,
+    checked = c(rep(n$rows, 5L), n$observed, n$rows, n$rows, left_out$keyed, n$observed),
+    failed = c(n$star, n$dates, n$inverted, n$as_of, n$source, n$observed_uid, n$kinds, overlap,
+               abs(n$roster - expected_roster), sum(abs(actual_pairs - pairs)))
+  ))
+  by_source <- collect_list(frame$group_by("badge_source")$agg(pl$len()$alias("n")))
+  source_rows <- vapply(c(precedence, observed_names), function(name) {
+    as.numeric(sum(by_source$n[by_source$badge_source == name]))
+  }, numeric(1))
+  facts <- data.frame(
+    fact = c(
+      sprintf("rows from `%s`", c(precedence, observed_names)),
+      sprintf("keyed %s rows", roster$name),
+      "roster rows left out: no star or no start date",
+      "roster rows left out: end before start",
+      "roster rows left out: repeated in one release",
+      "roster rows left out: superseded by a higher-ranked release",
+      "rows without a `uid` (an unknown holder)",
+      "rows with `overlap`",
+      "star-days held by two or more holders"
+    ),
+    value = number(c(source_rows, left_out$keyed, left_out$unusable, left_out$inverted, repeated,
+                     superseded, n$no_uid, n$overlap, shared_star_days(frame)))
+  )
+  list(checks = checks, facts = generic$facts, badge = facts)
+}
+
+# A badge consumer: the star + date rule rerun from its raw stage, against
+# the `badge_date` rows of its keyed stage, and its precision on the rows
+# resolved by name against the declared `floor`.
+check_consumer <- function(s, root, officer_path, badge_path) {
+  dates <- s$badge_consumer$dates
+  floor <- s$badge_consumer$floor
+  keyed_path <- spec$stage_path(s, "keyed")
+  assessed <- uid$badge_outcomes(file.path(root, spec$raw_path(s)), s$on, dates,
+                                 file.path(root, badge_path), file.path(root, officer_path))
+  n <- badge$tally(assessed)
+
+  # The rows the rule resolves, as a multiset of their identifier, star,
+  # dates and uid, against the keyed stage's `badge_date` rows.
+  shared <- unique(c(s$id, "star", dates))
+  keyed <- pl$scan_parquet(file.path(root, keyed_path))
+  expected <- assessed$
+    filter(pl$col("uid_status")$ne("resolved") & pl$col(".badge_outcome")$eq("resolved"))$
+    select(!!!shared, pl$col(".badge_uid")$alias("uid"), pl$lit(1L)$alias(".side"))
+  actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))$
+    select(!!!shared, "uid", pl$lit(-1L)$alias(".side"))
+  mismatch <- collect_list(pl$concat(expected, actual, how = "vertical")$
+    group_by(!!!shared, "uid")$agg(pl$col(".side")$sum())$
+    select(pl$col(".side")$abs()$sum()$alias("n")))$n
+  keyed_rows <- count_rows(keyed)
+  # Disagreements beyond the share that the floor allows.
+  allowed <- base::floor(n[["one"]] * (1 - floor) + 1e-9)
+  excess <- max(0, n[["one"]] - n[["agree"]] - allowed)
+  share <- sprintf("%g%%", 100 * floor)
+  checks <- data.frame(
+    table = keyed_path,
+    check = c(
+      paste("`uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves",
+            "from the raw stage, with its `uid`"),
+      sprintf(paste("on rows resolved by name, the star + date rule returns the name-key `uid` on at",
+                    "least %s of the rows where it returns one officer (violations: disagreements",
+                    "beyond %s)"), share, sprintf("%g%%", 100 * (1 - floor)))
+    ),
+    checked = c(keyed_rows, n[["one"]]),
+    failed = c(mismatch, excess)
+  )
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  facts <- data.frame(
+    fact = label(c(
+      "rows the name key leaves unresolved, with a star and a date",
+      "resolved by star and date (`badge_date`)",
+      "left unresolved: two or more holders",
+      "left unresolved: a holder without a `uid`",
+      "left unresolved: no holder",
+      "left unresolved: no holder with the row's last name",
+      "left unresolved: holder not among the name-key candidates",
+      "rows resolved by name, with a star and a date",
+      "the rule returns one officer (coverage)",
+      "that officer is the name-key `uid` (precision)",
+      "least precision (`floor` in `proc/spec.R`)"
+    )),
+    value = c(
+      number(n[c("unresolved", "resolved", "tie", "unknown_holder", "no_holder",
+                 "surname_mismatch", "not_a_name_candidate", "named")]),
+      sprintf("%s (%s)", number(n[["one"]]), percent(n[["one"]], n[["named"]])),
+      sprintf("%s (%s)", number(n[["agree"]]), percent(n[["agree"]], n[["one"]])),
+      sprintf("%.2f%%", 100 * floor)
+    )
+  )
+  list(checks = checks, facts = facts)
+}
+
 #' Run every check. Paths in `sources` and `officer_path` are relative to
 #' `root`. `window`, `statuses` and `matched` are the event linkage window in
 #' microseconds, the values of `aid_match_status` and those that carry an
@@ -414,16 +658,19 @@ check_rows <- function(s, root, rows, removed = NULL) {
 #' importer's rows (`source`), the rows removed as exact repeats at the `raw`
 #' and `keyed` stages, and the rows collapsed as `variants` at the raw stage,
 #' as `repeats$tally()` returns. `officer_labels` are the labels that the
-#' lookup's `sources` may hold in place of source names. Returns the `checks`
-#' (one row per check, with the rows checked and the violations, NA for a
-#' missing column), the `facts` of each table and the counts of `officers`
-#' by supporting sources.
+#' lookup's `sources` may hold in place of source names. `badge_path` is the
+#' badge history, checked when a source declares badge evidence or a badge
+#' consumer. Returns the `checks` (one row per check, with the rows checked
+#' and the violations, NA for a missing column), the `facts` of each table,
+#' the counts of `officers` by supporting sources and the `badge` facts.
 #' @export
 check <- function(sources = spec$sources(), officer_path = "private/officer.parquet",
                   officer_unique = spec$officer_unique(),
                   officer_labels = spec$officer_labels(), root = ".",
                   window = window_us, statuses = match_statuses,
-                  matched = matched_statuses, removed = list()) {
+                  matched = matched_statuses, removed = list(),
+                  badge_path = spec$badge_path()) {
+  sources <- spec$check_sources(sources)
   for (s in sources) {
     counts <- removed[[s$name]]
     if (isTRUE(s$distinct) && !all(c("source", "raw", "variants", "keyed") %in% names(counts))) {
@@ -469,6 +716,18 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
     }
     checks[[length(checks) + 1L]] <- check_rows(s, root, rows, removed[[s$name]])
   }
+  badge_facts <- NULL
+  if (any(vapply(sources, spec$badge_roster, logical(1)))) {
+    history <- check_badge(badge_path, root, sources, officer_uids)
+    checks[[length(checks) + 1L]] <- history$checks
+    facts[[length(facts) + 1L]] <- history$facts
+    badge_facts <- history$badge
+    for (s in Filter(function(s) !is.null(s$badge_consumer), sources)) {
+      consumer <- check_consumer(s, root, officer_path, badge_path)
+      checks[[length(checks) + 1L]] <- consumer$checks
+      badge_facts <- rbind(badge_facts, consumer$facts)
+    }
+  }
   officer <- check_table(
     list(path = officer_path, stage = "officer", unique = officer_unique),
     root, NULL, NULL, window, statuses, matched
@@ -478,7 +737,7 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
   supported <- check_officer_sources(officer_path, root, sources, officer_labels)
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
-       officers = supported$facts)
+       officers = supported$facts, badge = badge_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -558,6 +817,24 @@ report <- function(result) {
       "| fact | count |",
       "|---|---:|",
       sprintf("| %s | %s |", result$officers$fact, number(result$officers$count))
+    ),
+    if (!is.null(result$badge)) c(
+      "",
+      "## Badge history and fallback",
+      "",
+      "The badge history has one row per released star interval, from the badge roster source,",
+      "or per officer, star and observed source, the span of the officer's observed use of the",
+      "star (`proc/badge.R`). For each officer and star, only the intervals of the highest-ranked",
+      "release that lists the pair are kept. Star-days count, per star, the days on which two or",
+      "more holders hold it, a null `uid` counting as one holder. For each badge consumer, the",
+      "star + date rule runs on the rows the name key leaves unresolved, and those it cannot",
+      "settle keep their name-key status and reason. On the rows resolved by name, coverage is",
+      "the share where the rule returns one officer, and precision the share of those where it",
+      "is the name-key `uid`.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$badge$fact, result$badge$value)
     )
   )
 }

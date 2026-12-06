@@ -377,3 +377,35 @@ test_that("list columns added to the officer lookup change no alias or UID", {
   expect_true(has(result$lines, "^note  1 of 7 files differ in content: private/officer\\.parquet$"))
   expect_true(has(result$lines, "^VERDICT: PASS$"))
 })
+
+test_that("the script places the badge history and the badge roster's stages", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  star <- spec$get("star")
+  code <- paste0(
+    "import runpy; m = runpy.run_path(", deparse(script), "); s = m['read_spec'](); ",
+    "b = s.files[s.final('badge')]; ",
+    "print(s.final('star')); print(s.final('warrant')); print(b.path); print(b.stage); ",
+    "print(','.join(b.unique)); print(','.join(b.order))"
+  )
+  lines <- system2(python, c("-I", "-c", shQuote(code)), stdout = TRUE)
+  expect_identical(lines, c(spec$stage_path(star, "keyed"), spec$final_path("warrant"),
+                            spec$badge_path(), "badge", paste(spec$badge_unique(), collapse = ","),
+                            paste(spec$badge_order(), collapse = ",")))
+})
+
+test_that("a table only in NEW differs unless it is allowed", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  old <- build(tables())
+  added <- tables()
+  added[[spec$badge_path()]] <- frame(list(star = c("1", "2"), uid = c(uid(1), NA),
+                                           dt_start = as.Date(c("2020-01-01", "2020-02-01"))))
+  new <- build(added)
+  on.exit(unlink(c(old, new), recursive = TRUE))
+  result <- release_diff(old, new)
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(section(result, 1), "^db/badge\\.parquet +no +yes +— +— +— +2 +—$"))
+  expect_true(has(result$lines, "^        db/badge\\.parquet: only in NEW$"))
+  result <- release_diff(old, new, "--allow", "badge")
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_true(has(result$lines, "^note  1 of 8 files differ in content: db/badge\\.parquet$"))
+})

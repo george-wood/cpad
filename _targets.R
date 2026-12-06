@@ -10,6 +10,8 @@
 #'   db/stages/keyed/*.parquet    stage 2 intermediates (UID joined; for
 #'                                assignment also AID assigned, one row per
 #'                                released record)
+#'   db/badge.parquet             badge history: released star intervals
+#'                                and observed star use (`proc/badge.R`)
 #'   private/officer.parquet      officer UID table, with the sources of
 #'                                each alias and officer
 #'   diagnostics.md               event match rates
@@ -38,6 +40,11 @@
 #'   arrest, contact, force, stop  (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
+#' The exception is star, the badge roster source: its two stages stay under
+#' db/stages/, and the badge history at db/badge.parquet takes the place of
+#' its final table. The badge history also reads the keyed stages of the
+#' observed badge evidence (assignment and stop), and the UID join of a
+#' badge consumer (warrant) reads the badge history.
 #'
 #' Source stages are generated from `spec$sources()`. Input file targets
 #' discover the CSVs selected by each importer and track their contents.
@@ -67,11 +74,13 @@ box::use(
   import/force,
   import/military,
   import/roster,
+  import/star,
   import/stop,
   import/warrant,
   proc/officer,
   proc/uid,
   proc/aid,
+  proc/badge,
   proc/diagnostics,
   proc/integrity,
   proc/manifest,
@@ -120,6 +129,7 @@ sink_officer <- function(paths, clear, supplemental, uid_key, registry, out_path
 #   shift_<name>            iff spec$shift
 #   event_<name>            iff spec$event
 #   removed_<name>          iff spec$distinct
+# and once, from the badge roster source, badge_parquet (the badge history).
 #
 # Target names are bare symbols; tar_target_raw + substitute preserves the
 # symbols in each command so {targets} can see the edges via codetools.
@@ -202,6 +212,7 @@ officer_inputs <- list(
   ),
   tar_target(uid_code, c("proc/officer.R", "proc/uid.R", "proc/utility.R")),
   tar_target(aid_code, c("proc/aid.R", "proc/assignment_id.R")),
+  tar_target(badge_code, "proc/badge.R"),
   tar_target(diagnostics_code, "proc/diagnostics.R"),
   tar_target(integrity_code, c("proc/integrity.R", "proc/spec.R")),
   tar_target(manifest_code, "proc/manifest.R"),
@@ -211,9 +222,11 @@ officer_inputs <- list(
 
 # The explicit list of raw target symbols gives targets dependency edges.
 # Their names are the source names that the lookup records in `sources`.
+# A source declared `lookup = FALSE` adds no aliases.
+lookup_specs <- Filter(function(s) !isFALSE(s$lookup), specs)
 raw_syms <- stats::setNames(
-  lapply(specs, function(s) as.symbol(paste0("raw_", s$name))),
-  vapply(specs, function(s) s$name, character(1))
+  lapply(lookup_specs, function(s) as.symbol(paste0("raw_", s$name))),
+  vapply(lookup_specs, function(s) s$name, character(1))
 )
 officer_target <- tar_target_raw(
   "officer_parquet",
@@ -230,15 +243,29 @@ officer_target <- tar_target_raw(
   )
 )
 
-# The UID join of a source's raw stage, as a call.
+# The UID join of a source's raw stage, as a call. A badge consumer's join
+# also takes the star + date fallback from the badge history.
 uid_join <- function(s) {
   raw_sym <- as.symbol(paste0("raw_", s$name))
-  if (identical(s$key, "regular")) {
+  if (identical(s$key, "regular") && !is.null(s$badge_consumer)) {
+    substitute(
+      uid$join(IN, ON, officer_path = officer_parquet, badge_path = badge_parquet,
+               badge_dates = DATES),
+      list(IN = raw_sym, ON = s$on, DATES = s$badge_consumer$dates)
+    )
+  } else if (identical(s$key, "regular")) {
     substitute(uid$join(IN, ON, officer_path = officer_parquet), list(IN = raw_sym, ON = s$on))
   } else {
     substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
                list(IN = raw_sym, BY = s$by))
   }
+}
+
+# The command of a target that runs a badge consumer's UID join also tracks
+# proc/badge.R, after its first line.
+with_badge_code <- function(s, cmd) {
+  if (is.null(s$badge_consumer)) return(cmd)
+  as.call(append(as.list(cmd), list(quote(badge_code)), after = 2L))
 }
 
 # A distinct source keeps one copy of each repeated row with a non-null uid.
@@ -276,9 +303,36 @@ keyed_targets <- lapply(
         values
       )
     }
-    tar_target_raw(paste0("keyed_", s$name), cmd)
+    tar_target_raw(paste0("keyed_", s$name), with_badge_code(s, cmd))
   }
 )
+
+# The badge history, from the keyed stages of the badge roster source and the
+# observed badge evidence. Badge consumers' UID joins read it.
+roster_specs <- Filter(spec$badge_roster, specs)
+observed_specs <- Filter(function(s) identical(s$badge_evidence$kind, "observed"), specs)
+consumer_specs <- Filter(function(s) !is.null(s$badge_consumer), specs)
+badge_targets <- lapply(roster_specs, function(s) {
+  evidence <- as.call(c(list(quote(list)), stats::setNames(
+    lapply(observed_specs, function(e) {
+      substitute(list(path = IN, date = DATE),
+                 list(IN = as.symbol(paste0("keyed_", e$name)), DATE = e$badge_evidence$date))
+    }),
+    vapply(observed_specs, function(e) e$name, character(1))
+  )))
+  tar_target_raw(
+    "badge_parquet",
+    substitute(
+      {
+        badge_code
+        parquet_code
+        sink_lf(badge$build(IN, PRECEDENCE, EVIDENCE), OUT, KEY)
+      },
+      list(IN = as.symbol(paste0("keyed_", s$name)), PRECEDENCE = s$badge_evidence$precedence,
+           EVIDENCE = evidence, OUT = spec$badge_path(), KEY = spec$badge_order())
+    )
+  )
+})
 
 # Rows of each distinct source: its importer's rows, the exact repeats that
 # its raw and keyed stages drop and the variants that its raw stage
@@ -296,7 +350,7 @@ removed_targets <- lapply(distinct_specs, function(s) {
   }
   tar_target_raw(
     paste0("removed_", s$name),
-    substitute(
+    with_badge_code(s, substitute(
       {
         INPUT
         uid_code
@@ -304,7 +358,7 @@ removed_targets <- lapply(distinct_specs, function(s) {
         TALLY
       },
       list(INPUT = as.symbol(paste0("input_", s$name)), TALLY = tally)
-    ),
+    )),
     format = "rds"
   )
 })
@@ -344,34 +398,59 @@ event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
 
 # Pipeline-health report. Depends on every event_* target plus the
 # assignment file (for the coverage bounds), so it re-renders only when
-# the underlying parquets change. Runs last in the DAG.
+# the underlying parquets change. Runs last in the DAG. With badge consumers,
+# it also runs the star + date rule on each consumer's name-resolved rows,
+# from its raw stage, the officer lookup and the badge history.
 event_specs <- Filter(function(s) s$event, specs)
 event_syms <- lapply(event_specs, function(s) {
   as.symbol(paste0("event_", s$name))
 })
 event_names <- vapply(event_specs, function(s) s$name, character(1))
+consumers <- as.call(c(list(quote(list)), stats::setNames(
+  lapply(consumer_specs, function(s) {
+    substitute(list(raw = IN, on = ON, dates = DATES, floor = FLOOR),
+               list(IN = as.symbol(paste0("raw_", s$name)), ON = s$on,
+                    DATES = s$badge_consumer$dates, FLOOR = s$badge_consumer$floor))
+  }),
+  vapply(consumer_specs, function(s) s$name, character(1))
+)))
 diagnostics_target <- tar_target_raw(
   "diagnostics_md",
-  substitute(
-    {
-      diagnostics_code
-      diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md")
-    },
-    list(
-      EVT = as.call(c(list(quote(c)), event_syms)),
-      NMS = event_names
+  if (length(consumer_specs)) {
+    substitute(
+      {
+        diagnostics_code
+        uid_code
+        badge_code
+        diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
+                          badge = list(path = badge_parquet, officer_path = officer_parquet,
+                                       consumers = CONSUMERS))
+      },
+      list(EVT = as.call(c(list(quote(c)), event_syms)), NMS = event_names, CONSUMERS = consumers)
     )
-  )
+  } else {
+    substitute(
+      {
+        diagnostics_code
+        diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md")
+      },
+      list(
+        EVT = as.call(c(list(quote(c)), event_syms)),
+        NMS = event_names
+      )
+    )
+  }
 )
 
 # Integrity checks of every db/ output and the officer lookup. Writes
 # validation.md and fails the build if any check fails. The window and
 # match statuses of event links are the constants of proc/aid.R, so the
 # target also depends on aid_code. The rows removed from distinct sources
-# reconcile their row counts.
-output_syms <- unlist(lapply(specs, function(s) {
+# reconcile their row counts. The badge checks rerun the star + date rule
+# on each consumer's raw stage, with proc/uid.R and proc/badge.R.
+output_syms <- c(unlist(lapply(specs, function(s) {
   lapply(spec$stages(s), function(stage) as.symbol(paste0(stage, "_", s$name)))
-}))
+})), if (length(roster_specs)) quote(badge_parquet))
 outputs <- as.call(c(list(quote(c)), output_syms))
 removed <- as.call(c(list(quote(list)), stats::setNames(
   lapply(distinct_specs, function(s) as.symbol(paste0("removed_", s$name))),
@@ -379,15 +458,30 @@ removed <- as.call(c(list(quote(list)), stats::setNames(
 )))
 validation_target <- tar_target_raw(
   "validation_md",
-  substitute(
-    {
-      integrity_code
-      aid_code
-      OUT
-      integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED)
-    },
-    list(OUT = outputs, REMOVED = removed)
-  )
+  if (length(roster_specs)) {
+    substitute(
+      {
+        integrity_code
+        aid_code
+        uid_code
+        badge_code
+        OUT
+        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED,
+                           badge_path = badge_parquet)
+      },
+      list(OUT = outputs, REMOVED = removed)
+    )
+  } else {
+    substitute(
+      {
+        integrity_code
+        aid_code
+        OUT
+        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED)
+      },
+      list(OUT = outputs, REMOVED = removed)
+    )
+  }
 )
 
 # Digests of the raw inputs rerun only when an input target's files change.
@@ -424,6 +518,7 @@ c(
   officer_inputs,
   list(officer_target),
   keyed_targets,
+  badge_targets,
   removed_targets,
   shift_targets,
   event_targets,

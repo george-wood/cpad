@@ -43,8 +43,8 @@ class SpecError(Exception):
 
 class FileSpec(NamedTuple):
     path: str        # relative to the build root
-    source: str      # source name, or "officer"
-    stage: str       # raw, keyed, event, shift or officer
+    source: str      # source name, "badge" or "officer"
+    stage: str       # raw, keyed, event, shift, badge or officer
     id: tuple        # identifier column, if declared for this stage
     unique: tuple    # unique key, if declared for this stage
     order: tuple     # leading sort key of this file
@@ -55,7 +55,10 @@ class Spec(NamedTuple):
     files: dict      # path -> FileSpec
 
     def final(self, source):
-        return f"db/{source}.parquet"
+        """The source's last stage: db/<name>.parquet, except for the badge
+        roster source, whose stages stay under db/stages/, and the badge
+        history."""
+        return [f.path for f in self.files.values() if f.source == source][-1]
 
     def stage(self, source, stage):
         return next(f.path for f in self.files.values() if (f.source, f.stage) == (source, stage))
@@ -70,7 +73,8 @@ class Spec(NamedTuple):
 # One tab-separated line per output file: path, source, stage, identifier,
 # unique key and sort key, as proc/integrity.R applies them. Identifier and
 # unique key hold in the stages that keep the source's rows, not in a shift
-# stage, which has one row per non-null `aid`.
+# stage, which has one row per non-null `aid`. The badge history, when a
+# source declares the badge roster, is the table "badge".
 spec_r = r"""
 options(box.path = getwd())
 box::use(proc/spec)
@@ -80,6 +84,10 @@ for (s in spec$sources()) for (stage in spec$stages(s)) {
   kept <- stage != "shift"
   line(spec$stage_path(s, stage), s$name, stage, joined(if (kept) s$id),
        joined(if (kept) s$unique), joined(spec$sort_key(s, stage)))
+}
+if (any(vapply(spec$sources(), spec$badge_roster, logical(1)))) {
+  line(spec$badge_path(), "badge", "badge", "", joined(spec$badge_unique()),
+       joined(spec$badge_order()))
 }
 line("private/officer.parquet", "officer", "officer", "", joined(spec$officer_unique()),
      joined(spec$officer_order()))
@@ -264,7 +272,8 @@ def check_and_summarize(db, root, spec):
 
 def verify(db, first, second, spec):
     for root in (first, second):
-        expected = {Path(spec.final(source)).name for source in spec.sources}
+        finals = (Path(spec.final(source)) for source in spec.sources)
+        expected = {path.name for path in finals if path.parent == Path("db")}
         actual = {path.name for path in (root / "db").glob("*.parquet")}
         assert expected == actual, f"{root.name}: wrong final Parquet inventory"
         check_and_summarize(db, root, spec)

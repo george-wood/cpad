@@ -1,7 +1,7 @@
 options(box.path = normalizePath(if (file.exists("proc/parquet.R")) "." else ".."))
 box::use(
   proc/parquet, proc/spec, polars[pl],
-  testthat[expect_error, expect_identical, expect_true, test_that]
+  testthat[expect_error, expect_false, expect_identical, expect_true, test_that]
 )
 
 # Enough rows for several row groups, with full duplicates, null keys, ties
@@ -82,6 +82,15 @@ test_that("every stage of every source declares a sort key", {
   expect_identical(spec$sort_key(assignment, "shift"), c("uid", "dt_start", "aid"))
   expect_identical(spec$sort_key(spec$get("award"), "keyed"), c("uid", "incident_start", "award_id"))
   expect_identical(spec$sort_key(spec$get("arrest"), "raw"), c("dt", "arrest_id", "role"))
+  # The badge roster source has no final table; the badge history has its own key.
+  star <- spec$get("star")
+  expect_identical(spec$sort_key(star, "raw"),
+                   c("last_name", "first_name", "appointed", "yob", "star", "dt_start"))
+  expect_identical(spec$sort_key(star, "keyed"), c("uid", "star", "dt_start"))
+  expect_false(spec$final_path(star$name) %in%
+                 vapply(spec$stages(star), function(stage) spec$stage_path(star, stage), ""))
+  expect_identical(spec$badge_order(), c("star", "dt_start", "uid"))
+  expect_true(all(spec$badge_order() %in% spec$badge_unique()))
   expect_error(spec$stage_path(assignment, "other"), "unknown stage")
 })
 
