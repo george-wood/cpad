@@ -33,6 +33,11 @@ box::use(
 #'            The keyed stage keeps one copy of each set of identical rows
 #'            with a non-null `uid`, before AID linkage. Rows with a null
 #'            `uid` are all kept.
+#'   vary     character, optional. For a distinct source, columns in which
+#'            otherwise identical source rows may differ. The raw stage
+#'            collapses such rows to one row, whose `vary` columns keep
+#'            their value where all copies agree and are null where they
+#'            disagree.
 #'   order    character vector. Leading sort key of the final table.
 #'   stages   named list, optional. Leading sort keys of intermediate stage
 #'            files ("raw", "keyed") that differ from `order`, usually
@@ -46,15 +51,17 @@ box::use(
 #'            raw, keyed and event stages, with nulls comparing equal.
 #'            Declared only where it holds.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
-#' checks `id`, `unique` and `distinct` in the built files.
+#' checks `id`, `unique`, `distinct` and `vary` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
   # Arrest, force, stop and warrant have several rows per identifier, and
-  # arrest, stop and warrant also per identifier and role, so they declare
-  # no unique key. The event sources drop exact repeats. Assignment keeps
-  # every released record in `assignment_source_rows` instead.
+  # arrest and warrant also per identifier and role, so they declare no
+  # unique key. The event sources drop exact repeats. Stop also collapses an
+  # officer listed on one card in one role with two star numbers, which
+  # makes it unique by identifier and role. Assignment keeps every released
+  # record in `assignment_source_rows` instead.
   list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
          order = c("dt", "uid_arrest", "role"), id = "uid_arrest"),
@@ -78,8 +85,9 @@ sources <- function() {
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
-    list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE,
-         order = c("dt", "uid_contact", "role"), id = "uid_contact"),
+    list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
+         order = c("dt", "uid_contact", "role"), id = "uid_contact",
+         unique = c("uid_contact", "role")),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.

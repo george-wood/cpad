@@ -24,8 +24,10 @@
 #'
 #' Sources declared `distinct` in `proc/spec.R` (the event sources) keep one
 #' copy of each exact repeat: of source rows in the raw stage, and of rows
-#' with a non-null uid in the keyed stage (`proc/repeats.R`). The
-#' removed_<name> targets count those rows for `proc/integrity.R`.
+#' with a non-null uid in the keyed stage (`proc/repeats.R`). The raw stage
+#' also collapses source rows that differ only in the columns a source
+#' declares in `vary`. The removed_<name> targets count those rows for
+#' `proc/integrity.R`.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -145,13 +147,25 @@ input_targets <- lapply(specs, function(s) {
   )
 })
 
-# A distinct source keeps one copy of each repeated source row.
+# The rows of a distinct source with its exact repeats dropped and the rows
+# that differ only in its `vary` columns collapsed, as a call.
+distinct_rows <- function(s, frame) {
+  if (length(s$vary)) {
+    substitute(repeats$drop(FRAME, vary = VARY), list(FRAME = frame, VARY = s$vary))
+  } else {
+    substitute(repeats$drop(FRAME), list(FRAME = frame))
+  }
+}
+
+# A distinct source keeps one copy of each repeated source row and collapses
+# the rows that differ only in its `vary` columns.
 raw_targets <- lapply(specs, function(s) {
   values <- list(
     INPUT = as.symbol(paste0("input_", s$name)),
     MOD = as.symbol(s$name),
     OUT = spec$raw_path(s),
-    KEY = spec$sort_key(s, "raw")
+    KEY = spec$sort_key(s, "raw"),
+    ROWS = distinct_rows(s, substitute(MOD$build(), list(MOD = as.symbol(s$name))))
   )
   cmd <- if (isTRUE(s$distinct)) {
     substitute(
@@ -159,7 +173,7 @@ raw_targets <- lapply(specs, function(s) {
         INPUT
         parquet_code
         repeats_code
-        sink_lf(repeats$drop(MOD$build()), OUT, KEY)
+        sink_lf(ROWS, OUT, KEY)
       },
       values
     )
@@ -261,12 +275,20 @@ keyed_targets <- lapply(
   }
 )
 
-# Rows of each distinct source: its importer's rows and the exact repeats
-# that its raw and keyed stages drop. The stage targets only write files,
-# so this target counts from the same importer and UID join, for the row
-# count checks in proc/integrity.R.
+# Rows of each distinct source: its importer's rows, the exact repeats that
+# its raw and keyed stages drop and the variants that its raw stage
+# collapses. The stage targets only write files, so this target counts from
+# the same importer and UID join, for the row count checks in
+# proc/integrity.R.
 distinct_specs <- Filter(function(s) isTRUE(s$distinct), specs)
 removed_targets <- lapply(distinct_specs, function(s) {
+  values <- list(BUILD = substitute(MOD$build(), list(MOD = as.symbol(s$name))),
+                 JOIN = uid_join(s), VARY = s$vary)
+  tally <- if (length(s$vary)) {
+    substitute(repeats$tally(BUILD, JOIN, vary = VARY), values)
+  } else {
+    substitute(repeats$tally(BUILD, JOIN), values)
+  }
   tar_target_raw(
     paste0("removed_", s$name),
     substitute(
@@ -274,10 +296,9 @@ removed_targets <- lapply(distinct_specs, function(s) {
         INPUT
         uid_code
         repeats_code
-        repeats$tally(MOD$build(), JOIN)
+        TALLY
       },
-      list(INPUT = as.symbol(paste0("input_", s$name)), MOD = as.symbol(s$name),
-           JOIN = uid_join(s))
+      list(INPUT = as.symbol(paste0("input_", s$name)), TALLY = tally)
     ),
     format = "rds"
   )

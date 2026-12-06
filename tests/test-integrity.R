@@ -7,7 +7,8 @@ box::use(
 # A small database with one shift source, one event source that drops exact
 # repeats and one source without a UID join, laid out by `proc/spec.R` under
 # a temporary root. `removed` gives the event source's importer rows and the
-# rows its raw and keyed stages dropped, as `repeats$tally()` returns them.
+# rows its raw and keyed stages dropped or collapsed, as `repeats$tally()`
+# returns them.
 sources <- list(
   list(name = "assignment", key = "regular", event = FALSE, shift = TRUE,
        id = "assignment_row_id", unique = "assignment_row_id"),
@@ -15,7 +16,7 @@ sources <- list(
        unique = c("uid_contact", "role")),
   list(name = "beat", key = "none", event = FALSE)
 )
-removed <- list(contact = c(source = 4, raw = 0, keyed = 0))
+removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0))
 
 uid <- function(i) sprintf("%016x", i)
 aid24 <- function(i) sprintf("%024x", i)
@@ -259,7 +260,7 @@ test_that("the rows removed as exact repeats reconcile the stage row counts", {
   # stage dropped the last row and the event stage kept the keyed rows.
   dropped <- function(frame) frame$head(3L)
   edits <- list("db/stages/keyed/contact.parquet" = dropped, "db/contact.parquet" = dropped)
-  counts <- list(contact = c(source = 5, raw = 1, keyed = 1))
+  counts <- list(contact = c(source = 5, raw = 1, variants = 0, keyed = 1))
   root <- fixture(edits)
   on.exit(unlink(root, recursive = TRUE))
   result <- run(root, counts = counts)
@@ -267,13 +268,16 @@ test_that("the rows removed as exact repeats reconcile the stage row counts", {
   facts <- result$facts
   expect_equal(facts$removed[grepl("contact", facts$table)], c(1, 1, NA))
   expect_true(all(is.na(facts$removed[!grepl("contact", facts$table)])))
+  expect_true(all(is.na(facts$variants)))
   out <- file.path(root, "validation.md")
   utils::capture.output(integrity$validate(out, sources = sources, root = root, removed = counts))
-  expect_true("| db/stages/keyed/contact.parquet | 3 | 2 | 1 | — | 0 | 1 |" %in% readLines(out))
+  expect_true("| db/stages/keyed/contact.parquet | 3 | 2 | 1 | — | 0 | 1 | — |" %in% readLines(out))
 
   # Unaccounted rows fail the exact count checks, which never loosen to bounds.
-  expect_failures(edits, row_count, counts = list(contact = c(source = 5, raw = 1, keyed = 0)))
-  expect_failures(edits, importer_rows, counts = list(contact = c(source = 4, raw = 1, keyed = 1)))
+  expect_failures(edits, row_count,
+                  counts = list(contact = c(source = 5, raw = 1, variants = 0, keyed = 0)))
+  expect_failures(edits, importer_rows,
+                  counts = list(contact = c(source = 4, raw = 1, variants = 0, keyed = 1)))
   expect_error(run(root, counts = list()), "rows removed from distinct source contact are not given")
 })
 
@@ -285,7 +289,7 @@ test_that("an exact repeat fails in the raw stage and, with a non-null uid, in l
   expect_failures(
     list("db/stages/raw/contact.parquet" = repeated(1L)),
     "db/stages/raw/contact.parquet: no row repeats another row in every column",
-    specs = keyless, counts = list(contact = c(source = 5, raw = 0, keyed = 1))
+    specs = keyless, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1))
   )
   expect_failures(
     list("db/stages/keyed/contact.parquet" = repeated(1L), "db/contact.parquet" = repeated(1L)),
@@ -302,6 +306,36 @@ test_that("an exact repeat fails in the raw stage and, with a non-null uid, in l
   on.exit(unlink(root, recursive = TRUE))
   facts <- run(root, specs = keyless)$facts
   expect_equal(facts$duplicates[grepl("contact", facts$table)], c(0, 1, 1))
+})
+
+test_that("raw rows that agree outside the vary columns fail, and collapsed variants reconcile", {
+  varying <- sources
+  varying[[2L]]$vary <- "last_name"
+  # The importer read six rows. The raw stage dropped one exact repeat and
+  # collapsed one row into another that differed only in `last_name`.
+  counts <- list(contact = c(source = 6, raw = 1, variants = 1, keyed = 0))
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs = varying, counts = counts)
+  expect_identical(failures(result), character())
+  facts <- result$facts
+  expect_equal(facts$variants[grepl("contact", facts$table)], c(1, NA, NA))
+  collapsed <- paste("contact stages: the raw stage has the importer's rows less the exact repeats",
+                     "removed and the rows collapsed as `last_name` variants")
+  expect_true(collapsed %in% paste(result$checks$table, result$checks$check, sep = ": "))
+  expect_failures(list(), collapsed, specs = varying,
+                  counts = list(contact = c(source = 6, raw = 1, variants = 0, keyed = 0)))
+
+  # Without a unique key, a raw row that differs from another only in
+  # `last_name` fails on its own.
+  varying[[2L]]$unique <- NULL
+  expect_failures(
+    list("db/stages/raw/contact.parquet" = function(frame) {
+      pl$concat(frame, set_value("last_name", 1L, "OTHER")(frame$head(1L)))
+    }),
+    "db/stages/raw/contact.parquet: no two rows agree in every column other than `last_name`",
+    specs = varying, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1))
+  )
 })
 
 test_that("the manifest lists raw inputs and outputs sorted by path with digests", {

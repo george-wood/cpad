@@ -1,13 +1,13 @@
 # CPAD build validation
 
-All 151 checks pass.
+All 155 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
 _checked_ counts the rows a check examines and _violations_ the rows that break it. For a
 unique key or exact repeats, violations are the rows beyond one per distinct value. For a
-row count, they are the difference from the expected count, which subtracts the exact
-repeats removed from a source declared `distinct`.
+row count, they are the difference from the expected count, which subtracts the rows that
+a source declared `distinct` removed as exact repeats or collapsed as variants.
 
 ## Checks
 
@@ -127,30 +127,34 @@ repeats removed from a source declared `distinct`.
 | db/military.parquet | `uid` is non-null exactly when `uid_status` is resolved | 406 | 0 |
 | db/military.parquet | every `uid` is in the officer lookup | 406 | 0 |
 | military stages | row count is equal at the raw and keyed stages | 406 | 0 |
-| db/stages/raw/stop.parquet | identifier `uid_contact` is never null | 1,727,080 | 0 |
-| db/stages/raw/stop.parquet | no row repeats another row in every column | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | `uid_status` is never null | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | `uid_reason` is never null | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | every `uid` is in the officer lookup | 1,727,053 | 0 |
-| db/stages/keyed/stop.parquet | identifier `uid_contact` is never null | 1,727,080 | 0 |
-| db/stages/keyed/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,727,053 | 0 |
-| db/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,727,080 | 0 |
-| db/stop.parquet | `aid` is null or 24 lowercase hex characters | 1,727,080 | 0 |
-| db/stop.parquet | `uid_status` is never null | 1,727,080 | 0 |
-| db/stop.parquet | `uid_reason` is never null | 1,727,080 | 0 |
-| db/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,727,080 | 0 |
-| db/stop.parquet | every `uid` is in the officer lookup | 1,727,053 | 0 |
-| db/stop.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,514,988 | 0 |
-| db/stop.parquet | the linked shift has the event's `uid` | 1,514,988 | 0 |
-| db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,988 | 0 |
-| db/stop.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 1,727,080 | 0 |
-| db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 1,727,080 | 0 |
-| db/stop.parquet | identifier `uid_contact` is never null | 1,727,080 | 0 |
-| db/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,727,053 | 0 |
-| stop stages | the raw stage has the importer's rows less the exact repeats removed | 1,729,582 | 0 |
-| stop stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 1,727,080 | 0 |
+| db/stages/raw/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
+| db/stages/raw/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stages/raw/stop.parquet | no row repeats another row in every column | 1,725,729 | 0 |
+| db/stages/raw/stop.parquet | no two rows agree in every column other than `star` | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | `uid_status` is never null | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | `uid_reason` is never null | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | every `uid` is in the officer lookup | 1,725,702 | 0 |
+| db/stages/keyed/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stages/keyed/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |
+| db/stop.parquet | `uid` is null or 16 lowercase hex characters | 1,725,729 | 0 |
+| db/stop.parquet | `aid` is null or 24 lowercase hex characters | 1,725,729 | 0 |
+| db/stop.parquet | `uid_status` is never null | 1,725,729 | 0 |
+| db/stop.parquet | `uid_reason` is never null | 1,725,729 | 0 |
+| db/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,725,729 | 0 |
+| db/stop.parquet | every `uid` is in the officer lookup | 1,725,702 | 0 |
+| db/stop.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,514,046 | 0 |
+| db/stop.parquet | the linked shift has the event's `uid` | 1,514,046 | 0 |
+| db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,046 | 0 |
+| db/stop.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 1,725,729 | 0 |
+| db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_eligible_assignment or unresolved_uid | 1,725,729 | 0 |
+| db/stop.parquet | identifier `uid_contact` is never null | 1,725,729 | 0 |
+| db/stop.parquet | unique key (uid_contact, role) holds | 1,725,729 | 0 |
+| db/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |
+| stop stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `star` variants | 1,729,582 | 0 |
+| stop stages | row count is equal at the raw, keyed and event stages, net of the repeats with a non-null `uid` removed at the keyed stage | 1,725,729 | 0 |
 | db/stages/raw/warrant.parquet | identifier `uid_warrant` is never null | 312,178 | 0 |
 | db/warrant.parquet | `uid` is null or 16 lowercase hex characters | 312,178 | 0 |
 | db/warrant.parquet | `uid_status` is never null | 312,178 | 0 |
@@ -171,31 +175,33 @@ Distinct identifiers count the declared identifier or, in the shift stage, `aid`
 Fully duplicate rows count the rows beyond the first of each set of identical rows.
 Repeats removed count the rows that the stage of a source declared `distinct` dropped:
 repeated source rows in the raw stage and repeated rows with a non-null `uid` in the
-keyed stage.
+keyed stage. Variants collapsed count the further rows that the raw stage merged into a
+row identical in every column outside the source's `vary` columns, which keep their value
+where the copies agree and are null where they disagree.
 
-| table | rows | distinct identifiers | null uid | null aid | fully duplicate rows | repeats removed |
-|---|---:|---:|---:|---:|---:|---:|
-| db/stages/raw/arrest.parquet | 3,629,106 | 844,685 | — | — | 0 | 0 |
-| db/stages/keyed/arrest.parquet | 3,629,104 | 844,685 | 764 | — | 0 | 2 |
-| db/arrest.parquet | 3,629,104 | 844,685 | 764 | 1,353,689 | 0 | — |
-| db/stages/raw/assignment.parquet | 30,142,817 | 30,142,817 | — | — | 0 | — |
-| db/stages/keyed/assignment.parquet | 30,142,817 | 30,142,817 | 44 | 44 | 0 | — |
-| db/assignment.parquet | 30,119,853 | 30,119,809 | 44 | 44 | 0 | — |
-| db/stages/raw/award.parquet | 114,027 | 114,027 | — | — | 0 | — |
-| db/award.parquet | 114,027 | 114,027 | 4 | — | 0 | — |
-| db/beat.parquet | 47,063 | — | — | — | 0 | — |
-| db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 |
-| db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | — | 0 | 0 |
-| db/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | 2,340,457 | 0 | — |
-| db/stages/raw/force.parquet | 650,699 | 85,901 | — | — | 0 | 0 |
-| db/stages/keyed/force.parquet | 650,378 | 85,901 | 2,283 | — | 0 | 321 |
-| db/force.parquet | 650,378 | 85,901 | 2,283 | 454,455 | 0 | — |
-| db/stages/raw/military.parquet | 406 | — | — | — | 0 | — |
-| db/military.parquet | 406 | — | 0 | — | 0 | — |
-| db/roster.parquet | 39,518 | — | — | — | 0 | — |
-| db/stages/raw/stop.parquet | 1,727,080 | 611,941 | — | — | 0 | 2,502 |
-| db/stages/keyed/stop.parquet | 1,727,080 | 611,941 | 27 | — | 0 | 0 |
-| db/stop.parquet | 1,727,080 | 611,941 | 27 | 212,092 | 0 | — |
-| db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | — |
-| db/warrant.parquet | 312,178 | 21,045 | 21,063 | — | 0 | — |
-| private/officer.parquet | 77,953 | — | 159 | — | 0 | — |
+| table | rows | distinct identifiers | null uid | null aid | fully duplicate rows | repeats removed | variants collapsed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| db/stages/raw/arrest.parquet | 3,629,106 | 844,685 | — | — | 0 | 0 | — |
+| db/stages/keyed/arrest.parquet | 3,629,104 | 844,685 | 764 | — | 0 | 2 | — |
+| db/arrest.parquet | 3,629,104 | 844,685 | 764 | 1,353,689 | 0 | — | — |
+| db/stages/raw/assignment.parquet | 30,142,817 | 30,142,817 | — | — | 0 | — | — |
+| db/stages/keyed/assignment.parquet | 30,142,817 | 30,142,817 | 44 | 44 | 0 | — | — |
+| db/assignment.parquet | 30,119,853 | 30,119,809 | 44 | 44 | 0 | — | — |
+| db/stages/raw/award.parquet | 114,027 | 114,027 | — | — | 0 | — | — |
+| db/award.parquet | 114,027 | 114,027 | 4 | — | 0 | — | — |
+| db/beat.parquet | 47,063 | — | — | — | 0 | — | — |
+| db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
+| db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | — | 0 | 0 | — |
+| db/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | 2,340,457 | 0 | — | — |
+| db/stages/raw/force.parquet | 650,699 | 85,901 | — | — | 0 | 0 | — |
+| db/stages/keyed/force.parquet | 650,378 | 85,901 | 2,283 | — | 0 | 321 | — |
+| db/force.parquet | 650,378 | 85,901 | 2,283 | 454,455 | 0 | — | — |
+| db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
+| db/military.parquet | 406 | — | 0 | — | 0 | — | — |
+| db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
+| db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
+| db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | — |
+| db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,683 | 0 | — | — |
+| db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | — | — |
+| db/warrant.parquet | 312,178 | 21,045 | 21,063 | — | 0 | — | — |
+| private/officer.parquet | 77,953 | — | 159 | — | 0 | — | — |

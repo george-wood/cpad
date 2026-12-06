@@ -10,9 +10,9 @@
 #' `aid_match_status`. The event linkage window and the match statuses are
 #' the constants that `aid$join_asof` uses, imported from `proc/aid.R`.
 #'
-#' The rows that a distinct source drops as exact repeats are counted when
-#' the pipeline runs (`repeats$tally()`) and passed in as `removed`. They
-#' reconcile the row counts of the source's stages.
+#' The rows that a distinct source drops as exact repeats or collapses as
+#' variants are counted when the pipeline runs (`repeats$tally()`) and passed
+#' in as `removed`. They reconcile the row counts of the source's stages.
 #'
 #' `validate()` writes every count to a Markdown report and then stops with
 #' the list of failed checks if any check fails. The report holds counts
@@ -76,7 +76,9 @@ full_duplicates <- function(frame, key = NULL, uncovered = NULL, key_holds = TRU
 # link to. `statuses` are the values of `aid_match_status` and `matched`
 # those that carry an AID. `entry$distinct` marks the raw, keyed and event
 # stages of a distinct source, and `entry$removed` holds the rows that its
-# raw or keyed stage dropped as exact repeats.
+# raw or keyed stage dropped as exact repeats. In the raw stage, `entry$vary`
+# names the columns its rows may differ in and `entry$variants` holds the
+# rows collapsed as variants.
 check_table <- function(entry, root, officer_uids, shifts, window, statuses, matched) {
   frame <- pl$scan_parquet(file.path(root, entry$path))
   columns <- names(frame$collect_schema())
@@ -221,11 +223,24 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
     full_duplicates(frame)
   }
 
-  # A distinct source has no exact repeats in its raw stage and none among
-  # the rows with a non-null `uid` in its later stages.
+  # A distinct source has no exact repeats in its raw stage, no two raw rows
+  # that agree outside its `vary` columns, and no repeats among the rows with
+  # a non-null `uid` in its later stages.
   if (isTRUE(entry$distinct)) {
     if (identical(entry$stage, "raw")) {
       add("no row repeats another row in every column", rows, duplicates)
+      if (length(entry$vary)) {
+        check <- sprintf("no two rows agree in every column other than %s",
+                         and_list(sprintf("`%s`", entry$vary)))
+        if (has(entry$vary)) {
+          # A unique key outside the `vary` columns rules out such rows.
+          key <- if (!is.null(unique_distinct) && !any(entry$unique %in% entry$vary)) entry$unique
+          add(check, rows, full_duplicates(frame$select(!!!setdiff(columns, entry$vary)), key,
+                                           key_holds = key_holds))
+        } else {
+          missing_column(check, setdiff(entry$vary, columns)[[1L]])
+        }
+      }
     } else if (has("uid")) {
       # Rows with a non-null `uid` are a subset, so they repeat only if some rows do.
       repeats <- if (duplicates == 0) 0 else {
@@ -243,17 +258,18 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
     null_uid = if (has("uid")) rows - n$uid_present else NA_real_,
     null_aid = if (has("aid")) rows - n$aid_present else NA_real_,
     duplicates = duplicates,
-    removed = if (is.null(entry$removed)) NA_real_ else entry$removed
+    removed = if (is.null(entry$removed)) NA_real_ else entry$removed,
+    variants = if (is.null(entry$variants)) NA_real_ else entry$variants
   )
   list(checks = do.call(rbind, checks), facts = facts)
 }
 
 # Row counts must agree across the stages of a source that keep its rows.
 # A distinct source's raw stage has its importer's rows less the exact
-# repeats removed, and its keyed and event stages have the raw rows less the
-# repeats with a non-null `uid` removed at the keyed stage (`removed`, from
-# `repeats$tally()`). A shift stage has one row per non-null keyed AID plus
-# the keyed rows without an AID.
+# repeats removed and the variants collapsed, and its keyed and event stages
+# have the raw rows less the repeats with a non-null `uid` removed at the
+# keyed stage (`removed`, from `repeats$tally()`). A shift stage has one row
+# per non-null keyed AID plus the keyed rows without an AID.
 check_rows <- function(s, root, rows, removed = NULL) {
   stages <- spec$stages(s)
   kept <- setdiff(stages, "shift")
@@ -261,10 +277,15 @@ check_rows <- function(s, root, rows, removed = NULL) {
   label <- paste(s$name, "stages")
   distinct <- isTRUE(s$distinct)
   if (distinct) {
+    check <- "the raw stage has the importer's rows less the exact repeats removed"
+    if (length(s$vary)) {
+      check <- sprintf("%s and the rows collapsed as %s variants", check,
+                       and_list(sprintf("`%s`", s$vary)))
+    }
+    expected <- removed[["source"]] - removed[["raw"]] - removed[["variants"]]
     checks[[1L]] <- data.frame(
-      table = label, check = "the raw stage has the importer's rows less the exact repeats removed",
-      checked = removed[["source"]],
-      failed = abs(rows[[spec$stage_path(s, "raw")]] - (removed[["source"]] - removed[["raw"]]))
+      table = label, check = check, checked = removed[["source"]],
+      failed = abs(rows[[spec$stage_path(s, "raw")]] - expected)
     )
   }
   if (length(kept) > 1L) {
@@ -299,10 +320,11 @@ check_rows <- function(s, root, rows, removed = NULL) {
 #' `root`. `window`, `statuses` and `matched` are the event linkage window in
 #' microseconds, the values of `aid_match_status` and those that carry an
 #' AID. `removed` has, for each source declared distinct, a vector of its
-#' importer's rows (`source`) and the rows removed as exact repeats at the
-#' `raw` and `keyed` stages, as `repeats$tally()` returns. Returns the
-#' `checks` (one row per check, with the rows checked and the violations, NA
-#' for a missing column) and the `facts` of each table.
+#' importer's rows (`source`), the rows removed as exact repeats at the `raw`
+#' and `keyed` stages, and the rows collapsed as `variants` at the raw stage,
+#' as `repeats$tally()` returns. Returns the `checks` (one row per check,
+#' with the rows checked and the violations, NA for a missing column) and the
+#' `facts` of each table.
 #' @export
 check <- function(sources = spec$sources(), officer_path = "private/officer.parquet",
                   officer_unique = spec$officer_unique(), root = ".",
@@ -310,7 +332,7 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
                   matched = matched_statuses, removed = list()) {
   for (s in sources) {
     counts <- removed[[s$name]]
-    if (isTRUE(s$distinct) && !all(c("source", "raw", "keyed") %in% names(counts))) {
+    if (isTRUE(s$distinct) && !all(c("source", "raw", "variants", "keyed") %in% names(counts))) {
       stop("The rows removed from distinct source ", s$name, " are not given.", call. = FALSE)
     }
   }
@@ -342,7 +364,9 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
       entry <- list(
         path = spec$stage_path(s, stage), stage = stage,
         id = if (kept) s$id, unique = if (kept) s$unique, distinct = distinct && kept,
-        removed = if (distinct && stage %in% c("raw", "keyed")) removed[[s$name]][[stage]]
+        removed = if (distinct && stage %in% c("raw", "keyed")) removed[[s$name]][[stage]],
+        vary = if (distinct && stage == "raw") s$vary,
+        variants = if (distinct && stage == "raw" && length(s$vary)) removed[[s$name]][["variants"]]
       )
       result <- check_table(entry, root, officer_uids, shifts, window, statuses, matched)
       checks[[length(checks) + 1L]] <- result$checks
@@ -397,8 +421,8 @@ report <- function(result) {
     "identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.",
     "_checked_ counts the rows a check examines and _violations_ the rows that break it. For a",
     "unique key or exact repeats, violations are the rows beyond one per distinct value. For a",
-    "row count, they are the difference from the expected count, which subtracts the exact",
-    "repeats removed from a source declared `distinct`.",
+    "row count, they are the difference from the expected count, which subtracts the rows that",
+    "a source declared `distinct` removed as exact repeats or collapsed as variants.",
     "",
     "## Checks",
     "",
@@ -413,13 +437,16 @@ report <- function(result) {
     "Fully duplicate rows count the rows beyond the first of each set of identical rows.",
     "Repeats removed count the rows that the stage of a source declared `distinct` dropped:",
     "repeated source rows in the raw stage and repeated rows with a non-null `uid` in the",
-    "keyed stage.",
+    "keyed stage. Variants collapsed count the further rows that the raw stage merged into a",
+    "row identical in every column outside the source's `vary` columns, which keep their value",
+    "where the copies agree and are null where they disagree.",
     "",
-    "| table | rows | distinct identifiers | null uid | null aid | fully duplicate rows | repeats removed |",
-    "|---|---:|---:|---:|---:|---:|---:|",
-    sprintf("| %s | %s | %s | %s | %s | %s | %s |", facts$table, number(facts$rows),
+    paste("| table | rows | distinct identifiers | null uid | null aid | fully duplicate rows |",
+          "repeats removed | variants collapsed |"),
+    "|---|---:|---:|---:|---:|---:|---:|---:|",
+    sprintf("| %s | %s | %s | %s | %s | %s | %s | %s |", facts$table, number(facts$rows),
             number(facts$identifiers), number(facts$null_uid), number(facts$null_aid),
-            number(facts$duplicates), number(facts$removed))
+            number(facts$duplicates), number(facts$removed), number(facts$variants))
   )
 }
 
