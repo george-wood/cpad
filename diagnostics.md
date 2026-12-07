@@ -6,10 +6,12 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 
 | source | rows | in timeframe | strict match | loose match | no assignment records | no shift near event |
 |---|---:|---:|---:|---:|---:|---:|
-| arrest | 3,629,104 | 70.6% | 87.7% | 1.0% | 7.9% | 3.2% |
+| arrest | 3,629,088 | 70.6% | 87.7% | 1.0% | 7.9% | 3.2% |
 | contact | 4,235,178 | 50.9% | 87.2% | 0.7% | 8.7% | 3.3% |
 | force | 650,378 | 33.5% | 88.9% | 0.9% | 6.4% | 3.5% |
 | stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
+
+_Tied candidates (`db/tie.parquet`): 13,821 rows for 6,884 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
 
 ## Badge fallback self-check
 

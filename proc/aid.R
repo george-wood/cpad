@@ -104,29 +104,19 @@ eligible_shifts <- function(path) {
     unique()
 }
 
-#' Link events to eligible assignments for the resolved officer.
-#'
-#' Check every eligible shift (`eligible_shifts()`) whose buffered interval
-#' contains the event. The loose interval adds one hour before and three
-#' hours after the shift, and the strict interval adds one hour at each end
-#' (`window_us`). Within the preferred duty class, minimize distance to the
-#' unbuffered shift interval. Ties across distinct AIDs remain unresolved.
-#' `aid_match_status` takes one of `match_statuses`. An event of an officer
-#' without any eligible shift is `no_assignment_records`, and one of an
-#' officer whose eligible shifts all lie outside its window is
-#' `no_eligible_assignment`. The shift-level assignment table has one row per
-#' AID.
-#' @export
-join_asof <- function(db, validate = TRUE,
-                      assignment_path = "db/assignment.parquet") {
+# The best-ranked eligible shifts of each officer-time pair in `pairs`, a lazy
+# frame of distinct `uid` and `dt` without nulls, among `shifts`
+# (`eligible_shifts()`): the shifts whose buffered interval contains the time,
+# in the preferred duty class and then at the least distance to the
+# unbuffered shift interval. One row per pair and shift, with the rank in
+# `.aid_rank`. A pair with two or more distinct AIDs is tied. Event linkage
+# and the tied candidates both take the shifts from here.
+best_shifts <- function(pairs, shifts) {
   before_us <- window_us[["before"]]
   after_us <- window_us[["after"]]
   day_us <- pl$lit(24 * hour_us)$cast(pl$Int64)
-  duty_penalty <- pl$lit(after_us + 1)$cast(pl$Int64)
 
-  events <- pl$scan_parquet(db)
-  event_dt <- pl$col("dt")
-  dt_us <- event_dt$dt$epoch("us")
+  dt_us <- pl$col("dt")$dt$epoch("us")
   start <- pl$col("dt_start")$dt$epoch("us")
   end <- pl$col("dt_end")$dt$epoch("us")
   window_start <- start$sub(pl$lit(before_us)$cast(pl$Int64))
@@ -135,7 +125,6 @@ join_asof <- function(db, validate = TRUE,
   # Bucket by officer and UTC calendar day to avoid comparing each event
   # with an officer's full assignment history. Shifts are copied into each
   # day touched by their buffered interval, including overnight shifts.
-  shifts <- eligible_shifts(assignment_path)
   candidates <- shifts$
     with_columns(
       pl$int_ranges(
@@ -145,13 +134,7 @@ join_asof <- function(db, validate = TRUE,
     )$
     explode(".aid_day", empty_as_null = FALSE)
 
-  # Compare each officer-time pair once. Joining back on the pair keeps
-  # all event rows, including repeated observations and incomplete keys.
-  keys <- c("uid", "dt")
-  eligible <- events$
-    select(!!!keys)$
-    drop_nulls(!!!keys)$
-    unique()$
+  eligible <- pairs$
     with_columns(dt_us$floordiv(day_us)$alias(".aid_day"))$
     join(candidates, on = c("uid", ".aid_day"), how = "inner")$
     filter(
@@ -166,16 +149,46 @@ join_asof <- function(db, validate = TRUE,
   # No eligible gap exceeds `after_us`, the longer side of the window. This
   # penalty makes the rank lexicographic by duty class and then by distance.
   penalty <- pl$col("present_for_duty")$not()$cast(pl$Int64)$
-    mul(duty_penalty)
+    mul(duty_penalty())
   rank <- pl$col(".aid_rank")
-  winners <- pl$col("aid")$filter(rank$eq(rank$min()))
-  chosen <- eligible$
+  eligible$
     with_columns(gap$add(penalty)$alias(".aid_rank"))$
+    filter(rank$eq(rank$min()$over("uid", "dt")))$
+    select("uid", "dt", "aid", ".aid_rank")
+}
+
+# The rank penalty of a shift outside the preferred duty class.
+duty_penalty <- function() pl$lit(window_us[["after"]] + 1)$cast(pl$Int64)
+
+#' Link events to eligible assignments for the resolved officer.
+#'
+#' Check every eligible shift (`eligible_shifts()`) whose buffered interval
+#' contains the event. The loose interval adds one hour before and three
+#' hours after the shift, and the strict interval adds one hour at each end
+#' (`window_us`). Within the preferred duty class, minimize distance to the
+#' unbuffered shift interval. Ties across distinct AIDs remain unresolved,
+#' and `ties()` lists their candidates. `aid_match_status` takes one of
+#' `match_statuses`. An event of an officer without any eligible shift is
+#' `no_assignment_records`, and one of an officer whose eligible shifts all
+#' lie outside its window is `no_eligible_assignment`. The shift-level
+#' assignment table has one row per AID.
+#' @export
+join_asof <- function(db, validate = TRUE,
+                      assignment_path = "db/assignment.parquet") {
+  events <- pl$scan_parquet(db)
+  event_dt <- pl$col("dt")
+  shifts <- eligible_shifts(assignment_path)
+
+  # Compare each officer-time pair once. Joining back on the pair keeps
+  # all event rows, including repeated observations and incomplete keys.
+  keys <- c("uid", "dt")
+  rank <- pl$col(".aid_rank")
+  chosen <- best_shifts(events$select(!!!keys)$drop_nulls(!!!keys)$unique(), shifts)$
     group_by(!!!keys)$
     agg(
-      winners$first()$alias("aid"),
-      winners$n_unique()$alias("aid_candidate_count"),
-      rank$min()$mod(duty_penalty)$le(window_us[["strict"]])$alias("strict")
+      pl$col("aid")$first()$alias("aid"),
+      pl$col("aid")$n_unique()$alias("aid_candidate_count"),
+      rank$min()$mod(duty_penalty())$le(window_us[["strict"]])$alias("strict")
     )
 
   # Officers with at least one eligible shift, on any date.
@@ -202,4 +215,22 @@ join_asof <- function(db, validate = TRUE,
         otherwise(pl$lit(match_statuses[["loose"]]))$alias("aid_match_status")
     )$
     drop(".aid_officer")
+}
+
+#' Tied candidates of the event tables at `event_paths`: one row per tied
+#' officer-time pair and candidate shift, with `uid`, `dt` and `aid`. A pair is
+#' tied when two or more distinct AIDs share the best rank of `join_asof()`,
+#' and its candidates are exactly those AIDs, as many as the event's
+#' `aid_candidate_count`. The candidates depend only on `uid` and `dt`, so each
+#' pair appears once, whichever event tables have it.
+#' @export
+ties <- function(event_paths, assignment_path = "db/assignment.parquet") {
+  keys <- c("uid", "dt")
+  pairs <- pl$concat(!!!lapply(unname(event_paths), function(path) {
+    pl$scan_parquet(path)$select(!!!keys)
+  }))$drop_nulls(!!!keys)$unique()
+  best_shifts(pairs, eligible_shifts(assignment_path))$
+    filter(pl$col("aid")$n_unique()$over(!!!keys)$gt(1L))$
+    select(!!!keys, "aid")$
+    unique()
 }

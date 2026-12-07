@@ -69,7 +69,8 @@ test_that("after the UID join, a repeated row with a non-null uid is kept once",
   kept <- rows(repeats$drop(f$keyed, resolved = TRUE))
   expect_identical(kept[!is.na(kept$uid), "action"], c("hold", "push"))
   expect_equal(repeats$removed(f$keyed, resolved = TRUE), 1)
-  expect_equal(repeats$tally(f$source, f$keyed), c(source = 6, raw = 1, variants = 0, keyed = 1))
+  expect_equal(repeats$tally(f$source, f$keyed),
+               c(source = 6, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
 })
 
 test_that("rows with a null uid that repeat only after the names are dropped are all kept", {
@@ -114,17 +115,92 @@ test_that("rows that differ only in vary columns become one row, null where the 
   expect_equal(nrow(rows(repeats$drop(source))), 10L)
   keyed <- pl$LazyFrame(uid = c("x", "x", NA, NA))
   expect_equal(repeats$tally(source, keyed, vary = c("star", "unit")),
-               c(source = 11, raw = 1, variants = 3, keyed = 1))
-  expect_equal(repeats$tally(source, keyed), c(source = 11, raw = 1, variants = 0, keyed = 1))
+               c(source = 11, raw = 1, variants = 3, keyed = 1, keyed_variants = 0))
+  expect_equal(repeats$tally(source, keyed),
+               c(source = 11, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
 })
 
-test_that("the event sources drop exact repeats, and stop collapses its star variants", {
-  distinct <- vapply(spec$sources(), function(s) isTRUE(s$distinct), logical(1))
-  events <- vapply(spec$sources(), function(s) isTRUE(s$event), logical(1))
-  expect_identical(distinct, events)
-  vary <- Filter(function(s) length(s$vary) > 0L, spec$sources())
+# A keyed stage: one officer listed twice on an arrest in one role, with rows
+# that differ in `uid_reason`, in a varying column, in another column, or
+# not at all, and two unresolved officers. On a8, the star + date rule
+# resolved one listing and the name key the other.
+keyed_rows <- function() {
+  pl$LazyFrame(
+    arrest_id = c("a1", "a1", "a2", "a2", "a3", "a3", "a4", "a4", "a5", "a5", "a6", "a7", "a7", "a8",
+                  "a8"),
+    role = "first",
+    race = c("W", "B", "W", "W", "W", "W", "W", "B", "W", "W", NA, "W", "B", "W", "W"),
+    charge = c("x", "x", "x", "x", "x", "y", "x", "x", "x", "x", "x", "x", "x", "x", "x"),
+    uid = c("u1", "u1", "u1", "u1", "u2", "u2", NA, NA, "u3", "u3", "u4", "u5", "u5", "u6", "u6"),
+    uid_status = c(rep("resolved", 6), "unmatched", "unmatched", rep("resolved", 7)),
+    uid_reason = c("officer_profile", "clear_employee", "middle_initial_variant", "officer_profile",
+                   "officer_profile", "clear_employee", "no_officer_candidate", "no_officer_candidate",
+                   "officer_profile", "officer_profile", "officer_profile", "clear_employee",
+                   "clear_employee", "badge_date", "officer_profile")
+  )
+}
+
+test_that("at the keyed stage, rows of one uid that differ only in uid_reason and keyed_vary become one row", {
+  keyed <- keyed_rows()
+  kept <- rows(repeats$drop(keyed, resolved = TRUE, vary = "race"))
+  expect_identical(names(kept), names(keyed$collect_schema()))
+  # a1 disagrees on `race`, which is null, and a2 agrees and keeps it. Their
+  # `uid_reason` values differ, so both become `officer_aliases`, as does
+  # a8, whose `badge_date` row meets a row resolved by name. a7 agrees on
+  # `uid_reason` and keeps it. a3 differs in `charge`, so both rows stay
+  # unchanged. The unresolved officers of a4 all pass through, and the exact
+  # repeat a5 is kept once.
+  expect_identical(kept$arrest_id, c("a1", "a2", "a3", "a3", "a4", "a4", "a5", "a6", "a7", "a8"))
+  expect_identical(kept$race, c(NA, "W", "W", "W", "B", "W", "W", NA, NA, "W"))
+  expect_identical(kept$uid_reason, c("officer_aliases", "officer_aliases", "officer_profile",
+                                      "clear_employee", "no_officer_candidate",
+                                      "no_officer_candidate", "officer_profile", "officer_profile",
+                                      "clear_employee", "officer_aliases"))
+  expect_identical(kept$uid_reason[kept$arrest_id == "a8"], repeats$aliases_reason)
+  expect_identical(kept$charge[kept$arrest_id == "a3"], c("x", "y"))
+
+  # Without a varying column, a1 and a7 differ in `race` and stay as they are.
+  plain <- rows(repeats$drop(keyed, resolved = TRUE))
+  expect_identical(plain$arrest_id,
+                   c("a1", "a1", "a2", "a3", "a3", "a4", "a4", "a5", "a6", "a7", "a7", "a8"))
+  expect_identical(plain$race[plain$arrest_id == "a1"], c("B", "W"))
+  expect_identical(plain$uid_reason[plain$arrest_id %in% c("a1", "a2", "a8")],
+                   c("clear_employee", "officer_profile", "officer_aliases", "officer_aliases"))
+
+  # The tally counts the exact repeat and the rows collapsed as variants apart.
+  source <- pl$LazyFrame(x = c(1, 1, 2))
+  expect_equal(repeats$tally(source, keyed, keyed_vary = "race"),
+               c(source = 3, raw = 1, variants = 0, keyed = 1, keyed_variants = 4))
+  expect_equal(repeats$tally(source, keyed),
+               c(source = 3, raw = 1, variants = 0, keyed = 1, keyed_variants = 2))
+  expect_equal(nrow(kept), nrow(rows(keyed)) - 1 - 4)
+})
+
+test_that("the event sources and warrant are distinct, with their varying columns and keys", {
+  sources <- spec$sources()
+  names <- vapply(sources, function(s) s$name, "")
+  distinct <- vapply(sources, function(s) isTRUE(s$distinct), logical(1))
+  events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
+  expect_identical(distinct, events | names == "warrant")
+  vary <- Filter(function(s) length(s$vary) > 0L, sources)
   expect_identical(vapply(vary, function(s) s$name, ""), "stop")
   stop <- spec$get("stop")
   expect_identical(stop$vary, "star")
   expect_identical(stop$unique, c("stop_id", "role"))
+  keyed_vary <- Filter(function(s) length(s$keyed_vary) > 0L, sources)
+  expect_identical(vapply(keyed_vary, function(s) s$name, ""), c("arrest", "warrant"))
+  expect_identical(spec$get("arrest")$keyed_vary, "race")
+  expect_identical(spec$get("warrant")$keyed_vary, c("star", "unit", "beat_assignment"))
+  # Arrest and warrant are unique by identifier, role and uid among the rows
+  # with a uid, from the keyed stage on. Force declares no key.
+  for (name in c("arrest", "warrant")) {
+    s <- spec$get(name)
+    expect_identical(s$unique, c(s$id, "role", "uid"))
+    expect_true(spec$resolved_key(s$unique))
+    expect_identical(spec$unique_key(s, "raw"), NULL)
+    expect_identical(spec$unique_key(s, "keyed"), s$unique)
+  }
+  expect_identical(spec$unique_key(stop, "raw"), stop$unique)
+  expect_identical(spec$get("force")$unique, NULL)
+  expect_identical(spec$get("force")$actions, c("person", "resistance_type", "action", "description"))
 })

@@ -15,6 +15,17 @@
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
 #' in as `removed`. They reconcile the row counts of the source's stages.
 #'
+#' The tied candidates (`spec$tie_path()`) are checked when a source is an
+#' event source, in `check_tie()`: their key, their pairs against the
+#' `ambiguous_assignment` rows of the event tables, and their shifts against
+#' the eligible shifts and the linkage window. Each event table's
+#' `ambiguous_assignment` rows must find `aid_candidate_count` candidates.
+#'
+#' A source that declares `actions` has a row per item of an event. Its facts,
+#' from `count_actions()`, are the identifiers with more than one `uid` and
+#' those whose rows disagree outside the action columns and the linkage
+#' columns.
+#'
 #' The `sources` of the officer lookup name the sources in `proc/spec.R` or
 #' the labels `spec$officer_labels()`, and its `uid_sources` the sources only.
 #' Their checks and the officers by supporting sources are in
@@ -25,8 +36,9 @@
 #' `overlap` flag and its rows against the keyed stages it is built from, in
 #' `check_badge()`. For each badge consumer, `check_consumer()` reruns the
 #' star + date rule from the consumer's raw stage. The `badge_date` rows must
-#' be the rows it resolves, and on the rows resolved by name the rule must
-#' return the name-key `uid` at least as often as the consumer's `floor`.
+#' be the rows it resolves, as the keyed stage of a distinct source merges
+#' them, and on the rows resolved by name the rule must return the name-key
+#' `uid` at least as often as the consumer's `floor`.
 #'
 #' `validate()` writes every count to a Markdown report and then stops with
 #' the list of failed checks if any check fails. The report holds counts
@@ -36,12 +48,18 @@ box::use(
   polars[as_polars_series, pl],
   proc/aid[eligible_shifts, match_statuses, matched_statuses, window_us],
   proc/badge,
+  proc/repeats,
   proc/spec,
   proc/uid
 )
 
 # Identifier columns and their number of lowercase hexadecimal characters.
 formats <- c(uid = 16L, aid = 24L, assignment_row_id = 24L)
+
+# The officer and shift columns of an event row: `uid` and the linkage that
+# follows from it.
+linkage_columns <- c("uid", "uid_status", "uid_reason", "aid", "aid_candidate_count", "strict",
+                     "aid_match_status")
 
 # ---------------------------------------------------------------------------
 # Checks.
@@ -89,14 +107,18 @@ full_duplicates <- function(frame, key = NULL, uncovered = NULL, key_holds = TRU
 
 # One table file: its checks (`check`, `checked`, `failed`) and its facts.
 # `shifts` is the path and lazy frame of the shift stage that event AIDs
-# link to, and in `officers` the UIDs with an eligible shift in it.
+# link to, and in `officers` the UIDs with an eligible shift in it. `ties`
+# is the path and lazy frame of the tied candidates.
 # `statuses` are the values of `aid_match_status`, named as in
 # `match_statuses`, and `matched` those that carry an AID. `entry$distinct`
 # marks the raw, keyed and event stages of a distinct source, and
 # `entry$removed` holds the rows that its raw or keyed stage dropped as exact
-# repeats. In the raw stage, `entry$vary` names the columns its rows may
-# differ in and `entry$variants` holds the rows collapsed as variants.
-check_table <- function(entry, root, officer_uids, shifts, window, statuses, matched) {
+# repeats. `entry$vary` names the columns its rows may differ in, besides
+# `uid_reason` after the raw stage, and `entry$variants` holds the rows that
+# the raw or keyed stage collapsed as variants. With `entry$resolved`, the
+# unique key holds among the rows with a non-null `uid`.
+check_table <- function(entry, root, officer_uids, shifts, window, statuses, matched,
+                        ties = NULL) {
   frame <- pl$scan_parquet(file.path(root, entry$path))
   columns <- names(frame$collect_schema())
   has <- function(...) all(c(...) %in% columns)
@@ -230,6 +252,28 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
         missing_column(check, absent[[1L]])
       }
     }
+    if (!is.null(ties)) {
+      ambiguous <- statuses[["ambiguous"]]
+      tied <- sprintf("every %s row has `aid_candidate_count` rows in %s for its `uid` and `dt`",
+                      ambiguous, ties$path)
+      if (has("uid", "dt", "aid_candidate_count", "aid_match_status")) {
+        candidates <- ties$frame$group_by("uid", "dt")$agg(pl$len()$alias(".tie_rows"))
+        found <- collect_list(
+          frame$filter(pl$col("aid_match_status")$eq(ambiguous))$
+            select("uid", "dt", "aid_candidate_count")$
+            join(candidates, on = c("uid", "dt"), how = "left")$
+            select(
+              pl$len()$alias("rows"),
+              pl$col(".tie_rows")$fill_null(0L)$ne(pl$col("aid_candidate_count"))$fill_null(TRUE)$
+                sum()$alias("wrong")
+            )
+        )
+        add(tied, found$rows, found$wrong)
+      } else {
+        missing_column(tied, setdiff(c("uid", "dt", "aid_candidate_count", "aid_match_status"),
+                                     columns)[[1L]])
+      }
+    }
   }
 
   if (length(entry$id)) {
@@ -237,11 +281,16 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
     if (has(entry$id)) add(check, rows, n$id_null) else missing_column(check, entry$id)
   }
   unique_distinct <- NULL
+  resolved_key <- isTRUE(entry$resolved)
+  keyed_rows <- rows
   if (length(entry$unique)) {
     check <- sprintf("unique key %s holds", key_label(entry$unique))
+    if (resolved_key) check <- paste(check, "among the rows with a non-null `uid`")
     if (has(entry$unique)) {
-      unique_distinct <- collect_list(frame$select(distinct(entry$unique)$alias("n")))$n
-      add(check, rows, rows - unique_distinct)
+      covered <- if (resolved_key) frame$filter(pl$col("uid")$is_not_null()) else frame
+      if (resolved_key) keyed_rows <- n$uid_present
+      unique_distinct <- collect_list(covered$select(distinct(entry$unique)$alias("n")))$n
+      add(check, keyed_rows, keyed_rows - unique_distinct)
     } else {
       missing_column(check, setdiff(entry$unique, columns)[[1L]])
     }
@@ -258,18 +307,19 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
       collect_list(frame$select(pl$col(entry$id)$drop_nulls()$n_unique()$alias("n")))$n
     }
   }
-  key_holds <- !is.null(unique_distinct) && rows == unique_distinct
+  key_holds <- !is.null(unique_distinct) && keyed_rows == unique_distinct
   duplicates <- if (!is.null(aid_distinct)) {
     full_duplicates(frame, "aid", pl$col("aid")$is_null(), n$aid_present == aid_distinct)
   } else if (!is.null(unique_distinct)) {
-    full_duplicates(frame, entry$unique, key_holds = key_holds)
+    full_duplicates(frame, entry$unique, if (resolved_key) pl$col("uid")$is_null(), key_holds)
   } else {
     full_duplicates(frame)
   }
 
   # A distinct source has no exact repeats in its raw stage, no two raw rows
-  # that agree outside its `vary` columns, and no repeats among the rows with
-  # a non-null `uid` in its later stages.
+  # that agree outside its `vary` columns, and in its later stages no
+  # repeats among the rows with a non-null `uid` and no two such rows that
+  # agree outside `uid_reason` and its `vary` columns.
   if (isTRUE(entry$distinct)) {
     if (identical(entry$stage, "raw")) {
       add("no row repeats another row in every column", rows, duplicates)
@@ -285,15 +335,29 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
           missing_column(check, setdiff(entry$vary, columns)[[1L]])
         }
       }
-    } else if (has("uid")) {
-      # Rows with a non-null `uid` are a subset, so they repeat only if some rows do.
-      repeats <- if (duplicates == 0) 0 else {
-        full_duplicates(frame$filter(pl$col("uid")$is_not_null()),
-                        if (!is.null(unique_distinct)) entry$unique, key_holds = key_holds)
-      }
-      add("no row with a non-null `uid` repeats another row in every column", n$uid_present, repeats)
     } else {
-      missing_column("no row with a non-null `uid` repeats another row in every column", "uid")
+      merged <- c("uid_reason", entry$vary)
+      agree <- sprintf("no two rows with a non-null `uid` agree in every column other than %s",
+                       and_list(sprintf("`%s`", merged)))
+      if (has("uid")) {
+        resolved <- frame$filter(pl$col("uid")$is_not_null())
+        # Rows with a non-null `uid` are a subset, so they repeat only if some rows do.
+        repeats <- if (duplicates == 0) 0 else {
+          full_duplicates(resolved, if (!is.null(unique_distinct)) entry$unique, key_holds = key_holds)
+        }
+        add("no row with a non-null `uid` repeats another row in every column", n$uid_present, repeats)
+        if (has(merged)) {
+          # A unique key outside the columns that may differ rules out such rows.
+          key <- if (!is.null(unique_distinct) && !any(entry$unique %in% merged)) entry$unique
+          add(agree, n$uid_present, full_duplicates(resolved$select(!!!setdiff(columns, merged)), key,
+                                                    key_holds = key_holds))
+        } else {
+          missing_column(agree, setdiff(merged, columns)[[1L]])
+        }
+      } else {
+        missing_column("no row with a non-null `uid` repeats another row in every column", "uid")
+        missing_column(agree, "uid")
+      }
     }
   }
 
@@ -398,9 +462,10 @@ check_officer_sources <- function(path, root, sources, labels) {
 # Row counts must agree across the stages of a source that keep its rows.
 # A distinct source's raw stage has its importer's rows less the exact
 # repeats removed and the variants collapsed, and its keyed and event stages
-# have the raw rows less the repeats with a non-null `uid` removed at the
-# keyed stage (`removed`, from `repeats$tally()`). A shift stage has one row
-# per non-null keyed AID plus the keyed rows without an AID.
+# have the raw rows less the rows with a non-null `uid` that the keyed stage
+# removed as exact repeats or collapsed as variants (`removed`, from
+# `repeats$tally()`). A shift stage has one row per non-null keyed AID plus
+# the keyed rows without an AID.
 check_rows <- function(s, root, rows, removed = NULL) {
   stages <- spec$stages(s)
   kept <- setdiff(stages, "shift")
@@ -424,8 +489,9 @@ check_rows <- function(s, root, rows, removed = NULL) {
     check <- sprintf("row count is equal at the %s stages", and_list(kept))
     expected <- rep(counts[[1L]], length(counts))
     if (distinct) {
-      check <- paste0(check, ", net of the repeats with a non-null `uid` removed at the keyed stage")
-      expected[kept != "raw"] <- counts[[1L]] - removed[["keyed"]]
+      check <- paste0(check, ", net of the rows with a non-null `uid` that the keyed stage removed ",
+                      "as exact repeats or collapsed as variants")
+      expected[kept != "raw"] <- counts[[1L]] - removed[["keyed"]] - removed[["keyed_variants"]]
     }
     checks[[length(checks) + 1L]] <- data.frame(
       table = label, check = check, checked = counts[[1L]], failed = sum(abs(counts - expected))
@@ -445,6 +511,95 @@ check_rows <- function(s, root, rows, removed = NULL) {
     )
   }
   do.call(rbind, checks)
+}
+
+# ---------------------------------------------------------------------------
+# Tied candidates and events with a row per item.
+# ---------------------------------------------------------------------------
+
+# The tied candidates at `path`: their unique key, no nulls, each (`uid`,
+# `dt`) pair an `ambiguous_assignment` row of an event table at
+# `event_paths`, and each `aid` an eligible shift of the row's `uid` in the
+# shift stage at `shifts_path`, whose linkage window contains `dt`. The
+# generic checks of `check_table()` cover the formats and the officer lookup.
+check_tie <- function(path, root, event_paths, shifts_path, officer_uids, window, statuses) {
+  key <- spec$tie_unique()
+  generic <- check_table(list(path = path, stage = "tie", unique = key),
+                         root, officer_uids, NULL, NULL, NULL, NULL)
+  frame <- pl$scan_parquet(file.path(root, path))
+  columns <- names(frame$collect_schema())
+  ambiguous <- statuses[["ambiguous"]]
+  checks <- c(
+    sprintf("%s are never null", and_list(sprintf("`%s`", key))),
+    sprintf("every (`uid`, `dt`) pair is the `uid` and `dt` of an %s row in an event table", ambiguous),
+    sprintf(paste("every `aid` is an eligible shift in %s with the row's `uid`, and `dt` is inside",
+                  "its linkage window (%s before the shift start to %s after its end)"),
+            shifts_path, duration(window[["before"]]), duration(window[["after"]]))
+  )
+  absent <- setdiff(key, columns)
+  if (length(absent)) {
+    return(list(
+      checks = rbind(generic$checks, data.frame(
+        table = path, check = sprintf("%s (column `%s` is missing)", checks, absent[[1L]]),
+        checked = NA_real_, failed = NA_real_
+      )),
+      facts = generic$facts
+    ))
+  }
+  n <- collect_list(frame$select(
+    pl$len()$alias("rows"),
+    pl$any_horizontal(!!!lapply(key, function(column) pl$col(column)$is_null()))$sum()$alias("null"),
+    pl$struct("uid", "dt")$n_unique()$alias("pairs")
+  ))
+  tied <- pl$concat(!!!lapply(unname(event_paths), function(event) {
+    pl$scan_parquet(file.path(root, event))$
+      filter(pl$col("aid_match_status")$eq(ambiguous))$
+      select("uid", "dt")
+  }))$unique()
+  orphan <- count_rows(frame$select("uid", "dt")$unique()$join(tied, on = c("uid", "dt"), how = "anti"))
+  dt <- pl$col("dt")$dt$epoch("us")
+  eligible <- eligible_shifts(file.path(root, shifts_path))$select(
+    "aid", pl$col("uid")$alias(".shift_uid"), pl$col("dt_start")$alias(".shift_start"),
+    pl$col("dt_end")$alias(".shift_end")
+  )
+  outside <- dt$lt(pl$col(".shift_start")$dt$epoch("us")$sub(pl$lit(window[["before"]])$cast(pl$Int64))) |
+    dt$gt(pl$col(".shift_end")$dt$epoch("us")$add(pl$lit(window[["after"]])$cast(pl$Int64)))
+  shifted <- collect_list(frame$join(eligible, on = "aid", how = "left")$select(
+    (pl$col(".shift_uid")$is_null() | pl$col("uid")$ne_missing(pl$col(".shift_uid")) |
+       outside$fill_null(TRUE))$sum()$alias("n")
+  ))$n
+  list(
+    checks = rbind(generic$checks, data.frame(
+      table = path, check = checks, checked = c(n$rows, n$pairs, n$rows),
+      failed = c(n$null, orphan, shifted)
+    )),
+    facts = generic$facts
+  )
+}
+
+# Facts of a source that declares `actions`, from its last stage: the
+# identifiers with more than one non-null `uid`, and those whose rows
+# disagree in a column other than the action columns and the linkage
+# columns, null counting as a value.
+count_actions <- function(s, root) {
+  path <- spec$stage_path(s, utils::tail(spec$stages(s), 1L))
+  frame <- pl$scan_parquet(file.path(root, path))
+  report <- setdiff(names(frame$collect_schema()), c(s$id, s$actions, linkage_columns))
+  uids <- count_rows(frame$group_by(s$id)$agg(pl$col("uid")$drop_nulls()$n_unique()$alias("n"))$
+                       filter(pl$col("n")$gt(1L)))
+  disagree <- if (!length(report)) 0 else {
+    count_rows(frame$select(s$id, pl$struct(!!!report)$alias(".report"))$unique()$
+                 group_by(s$id)$agg(pl$len()$alias("n"))$filter(pl$col("n")$gt(1L)))
+  }
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  data.frame(
+    fact = label(c(
+      sprintf("`%s` values with more than one `uid`", s$id),
+      sprintf("`%s` values whose rows disagree in a column other than %s", s$id,
+              and_list(c(sprintf("`%s`", s$actions), "the linkage columns")))
+    )),
+    value = number(c(uids, disagree))
+  )
 }
 
 # ---------------------------------------------------------------------------
@@ -616,26 +771,53 @@ check_badge <- function(path, root, sources, officer_uids) {
 
 # A badge consumer: the star + date rule rerun from its raw stage, against
 # the `badge_date` rows of its keyed stage, and its precision on the rows
-# resolved by name against the declared `floor`.
+# resolved by name against the declared `floor`. The keyed stage of a
+# distinct source merges the rows of one `uid` that agree outside
+# `uid_reason` and `keyed_vary` (`proc/repeats.R`). Copies that the rule
+# resolves become one `badge_date` row, and a copy that the name key resolves
+# makes the merged row `repeats$aliases_reason`.
 check_consumer <- function(s, root, officer_path, badge_path) {
   dates <- s$badge_consumer$dates
   floor <- s$badge_consumer$floor
   keyed_path <- spec$stage_path(s, "keyed")
-  assessed <- uid$badge_outcomes(file.path(root, spec$raw_path(s)), s$on, dates,
-                                 file.path(root, badge_path), file.path(root, officer_path))
+  raw_path <- file.path(root, spec$raw_path(s))
+  assessed <- uid$badge_outcomes(raw_path, s$on, dates, file.path(root, badge_path),
+                                 file.path(root, officer_path))
   n <- badge$tally(assessed)
 
-  # The rows the rule resolves, as a multiset of their identifier, star,
-  # dates and uid, against the keyed stage's `badge_date` rows.
-  shared <- unique(c(s$id, "star", dates))
+  # The rows the rule resolves, by their source columns outside the names
+  # and their uid, with the `uid_reason` they carry: a multiset against the
+  # keyed stage's `badge_date` rows. In a distinct source, whose keyed stage
+  # merges copies that agree outside `keyed_vary`, each set of copies is one
+  # row, `badge_date`, or `repeats$aliases_reason` where a row resolved by
+  # name shares its columns and uid.
   keyed <- pl$scan_parquet(file.path(root, keyed_path))
-  expected <- assessed$
+  merged <- isTRUE(s$distinct)
+  shared <- c(setdiff(intersect(names(pl$scan_parquet(raw_path)$collect_schema()),
+                                names(keyed$collect_schema())), if (merged) s$keyed_vary), "uid")
+  ruled <- assessed$
     filter(pl$col("uid_status")$ne("resolved") & pl$col(".badge_outcome")$eq("resolved"))$
-    select(!!!shared, pl$col(".badge_uid")$alias("uid"), pl$lit(1L)$alias(".side"))
-  actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))$
-    select(!!!shared, "uid", pl$lit(-1L)$alias(".side"))
-  mismatch <- collect_list(pl$concat(expected, actual, how = "vertical")$
-    group_by(!!!shared, "uid")$agg(pl$col(".side")$sum())$
+    with_columns(pl$col(".badge_uid")$alias("uid"))$
+    select(!!!shared)
+  actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))
+  if (merged) {
+    named <- uid$join(raw_path, s$on, validate = FALSE, officer_path = file.path(root, officer_path))$
+      filter(pl$col("uid")$is_not_null())$select(!!!shared)$unique()$
+      with_columns(pl$lit(TRUE)$alias(".named"))
+    ruled <- ruled$unique()
+    expected <- ruled$join(named, on = shared, how = "left", nulls_equal = TRUE)$
+      select(!!!shared, pl$when(pl$col(".named"))$then(pl$lit(repeats$aliases_reason))$
+               otherwise(pl$lit("badge_date"))$alias("uid_reason"))
+    actual <- pl$concat(actual, keyed$filter(pl$col("uid_reason")$eq(repeats$aliases_reason))$
+                          join(ruled, on = shared, how = "semi", nulls_equal = TRUE))
+  } else {
+    expected <- ruled$with_columns(pl$lit("badge_date")$alias("uid_reason"))
+  }
+  mismatch <- collect_list(pl$concat(
+    expected$with_columns(pl$lit(1L)$alias(".side")),
+    actual$select(!!!shared, "uid_reason", pl$lit(-1L)$alias(".side")),
+    how = "vertical"
+  )$group_by(!!!shared, "uid_reason")$agg(pl$col(".side")$sum())$
     select(pl$col(".side")$abs()$sum()$alias("n")))$n
   keyed_rows <- count_rows(keyed)
   # Disagreements beyond the share that the floor allows.
@@ -645,8 +827,10 @@ check_consumer <- function(s, root, officer_path, badge_path) {
   checks <- data.frame(
     table = keyed_path,
     check = c(
-      paste("`uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves",
-            "from the raw stage, with its `uid`"),
+      paste0("`uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves ",
+             "from the raw stage, with its `uid`",
+             if (merged) paste0(", and `", repeats$aliases_reason, "` where the keyed stage merges ",
+                                "such a row with a row resolved by name")),
       sprintf(paste("on rows resolved by name, the star + date rule returns the name-key `uid` on at",
                     "least %s of the rows where it returns one officer (violations: disagreements",
                     "beyond %s)"), share, sprintf("%g%%", 100 * (1 - floor)))
@@ -686,31 +870,37 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' `match_statuses`, and those that carry an AID. `removed` has, for each
 #' source declared distinct, a vector of its importer's rows (`source`), the
 #' rows removed as exact repeats at the `raw` and `keyed` stages, and the rows
-#' collapsed as `variants` at the raw stage, as `repeats$tally()` returns. `officer_labels` are the labels that the
-#' lookup's `sources` may hold in place of source names. `badge_path` is the
-#' badge history, checked when a source declares badge evidence or a badge
-#' consumer. Returns the `checks` (one row per check, with the rows checked
-#' and the violations, NA for a missing column), the `facts` of each table,
-#' the counts of `officers` by supporting sources and the `badge` facts.
+#' collapsed as `variants` at the raw stage and as `keyed_variants` at the
+#' keyed stage, as `repeats$tally()` returns. `officer_labels` are the labels
+#' that the lookup's `sources` may hold in place of source names. `badge_path`
+#' is the badge history, checked when a source declares badge evidence or a
+#' badge consumer, and `tie_path` the tied candidates, checked when a source
+#' is an event source. Returns the `checks` (one row per check, with the rows
+#' checked and the violations, NA for a missing column), the `facts` of each
+#' table, the counts of `officers` by supporting sources, the `badge` facts
+#' and the facts of the sources that declare `actions`.
 #' @export
 check <- function(sources = spec$sources(), officer_path = "private/officer.parquet",
                   officer_unique = spec$officer_unique(),
                   officer_labels = spec$officer_labels(), root = ".",
                   window = window_us, statuses = match_statuses,
                   matched = matched_statuses, removed = list(),
-                  badge_path = spec$badge_path()) {
+                  badge_path = spec$badge_path(), tie_path = spec$tie_path()) {
   sources <- spec$check_sources(sources)
+  tallied <- c("source", "raw", "variants", "keyed", "keyed_variants")
   for (s in sources) {
     counts <- removed[[s$name]]
-    if (isTRUE(s$distinct) && !all(c("source", "raw", "variants", "keyed") %in% names(counts))) {
+    if (isTRUE(s$distinct) && !all(tallied %in% names(counts))) {
       stop("The rows removed from distinct source ", s$name, " are not given.", call. = FALSE)
     }
   }
   officer_uids <- pl$scan_parquet(file.path(root, officer_path))$
     select("uid")$drop_nulls()$unique()
   shift_sources <- Filter(function(s) isTRUE(s$shift), sources)
+  event_sources <- Filter(function(s) isTRUE(s$event), sources)
   shifts <- NULL
-  if (any(vapply(sources, function(s) isTRUE(s$event), logical(1)))) {
+  ties <- NULL
+  if (length(event_sources)) {
     if (length(shift_sources) != 1L) stop("Event links need exactly one source with a shift stage.")
     path <- spec$stage_path(shift_sources[[1L]], "shift")
     shifts <- list(path = path, frame = pl$scan_parquet(file.path(root, path))$
@@ -724,6 +914,7 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
       ),
       officers = eligible_shifts(file.path(root, path))$select("uid")$unique()$
         with_columns(pl$lit(TRUE)$alias(".shift_officer")))
+    ties <- list(path = tie_path, frame = pl$scan_parquet(file.path(root, tie_path)))
   }
 
   checks <- list()
@@ -735,18 +926,31 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
       kept <- stage != "shift"
       entry <- list(
         path = spec$stage_path(s, stage), stage = stage,
-        id = if (kept) s$id, unique = if (kept) s$unique, distinct = distinct && kept,
+        id = if (kept) s$id, unique = spec$unique_key(s, stage), resolved = spec$resolved_key(s$unique),
+        distinct = distinct && kept,
         removed = if (distinct && stage %in% c("raw", "keyed")) removed[[s$name]][[stage]],
-        vary = if (distinct && stage == "raw") s$vary,
-        variants = if (distinct && stage == "raw" && length(s$vary)) removed[[s$name]][["variants"]]
+        vary = if (distinct) { if (stage == "raw") s$vary else s$keyed_vary },
+        variants = if (distinct && stage == "raw" && length(s$vary)) {
+          removed[[s$name]][["variants"]]
+        } else if (distinct && stage == "keyed") {
+          removed[[s$name]][["keyed_variants"]]
+        }
       )
-      result <- check_table(entry, root, officer_uids, shifts, window, statuses, matched)
+      result <- check_table(entry, root, officer_uids, shifts, window, statuses, matched, ties)
       checks[[length(checks) + 1L]] <- result$checks
       facts[[length(facts) + 1L]] <- result$facts
       rows[entry$path] <- result$facts$rows
     }
     checks[[length(checks) + 1L]] <- check_rows(s, root, rows, removed[[s$name]])
   }
+  if (length(event_sources)) {
+    tie <- check_tie(tie_path, root, vapply(event_sources, function(s) spec$stage_path(s, "event"), ""),
+                     shifts$path, officer_uids, window, statuses)
+    checks[[length(checks) + 1L]] <- tie$checks
+    facts[[length(facts) + 1L]] <- tie$facts
+  }
+  actions <- do.call(rbind, lapply(Filter(function(s) length(s$actions) > 0L, sources), count_actions,
+                                   root = root))
   badge_facts <- NULL
   if (any(vapply(sources, spec$badge_roster, logical(1)))) {
     history <- check_badge(badge_path, root, sources, officer_uids)
@@ -768,7 +972,7 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
   supported <- check_officer_sources(officer_path, root, sources, officer_labels)
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
-       officers = supported$facts, badge = badge_facts)
+       officers = supported$facts, badge = badge_facts, actions = actions)
 }
 
 # ---------------------------------------------------------------------------
@@ -825,8 +1029,11 @@ report <- function(result) {
     "Repeats removed count the rows that the stage of a source declared `distinct` dropped:",
     "repeated source rows in the raw stage and repeated rows with a non-null `uid` in the",
     "keyed stage. Variants collapsed count the further rows that the raw stage merged into a",
-    "row identical in every column outside the source's `vary` columns, which keep their value",
-    "where the copies agree and are null where they disagree.",
+    "row identical in every column outside the source's `vary` columns, and that the keyed",
+    "stage merged into a row with the same non-null `uid` identical in every column outside",
+    "`uid_reason` and the source's `keyed_vary` columns. Those columns keep their value where",
+    "the copies agree and are null where they disagree, and `uid_reason` keeps its value where",
+    "the copies agree and is `officer_aliases` where they differ.",
     "",
     paste("| table | rows | distinct identifiers | null uid | null aid | fully duplicate rows |",
           "repeats removed | variants collapsed |"),
@@ -848,6 +1055,20 @@ report <- function(result) {
       "| fact | count |",
       "|---|---:|",
       sprintf("| %s | %s |", result$officers$fact, number(result$officers$count))
+    ),
+    if (!is.null(result$actions)) c(
+      "",
+      "## Several rows per event",
+      "",
+      "A source that declares `actions` in `proc/spec.R` has one row per item of an event, such as",
+      "each reported action of a use-of-force report, and no unique key. These facts count the",
+      "identifiers with more than one `uid`, and those whose rows disagree in a column outside",
+      "the action columns and the linkage columns, `uid` and those that follow from it, with null",
+      "counting as a value.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$actions$fact, result$actions$value)
     ),
     if (!is.null(result$badge)) c(
       "",

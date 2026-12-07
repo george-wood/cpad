@@ -91,6 +91,9 @@ test_that("every stage of every source declares a sort key", {
                  vapply(spec$stages(star), function(stage) spec$stage_path(star, stage), ""))
   expect_identical(spec$badge_order(), c("star", "dt_start", "uid"))
   expect_true(all(spec$badge_order() %in% spec$badge_unique()))
+  # The tied candidates are sorted by their unique key.
+  expect_identical(spec$tie_order(), c("uid", "dt", "aid"))
+  expect_identical(spec$tie_unique(), spec$tie_order())
   expect_error(spec$stage_path(assignment, "other"), "unknown stage")
 })
 

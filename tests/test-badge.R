@@ -1,6 +1,7 @@
 options(box.path = normalizePath(if (file.exists("proc/badge.R")) "." else ".."))
 box::use(
-  polars[as_polars_df, as_polars_series, pl], proc/badge, proc/integrity, proc/spec, proc/uid,
+  polars[as_polars_df, as_polars_series, pl], proc/badge, proc/integrity, proc/repeats, proc/spec,
+  proc/uid,
   testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
 )
 
@@ -452,6 +453,76 @@ test_that("a wrong overlap flag, a missing row or a changed badge_date row fails
                          then(pl$lit(id16(4)))$otherwise(pl$col("uid"))$alias("uid"))
   })
   expect_identical(badge_failures(root3), settled)
+})
+
+# The consumer declared distinct with a varying `star`, its raw rows edited
+# by `f`, and its keyed stage merged as `_targets.R` merges it.
+merging <- check_sources
+merging[[1L]]$distinct <- TRUE
+merging[[1L]]$keyed_vary <- "star"
+
+merged_db <- function(f) {
+  root <- badge_db()
+  consumer <- merging[[1L]]
+  edit(root, spec$stage_path(consumer, "raw"), f)
+  raw <- file.path(root, spec$stage_path(consumer, "raw"))
+  join <- uid$join(raw, consumer$on, officer_path = file.path(root, "private/officer.parquet"),
+                   badge_path = file.path(root, spec$badge_path()), badge_dates = "date")
+  write(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root,
+        spec$stage_path(consumer, "keyed"))
+  list(root = root,
+       removed = list(consumer = repeats$tally(pl$scan_parquet(raw), join, keyed_vary = "star")))
+}
+
+merged_failures <- function(db) {
+  checks <- integrity$check(merging, root = db$root, removed = db$removed)$checks
+  bad <- is.na(checks$failed) | checks$failed != 0
+  paste(checks$table[bad], checks$check[bad], sep = ": ")
+}
+
+test_that("a row the rule resolves keeps badge_date through a keyed merge unless a named row joins it", {
+  settled <- paste("db/consumer.parquet: `uid_reason` is `badge_date` exactly on the rows that the star +",
+                   "date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the",
+                   "keyed stage merges such a row with a row resolved by name")
+  reason <- function(root, id) {
+    frame <- pl$read_parquet(file.path(root, "db/consumer.parquet"))$
+      filter(pl$col("consumer_id")$eq(id))
+    as.data.frame(frame$select("uid", "uid_reason", "star"))
+  }
+  # r16, resolved by name to u1, becomes a second listing of r01, which the
+  # rule resolves to u1: the merged row is officer_aliases, with no star.
+  named <- merged_db(function(frame) {
+    frame$with_columns(pl$when(pl$col("consumer_id")$eq("r16"))$then(pl$lit("r01"))$
+                         otherwise(pl$col("consumer_id"))$alias("consumer_id"))
+  })
+  on.exit(unlink(named$root, recursive = TRUE))
+  expect_equal(named$removed$consumer[["keyed_variants"]], 1)
+  expect_identical(reason(named$root, "r01"),
+                   data.frame(uid = id16(1), uid_reason = "officer_aliases", star = NA_character_))
+  expect_identical(merged_failures(named), character())
+  edit(named$root, "db/consumer.parquet", function(frame) {
+    frame$with_columns(pl$when(pl$col("consumer_id")$eq("r01"))$then(pl$lit("badge_date"))$
+                         otherwise(pl$col("uid_reason"))$alias("uid_reason"))
+  })
+  expect_identical(merged_failures(named), settled)
+
+  # A second listing of r01 under another unknown name and the same star,
+  # which the rule also resolves to u1: one badge_date row.
+  ruled <- merged_db(function(frame) {
+    copy <- frame$filter(pl$col("consumer_id")$eq("r01"))$
+      with_columns(pl$lit("Y")$alias("first_name"), pl$lit("100")$alias("star"))
+    pl$concat(frame, copy)
+  })
+  on.exit(unlink(ruled$root, recursive = TRUE), add = TRUE)
+  expect_equal(ruled$removed$consumer[["keyed_variants"]], 1)
+  expect_identical(reason(ruled$root, "r01"),
+                   data.frame(uid = id16(1), uid_reason = "badge_date", star = NA_character_))
+  expect_identical(merged_failures(ruled), character())
+  edit(ruled$root, "db/consumer.parquet", function(frame) {
+    frame$with_columns(pl$when(pl$col("consumer_id")$eq("r01"))$then(pl$lit("officer_aliases"))$
+                         otherwise(pl$col("uid_reason"))$alias("uid_reason"))
+  })
+  expect_identical(merged_failures(ruled), settled)
 })
 
 test_that("precision below the consumer's floor fails validation", {

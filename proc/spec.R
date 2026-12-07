@@ -5,8 +5,9 @@
 #' key columns, whether it gets an event (AID) or shift stage, whether
 #' exact repeats are dropped, whether it lists personnel, where each of its
 #' stage outputs lives on disk, the row order of each output file, each
-#' source's identifier and unique key, and the sources that feed the badge
-#' history or take the star + date fallback.
+#' source's identifier and unique key, the sources that feed the badge
+#' history or take the star + date fallback, and the table of tied shift
+#' candidates.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -31,14 +32,20 @@ box::use(
 #'   distinct logical, optional (default FALSE). Whether exact repeats are
 #'            dropped (`proc/repeats.R`). The raw stage keeps one copy of
 #'            each set of source rows that are identical in every column.
-#'            The keyed stage keeps one copy of each set of identical rows
-#'            with a non-null `uid`, before AID linkage. Rows with a null
-#'            `uid` are all kept.
+#'            The keyed stage, before AID linkage, makes one row of each set
+#'            of rows with a non-null `uid` that are identical in every
+#'            column other than `uid_reason` and `keyed_vary`. Its
+#'            `uid_reason` is theirs where they agree and `officer_aliases`
+#'            where they differ. Rows with a null `uid` are all kept.
 #'   vary     character, optional. For a distinct source, columns in which
 #'            otherwise identical source rows may differ. The raw stage
 #'            collapses such rows to one row, whose `vary` columns keep
 #'            their value where all copies agree and are null where they
 #'            disagree.
+#'   keyed_vary character, optional. For a distinct source, columns in which
+#'            otherwise identical rows with one non-null `uid` may differ
+#'            at the keyed stage, besides `uid_reason`. They keep their value
+#'            where all copies agree and are null where they disagree.
 #'   order    character vector. Leading sort key of the final table.
 #'   stages   named list, optional. Leading sort keys of intermediate stage
 #'            files ("raw", "keyed") that differ from `order`, usually
@@ -50,7 +57,9 @@ box::use(
 #'            keep the source's rows. Several rows can share one value.
 #'   unique   character, optional. Columns that are unique together in the
 #'            raw, keyed and event stages, with nulls comparing equal.
-#'            Declared only where it holds.
+#'            Declared only where it holds. A key with `uid` holds among the
+#'            rows with a non-null `uid`, in the stages after the UID join
+#'            (`unique_key()`).
 #'   personnel logical, optional (default FALSE). Whether the source lists
 #'            department personnel: assignment records or the roster.
 #'            `validation.md` counts the officers in these sources and the
@@ -77,22 +86,32 @@ box::use(
 #'            the rule returns one officer, on which that officer is the
 #'            name-key `uid`. `validation.md` fails the build below it. A
 #'            source cannot be both badge evidence and a badge consumer.
+#'   actions  character, optional. Columns that describe one item of an event
+#'            when the source has a row per item: for force, one per
+#'            reported action. `validation.md` counts the identifiers with
+#'            more than one `uid` and those whose rows disagree outside these
+#'            columns and the linkage columns.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
-#' checks `id`, `unique`, `distinct` and `vary` in the built files.
-#' `check_sources()` checks the badge fields.
+#' checks `id`, `unique`, `distinct`, `vary` and `keyed_vary` in the built
+#' files. `check_sources()` checks the badge fields.
 #' @export
 sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
   # Arrest, force, stop and warrant have several rows per identifier, and
-  # arrest and warrant also per identifier and role, so they declare no
-  # unique key. The event sources drop exact repeats. Stop also collapses an
-  # officer listed on one card in one role with two star numbers, which
-  # makes it unique by identifier and role. Assignment keeps every released
-  # record in `assignment_source_rows` instead.
+  # arrest and warrant also per identifier and role. The event sources and
+  # warrant drop exact repeats. Stop also collapses an officer listed on one
+  # card in one role with two star numbers, which makes it unique by
+  # identifier and role. An officer listed twice in one role on an arrest or
+  # a warrant becomes one row at the keyed stage, which makes them unique by
+  # identifier, role and `uid` among the rows with a `uid`. Force has a row
+  # per reported action, and some reports have two UIDs, so it declares no
+  # unique key. Assignment keeps every released record in
+  # `assignment_source_rows` instead.
   check_sources(list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
-         order = c("dt", "arrest_id", "role"), id = "arrest_id"),
+         keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
+         unique = c("arrest_id", "role", "uid")),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
          personnel = TRUE, order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
@@ -109,7 +128,8 @@ sources <- function() {
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
          unique = c("contact_id", "role")),
     list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
-         event = TRUE, distinct = TRUE, order = c("dt", "force_id"), id = "force_id"),
+         event = TRUE, distinct = TRUE, order = c("dt", "force_id"), id = "force_id",
+         actions = c("person", "resistance_type", "action", "description")),
     list(name = "military", key = "regular", on = k, event = FALSE,
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE, personnel = TRUE,
@@ -132,7 +152,9 @@ sources <- function() {
     list(
       name = "warrant", key = "regular",
       on = c("first_name", "middle_initial", "last_name", "appointed_year", "yob"),
-      event = FALSE, order = c("date", "warrant_id", "role"), id = "warrant_id",
+      event = FALSE, distinct = TRUE, keyed_vary = c("star", "unit", "beat_assignment"),
+      order = c("date", "warrant_id", "role"), id = "warrant_id",
+      unique = c("warrant_id", "role", "uid"),
       badge_consumer = list(dates = "date", floor = 0.995)
     )
   ))
@@ -211,6 +233,20 @@ badge_unique <- function() c("star", "dt_start", "uid", "badge_source", "dt_end"
 #' @export
 badge_roster <- function(s) identical(s$badge_evidence$kind, "roster")
 
+#' Path of the tied candidates: for each officer-time pair of the event
+#' sources whose best-ranked shifts are two or more distinct AIDs, one row per
+#' candidate AID (`aid$ties()`).
+#' @export
+tie_path <- function() "db/tie.parquet"
+
+#' Leading sort key of the tied candidates.
+#' @export
+tie_order <- function() c("uid", "dt", "aid")
+
+#' Unique key of the tied candidates.
+#' @export
+tie_unique <- function() c("uid", "dt", "aid")
+
 #' Leading sort key of `private/officer.parquet`, one row per officer alias.
 #' @export
 officer_order <- function() officer$key()
@@ -276,6 +312,22 @@ stage_path <- function(s, stage) {
 sort_key <- function(s, stage) {
   final <- identical(stage_path(s, stage), final_path(s$name))
   if (final || is.null(s$stages[[stage]])) s$order else s$stages[[stage]]
+}
+
+#' Whether a source's unique key holds only among the rows with a non-null
+#' `uid`: a key that contains `uid`. The keys of the badge history, the tied
+#' candidates and the officer lookup hold on every row.
+#' @export
+resolved_key <- function(key) "uid" %in% key
+
+#' Unique key of a source at one stage, or NULL. The key holds in the stages
+#' that keep the source's rows, not in a shift stage, which has one row per
+#' non-null `aid`. A key with `uid` holds among the rows with a non-null
+#' `uid`, so it applies from the keyed stage on.
+#' @export
+unique_key <- function(s, stage) {
+  if (identical(stage, "shift") || (identical(stage, "raw") && resolved_key(s$unique))) NULL
+  else s$unique
 }
 
 #' Look up a single source spec by name. Errors if unknown.

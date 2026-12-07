@@ -317,3 +317,69 @@ test_that("events of officers without an eligible shift have no assignment recor
   expect_identical(names(linked), c("id", "uid", "dt", "aid", "aid_candidate_count", "strict",
                                     "aid_match_status"))
 })
+
+test_that("tied events list their best-ranked candidate shifts, each pair once", {
+  paths <- shift_sample(c(
+    # 1 Jan: two shifts with the same start and end in different units.
+    sample_row(star = "001", unit = "1", date = "01-Jan-2020"),
+    sample_row(star = "002", unit = "2", date = "01-Jan-2020"),
+    # 2 Jan: two overlapping shifts.
+    sample_row(star = "003", unit = "1", start = "0800", end = "1600", date = "02-Jan-2020"),
+    sample_row(star = "004", unit = "2", start = "1000", end = "1800", date = "02-Jan-2020"),
+    # 3 Jan: one interval twice, but only one shift is present for duty.
+    sample_row(star = "005", unit = "1", date = "03-Jan-2020"),
+    sample_row(star = "006", unit = "2", date = "03-Jan-2020", duty = "False"),
+    # 4 Jan: three units with one interval.
+    sample_row(star = "007", unit = "1", date = "04-Jan-2020"),
+    sample_row(star = "008", unit = "2", date = "04-Jan-2020"),
+    sample_row(star = "009", unit = "3", date = "04-Jan-2020"),
+    # 5 Jan: a gap between two shifts.
+    sample_row(star = "010", unit = "1", start = "0600", end = "1000", date = "05-Jan-2020"),
+    sample_row(star = "011", unit = "2", start = "1200", end = "1600", date = "05-Jan-2020")
+  ))
+  times <- as.POSIXct(c(
+    # Inside both identical shifts, inside both overlapping shifts, and inside
+    # only the later of them.
+    "2020-01-01 12:00:00", "2020-01-02 12:00:00", "2020-01-02 17:00:00",
+    # The duty class breaks the tie. A three-way tie. One hour after one shift
+    # ends and one hour before the next starts.
+    "2020-01-03 12:00:00", "2020-01-04 12:00:00", "2020-01-05 11:00:00"
+  ), tz = "UTC")
+  first <- tempfile(fileext = ".parquet")
+  second <- tempfile(fileext = ".parquet")
+  on.exit(unlink(c(first, second)))
+  pl$DataFrame(id = 1:6, uid = "x", dt = times)$write_parquet(first)
+  # Another event source with two of the tied pairs, one of them twice, and a
+  # pair of an unresolved officer.
+  pl$DataFrame(id = 1:4, uid = c("x", "x", "x", NA), dt = times[c(1, 5, 5, 1)])$write_parquet(second)
+
+  linked <- collect_data(aid$join_asof(first, assignment_path = paths$final)$sort("id"))
+  expect_identical(linked$aid_match_status, c(
+    "ambiguous_assignment", "ambiguous_assignment", "matched_strict", "matched_strict",
+    "ambiguous_assignment", "ambiguous_assignment"
+  ))
+  expect_equal(linked$aid_candidate_count, c(2, 2, 1, 1, 3, 2))
+
+  ties <- aid$ties(c(first, second), assignment_path = paths$final)
+  expect_identical(names(ties$collect_schema()), c("uid", "dt", "aid"))
+  tied <- collect_data(ties$sort("uid", "dt", "aid"))
+  badge_aid <- stats::setNames(collect_data(pl$scan_parquet(paths$keyed)$select("star", "aid"))$aid,
+                               collect_data(pl$scan_parquet(paths$keyed)$select("star"))$star)
+  expected <- data.frame(
+    dt = times[c(1, 1, 2, 2, 5, 5, 5, 6, 6)],
+    aid = unname(badge_aid[c("001", "002", "003", "004", "007", "008", "009", "010", "011")])
+  )
+  expected <- expected[order(expected$dt, expected$aid), ]
+  expect_identical(nrow(tied), 9L)
+  expect_identical(anyDuplicated(tied), 0L)
+  expect_true(all(tied$uid == "x"))
+  expect_equal(as.numeric(tied$dt), as.numeric(expected$dt))
+  expect_identical(tied$aid, expected$aid)
+  # Each tied event has as many candidates as its `aid_candidate_count`.
+  per_pair <- table(as.numeric(tied$dt))
+  ambiguous <- linked[linked$aid_match_status == "ambiguous_assignment", ]
+  expect_equal(as.vector(per_pair[as.character(as.numeric(ambiguous$dt))]), ambiguous$aid_candidate_count)
+  # One source alone gives the same candidates for its pairs.
+  alone <- collect_data(aid$ties(second, assignment_path = paths$final)$sort("uid", "dt", "aid"))
+  expect_identical(alone$aid, expected$aid[as.numeric(expected$dt) %in% as.numeric(times[c(1, 5)])])
+})

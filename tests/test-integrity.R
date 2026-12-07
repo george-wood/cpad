@@ -6,9 +6,9 @@ box::use(
 
 # A small database with one shift source, one event source that drops exact
 # repeats and one source without a UID join, laid out by `proc/spec.R` under
-# a temporary root. `removed` gives the event source's importer rows and the
-# rows its raw and keyed stages dropped or collapsed, as `repeats$tally()`
-# returns them.
+# a temporary root, with tied candidates and no tied event. `removed` gives
+# the event source's importer rows and the rows its raw and keyed stages
+# dropped or collapsed, as `repeats$tally()` returns them.
 sources <- list(
   list(name = "assignment", key = "regular", event = FALSE, shift = TRUE, personnel = TRUE,
        id = "assignment_row_id", unique = "assignment_row_id"),
@@ -16,7 +16,7 @@ sources <- list(
        unique = c("contact_id", "role")),
   list(name = "beat", key = "none", event = FALSE)
 )
-removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0))
+removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0, keyed_variants = 0))
 
 uid <- function(i) sprintf("%016x", i)
 aid24 <- function(i) sprintf("%024x", i)
@@ -72,9 +72,11 @@ tables <- function() {
     "db/stages/keyed/contact.parquet" = keyed_contact,
     "db/contact.parquet" = keyed_contact$with_columns(
       pl$Series("aid", c(aid24(1), aid24(2), NA, NA)),
+      pl$Series("aid_candidate_count", c(1, 1, 0, 0)),
       pl$Series("aid_match_status", c("matched_strict", "matched_loose", "unresolved_uid",
                                       "no_eligible_assignment"))
     ),
+    "db/tie.parquet" = naive(pl$DataFrame(uid = character(), dt = at(character()), aid = character()), "dt"),
     "db/beat.parquet" = pl$DataFrame(beat = c("11", "11"), unit = c("1", "1"))
   )
 }
@@ -365,7 +367,8 @@ test_that("a repeated declared key fails, with nulls comparing equal", {
 })
 
 row_count <- paste("contact stages: row count is equal at the raw, keyed and event stages,",
-                   "net of the repeats with a non-null `uid` removed at the keyed stage")
+                   "net of the rows with a non-null `uid` that the keyed stage removed as exact repeats",
+                   "or collapsed as variants")
 importer_rows <- "contact stages: the raw stage has the importer's rows less the exact repeats removed"
 
 test_that("a stage that adds rows fails the row count check", {
@@ -382,7 +385,7 @@ test_that("the rows removed as exact repeats reconcile the stage row counts", {
   # stage dropped the last row and the event stage kept the keyed rows.
   dropped <- function(frame) frame$head(3L)
   edits <- list("db/stages/keyed/contact.parquet" = dropped, "db/contact.parquet" = dropped)
-  counts <- list(contact = c(source = 5, raw = 1, variants = 0, keyed = 1))
+  counts <- list(contact = c(source = 5, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
   root <- fixture(edits)
   on.exit(unlink(root, recursive = TRUE))
   result <- run(root, counts = counts)
@@ -390,16 +393,23 @@ test_that("the rows removed as exact repeats reconcile the stage row counts", {
   facts <- result$facts
   expect_equal(facts$removed[grepl("contact", facts$table)], c(1, 1, NA))
   expect_true(all(is.na(facts$removed[!grepl("contact", facts$table)])))
-  expect_true(all(is.na(facts$variants)))
+  # The keyed stage reports the rows it collapsed as variants, here none.
+  expect_equal(facts$variants[grepl("contact", facts$table)], c(NA, 0, NA))
+  expect_true(all(is.na(facts$variants[!grepl("contact", facts$table)])))
   out <- file.path(root, "validation.md")
   utils::capture.output(integrity$validate(out, sources = sources, root = root, removed = counts))
-  expect_true("| db/stages/keyed/contact.parquet | 3 | 2 | 1 | — | 0 | 1 | — |" %in% readLines(out))
+  expect_true("| db/stages/keyed/contact.parquet | 3 | 2 | 1 | — | 0 | 1 | 0 |" %in% readLines(out))
+  # The row the keyed stage dropped can also be a variant it collapsed.
+  collapsed <- list(contact = c(source = 5, raw = 1, variants = 0, keyed = 0, keyed_variants = 1))
+  result <- run(root, counts = collapsed)
+  expect_identical(failures(result), character())
+  expect_equal(result$facts$variants[grepl("contact", result$facts$table)], c(NA, 1, NA))
 
   # Unaccounted rows fail the exact count checks, which never loosen to bounds.
   expect_failures(edits, row_count,
-                  counts = list(contact = c(source = 5, raw = 1, variants = 0, keyed = 0)))
+                  counts = list(contact = c(source = 5, raw = 1, variants = 0, keyed = 0, keyed_variants = 0)))
   expect_failures(edits, importer_rows,
-                  counts = list(contact = c(source = 4, raw = 1, variants = 0, keyed = 1)))
+                  counts = list(contact = c(source = 4, raw = 1, variants = 0, keyed = 1, keyed_variants = 0)))
   expect_error(run(root, counts = list()), "rows removed from distinct source contact are not given")
 })
 
@@ -411,12 +421,16 @@ test_that("an exact repeat fails in the raw stage and, with a non-null uid, in l
   expect_failures(
     list("db/stages/raw/contact.parquet" = repeated(1L)),
     "db/stages/raw/contact.parquet: no row repeats another row in every column",
-    specs = keyless, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1))
+    specs = keyless, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1, keyed_variants = 0))
   )
   expect_failures(
     list("db/stages/keyed/contact.parquet" = repeated(1L), "db/contact.parquet" = repeated(1L)),
     c("db/stages/keyed/contact.parquet: no row with a non-null `uid` repeats another row in every column",
       "db/contact.parquet: no row with a non-null `uid` repeats another row in every column",
+      paste("db/stages/keyed/contact.parquet: no two rows with a non-null `uid` agree in every",
+            "column other than `uid_reason`"),
+      paste("db/contact.parquet: no two rows with a non-null `uid` agree in every column other",
+            "than `uid_reason`"),
       row_count),
     specs = keyless
   )
@@ -435,18 +449,18 @@ test_that("raw rows that agree outside the vary columns fail, and collapsed vari
   varying[[2L]]$vary <- "last_name"
   # The importer read six rows. The raw stage dropped one exact repeat and
   # collapsed one row into another that differed only in `last_name`.
-  counts <- list(contact = c(source = 6, raw = 1, variants = 1, keyed = 0))
+  counts <- list(contact = c(source = 6, raw = 1, variants = 1, keyed = 0, keyed_variants = 0))
   root <- fixture()
   on.exit(unlink(root, recursive = TRUE))
   result <- run(root, specs = varying, counts = counts)
   expect_identical(failures(result), character())
   facts <- result$facts
-  expect_equal(facts$variants[grepl("contact", facts$table)], c(1, NA, NA))
+  expect_equal(facts$variants[grepl("contact", facts$table)], c(1, 0, NA))
   collapsed <- paste("contact stages: the raw stage has the importer's rows less the exact repeats",
                      "removed and the rows collapsed as `last_name` variants")
   expect_true(collapsed %in% paste(result$checks$table, result$checks$check, sep = ": "))
   expect_failures(list(), collapsed, specs = varying,
-                  counts = list(contact = c(source = 6, raw = 1, variants = 0, keyed = 0)))
+                  counts = list(contact = c(source = 6, raw = 1, variants = 0, keyed = 0, keyed_variants = 0)))
 
   # Without a unique key, a raw row that differs from another only in
   # `last_name` fails on its own.
@@ -456,7 +470,7 @@ test_that("raw rows that agree outside the vary columns fail, and collapsed vari
       pl$concat(frame, set_value("last_name", 1L, "OTHER")(frame$head(1L)))
     }),
     "db/stages/raw/contact.parquet: no two rows agree in every column other than `last_name`",
-    specs = varying, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1))
+    specs = varying, counts = list(contact = c(source = 5, raw = 0, variants = 0, keyed = 1, keyed_variants = 0))
   )
 })
 
@@ -479,4 +493,160 @@ test_that("the manifest lists raw inputs and outputs sorted by path with digests
   expect_identical(vapply(fields[-1L], `[[`, "", 4L), c("3", "", ""))
   expect_identical(fields[[3L]][[3L]], as.character(file.size("raw/a.csv")))
   expect_identical(fields[[3L]][[5L]], digest::digest("raw/a.csv", algo = "sha256", file = TRUE))
+})
+
+# A tied event: officer 1 has two shifts with one interval on 1 March, which
+# both contain the fourth contact row, and the tied candidates list them.
+# `tie` sets the candidates.
+march <- function(time) at(paste("2020-03-01", time))
+tied_shifts <- function() {
+  naive(pl$DataFrame(
+    assignment_row_id = aid24(105:106), star = c("5", "6"),
+    dt_start = march("08:00:00"), dt_end = march("16:00:00"),
+    uid = uid(1), uid_status = "resolved", uid_reason = "officer_profile",
+    aid = aid24(3:4), present_for_duty = TRUE
+  ), c("dt_start", "dt_end"))
+}
+candidates <- function(aids, uids = uid(1), dt = march("12:00:00")) {
+  function(frame) naive(pl$DataFrame(uid = uids, dt = dt, aid = aids), "dt")
+}
+tied <- function(tie = candidates(aid24(3:4))) {
+  added <- function(extra) function(frame) pl$concat(frame, extra$select(!!!names(frame)))
+  list(
+    "db/stages/raw/assignment.parquet" = added(tied_shifts()$with_columns(pl$lit("ONE")$alias("last_name"))),
+    "db/stages/keyed/assignment.parquet" = added(tied_shifts()),
+    "db/assignment.parquet" = added(tied_shifts()),
+    "db/contact.parquet" = function(frame) {
+      set_value("aid_candidate_count", 4L, 2)(set_value("aid_match_status", 4L, "ambiguous_assignment")(frame))
+    },
+    "db/tie.parquet" = tie
+  )
+}
+tie_count <- paste("db/contact.parquet: every ambiguous_assignment row has `aid_candidate_count` rows in",
+                   "db/tie.parquet for its `uid` and `dt`")
+tie_pair <- paste("db/tie.parquet: every (`uid`, `dt`) pair is the `uid` and `dt` of an ambiguous_assignment",
+                  "row in an event table")
+tie_shift <- paste("db/tie.parquet: every `aid` is an eligible shift in db/assignment.parquet with the row's",
+                   "`uid`, and `dt` is inside its linkage window (1 h before the shift start to 3 h after its end)")
+
+test_that("the tied candidates of each tied event pass, and each tie check fails on a doctored table", {
+  root <- fixture(tied())
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root)
+  expect_identical(failures(result), character())
+  checks <- result$checks
+  checked <- function(check) checks$checked[paste(checks$table, checks$check, sep = ": ") == check]
+  expect_equal(c(checked(tie_count), checked(tie_pair), checked(tie_shift)), c(1, 1, 2))
+  expect_equal(result$facts$rows[result$facts$table == "db/tie.parquet"], 2)
+
+  # A missing candidate, or a candidate count that the table does not match.
+  expect_failures(tied(candidates(aid24(3))), tie_count)
+  wrong <- tied()
+  wrong[["db/contact.parquet"]] <- function(frame) set_value("aid_candidate_count", 4L, 3)(tied()[["db/contact.parquet"]](frame))
+  expect_failures(wrong, tie_count)
+  # A pair whose events are not tied: the second contact row links to its shift.
+  expect_failures(tied(candidates(aid24(c(3, 4, 2)), uid(c(1, 1, 2)),
+                                  c(march("12:00:00"), march("12:00:00"), at("2020-01-02 06:30:00")))),
+                  tie_pair)
+  # Another officer's shift, and a shift of the officer far from the event.
+  expect_failures(tied(candidates(aid24(c(3, 2)))), tie_shift)
+  expect_failures(tied(candidates(aid24(c(3, 1)))), tie_shift)
+  # A repeated candidate, and a null one.
+  expect_failures(tied(candidates(aid24(c(3, 4, 4)))),
+                  c("db/tie.parquet: unique key (uid, dt, aid) holds", tie_count))
+  expect_failures(tied(candidates(c(aid24(3), NA))),
+                  c("db/tie.parquet: `uid`, `dt` and `aid` are never null",
+                    "db/tie.parquet: `aid` is null exactly when `uid` is null", tie_shift))
+})
+
+agree_check <- function(path, columns = "`uid_reason`") {
+  sprintf("%s: no two rows with a non-null `uid` agree in every column other than %s", path, columns)
+}
+
+test_that("after the raw stage, rows of one uid that agree outside uid_reason and keyed_vary fail", {
+  keyless <- sources
+  keyless[[2L]]$unique <- NULL
+  keyed <- "db/stages/keyed/contact.parquet"
+  event <- "db/contact.parquet"
+  # The first row again, with another `uid_reason`.
+  reason <- function(frame) pl$concat(frame, set_value("uid_reason", 1L, "clear_employee")(frame$head(1L)))
+  expect_failures(setNames(list(reason, reason), c(keyed, event)),
+                  c(agree_check(keyed), agree_check(event), row_count), specs = keyless)
+  # The first row again in another role: with `role` in `keyed_vary`, it agrees
+  # in every other column. Without, only the row count fails.
+  role <- function(frame) pl$concat(frame, set_value("role", 1L, "z")(frame$head(1L)))
+  varying <- keyless
+  varying[[2L]]$keyed_vary <- "role"
+  expect_failures(setNames(list(role, role), c(keyed, event)),
+                  c(agree_check(keyed, "`uid_reason` and `role`"),
+                    agree_check(event, "`uid_reason` and `role`"), row_count), specs = varying)
+  expect_failures(setNames(list(role, role), c(keyed, event)), row_count, specs = keyless)
+  # Rows with a null uid are never compared.
+  unresolved <- function(frame) pl$concat(frame, set_value("uid_reason", 1L, "incomplete_officer_key")(frame$slice(2L, 1L)))
+  expect_failures(setNames(list(unresolved, unresolved), c(keyed, event)), row_count, specs = varying)
+})
+
+test_that("a unique key with uid holds among the rows with a uid, from the keyed stage on", {
+  resolved <- sources
+  resolved[[2L]]$unique <- c("contact_id", "role", "uid")
+  counts <- list(contact = c(source = 5, raw = 0, variants = 0, keyed = 0, keyed_variants = 0))
+  # An unresolved officer listed twice in one role on one card, under another
+  # name in the raw stage.
+  third <- function(frame) frame$slice(2L, 1L)
+  unresolved <- list(
+    "db/stages/raw/contact.parquet" = function(frame) pl$concat(frame, set_value("last_name", 1L, "OTHER")(third(frame))),
+    "db/stages/keyed/contact.parquet" = function(frame) pl$concat(frame, third(frame)),
+    "db/contact.parquet" = function(frame) pl$concat(frame, third(frame))
+  )
+  root <- fixture(unresolved)
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs = resolved, counts = counts)
+  expect_identical(failures(result), character())
+  key <- "unique key (contact_id, role, uid) holds among the rows with a non-null `uid`"
+  checks <- result$checks
+  expect_identical(checks$table[checks$check == key], c("db/stages/keyed/contact.parquet", "db/contact.parquet"))
+  expect_equal(checks$checked[checks$check == key], c(3, 3))
+  # Fully duplicate rows include the unresolved rows outside the key.
+  expect_equal(result$facts$duplicates[grepl("contact", result$facts$table)], c(0, 1, 1))
+  # The same rows break a key without uid at every stage.
+  expect_failures(unresolved, sprintf("%s: unique key (contact_id, role) holds",
+                                      c("db/stages/raw/contact.parquet", "db/stages/keyed/contact.parquet",
+                                        "db/contact.parquet")),
+                  counts = counts)
+  # A resolved officer listed twice in one role, a minute apart, breaks it.
+  later <- function(frame) {
+    pl$concat(frame, frame$head(1L)$with_columns(pl$col("dt")$add(pl$duration(minutes = 1))))
+  }
+  expect_failures(setNames(rep(list(later), 3L), names(unresolved)),
+                  sprintf("%s: %s", c("db/stages/keyed/contact.parquet", "db/contact.parquet"), key),
+                  specs = resolved, counts = counts)
+})
+
+test_that("a source with a row per action counts identifiers with several uids or report values", {
+  acting <- sources
+  acting[[2L]]$actions <- c("role", "dt")
+  district <- function(values) function(frame) frame$with_columns(pl$Series("district", values))
+  facts <- function(edits) {
+    root <- fixture(edits)
+    on.exit(unlink(root, recursive = TRUE))
+    result <- run(root, specs = acting)
+    expect_identical(failures(result), character())
+    out <- file.path(root, "validation.md")
+    utils::capture.output(integrity$validate(out, sources = acting, root = root, removed = removed))
+    expect_true("## Several rows per event" %in% readLines(out))
+    stats::setNames(result$actions$value, result$actions$fact)
+  }
+  several <- "`contact`: `contact_id` values with more than one `uid`"
+  disagree <- paste("`contact`: `contact_id` values whose rows disagree in a column other than `role`,",
+                    "`dt` and the linkage columns")
+  # The first card has two officers. Its rows agree outside the action and
+  # linkage columns, unless their district differs.
+  expect_identical(unname(facts(list("db/contact.parquet" = district(c("d1", "d1", "d2", "d3"))))[c(several, disagree)]),
+                   c("1", "0"))
+  expect_identical(unname(facts(list("db/contact.parquet" = district(c("d1", NA, "d2", "d3"))))[c(several, disagree)]),
+                   c("1", "1"))
+  expect_identical(unname(facts(list())[c(several, disagree)]), c("1", "0"))
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  expect_identical(run(root)$actions, NULL)
 })

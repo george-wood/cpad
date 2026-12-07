@@ -12,6 +12,9 @@
 #'                                released record)
 #'   db/badge.parquet             badge history: released star intervals
 #'                                and observed star use (`proc/badge.R`)
+#'   db/tie.parquet               tied candidates: the shifts that share the
+#'                                best rank for a tied event's officer and
+#'                                time (`aid$ties()`)
 #'   private/officer.parquet      officer UID table, with the sources of
 #'                                each alias and officer
 #'   diagnostics.md               event match rates
@@ -25,12 +28,13 @@
 #' that starts with the sort key declared in `proc/spec.R` (see
 #' `proc/parquet.R`), so clean builds produce byte-identical files.
 #'
-#' Sources declared `distinct` in `proc/spec.R` (the event sources) keep one
-#' copy of each exact repeat: of source rows in the raw stage, and of rows
-#' with a non-null uid in the keyed stage (`proc/repeats.R`). The raw stage
-#' also collapses source rows that differ only in the columns a source
-#' declares in `vary`. The removed_<name> targets count those rows for
-#' `proc/integrity.R`.
+#' Sources declared `distinct` in `proc/spec.R` (the event sources and
+#' warrant) keep one copy of each exact repeat of source rows in the raw
+#' stage, and collapse source rows that differ only in the columns a source
+#' declares in `vary`. The keyed stage makes one row of the rows with one
+#' non-null uid that differ only in `uid_reason` and the columns the source
+#' declares in `keyed_vary` (`proc/repeats.R`). The removed_<name> targets
+#' count those rows for `proc/integrity.R`.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -129,7 +133,8 @@ sink_officer <- function(paths, clear, supplemental, uid_key, registry, out_path
 #   shift_<name>            iff spec$shift
 #   event_<name>            iff spec$event
 #   removed_<name>          iff spec$distinct
-# and once, from the badge roster source, badge_parquet (the badge history).
+# once, from the badge roster source, badge_parquet (the badge history), and
+# once, from the event sources, tie_parquet (the tied candidates).
 #
 # Target names are bare symbols; tar_target_raw + substitute preserves the
 # symbols in each command so {targets} can see the edges via codetools.
@@ -159,10 +164,17 @@ input_targets <- lapply(specs, function(s) {
 })
 
 # The rows of a distinct source with its exact repeats dropped and the rows
-# that differ only in its `vary` columns collapsed, as a call.
-distinct_rows <- function(s, frame) {
-  if (length(s$vary)) {
-    substitute(repeats$drop(FRAME, vary = VARY), list(FRAME = frame, VARY = s$vary))
+# that differ only in its `vary` columns collapsed, as a call. At the keyed
+# stage (`resolved`), the rows with one non-null uid that differ only in
+# `uid_reason` and the `keyed_vary` columns are collapsed.
+distinct_rows <- function(s, frame, resolved = FALSE) {
+  vary <- if (resolved) s$keyed_vary else s$vary
+  if (resolved && length(vary)) {
+    substitute(repeats$drop(FRAME, resolved = TRUE, vary = VARY), list(FRAME = frame, VARY = vary))
+  } else if (resolved) {
+    substitute(repeats$drop(FRAME, resolved = TRUE), list(FRAME = frame))
+  } else if (length(vary)) {
+    substitute(repeats$drop(FRAME, vary = VARY), list(FRAME = frame, VARY = vary))
   } else {
     substitute(repeats$drop(FRAME), list(FRAME = frame))
   }
@@ -269,11 +281,13 @@ with_badge_code <- function(s, cmd) {
   as.call(append(as.list(cmd), list(quote(badge_code)), after = 2L))
 }
 
-# A distinct source keeps one copy of each repeated row with a non-null uid.
+# A distinct source makes one row of the rows with one non-null uid that
+# differ only in `uid_reason` and its `keyed_vary` columns.
 keyed_targets <- lapply(
   Filter(function(s) s$key != "none", specs),
   function(s) {
-    values <- list(JOIN = uid_join(s), OUT = spec$keyed_path(s), KEY = spec$sort_key(s, "keyed"))
+    values <- list(JOIN = uid_join(s), OUT = spec$keyed_path(s), KEY = spec$sort_key(s, "keyed"),
+                   ROWS = distinct_rows(s, uid_join(s), resolved = TRUE))
     cmd <- if (identical(s$name, "assignment")) {
       substitute(
         {
@@ -290,7 +304,7 @@ keyed_targets <- lapply(
           uid_code
           parquet_code
           repeats_code
-          sink_lf(repeats$drop(JOIN, resolved = TRUE), OUT, KEY)
+          sink_lf(ROWS, OUT, KEY)
         },
         values
       )
@@ -336,16 +350,20 @@ badge_targets <- lapply(roster_specs, function(s) {
 })
 
 # Rows of each distinct source: its importer's rows, the exact repeats that
-# its raw and keyed stages drop and the variants that its raw stage
-# collapses. The stage targets only write files, so this target counts from
-# the same importer and UID join, for the row count checks in
+# its raw and keyed stages drop and the variants that its raw and keyed
+# stages collapse. The stage targets only write files, so this target counts
+# from the same importer and UID join, for the row count checks in
 # proc/integrity.R.
 distinct_specs <- Filter(function(s) isTRUE(s$distinct), specs)
 removed_targets <- lapply(distinct_specs, function(s) {
   values <- list(BUILD = substitute(MOD$build(), list(MOD = as.symbol(s$name))),
-                 JOIN = uid_join(s), VARY = s$vary)
-  tally <- if (length(s$vary)) {
+                 JOIN = uid_join(s), VARY = s$vary, KEYED = s$keyed_vary)
+  tally <- if (length(s$vary) && length(s$keyed_vary)) {
+    substitute(repeats$tally(BUILD, JOIN, vary = VARY, keyed_vary = KEYED), values)
+  } else if (length(s$vary)) {
     substitute(repeats$tally(BUILD, JOIN, vary = VARY), values)
+  } else if (length(s$keyed_vary)) {
+    substitute(repeats$tally(BUILD, JOIN, keyed_vary = KEYED), values)
   } else {
     substitute(repeats$tally(BUILD, JOIN), values)
   }
@@ -397,20 +415,35 @@ event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
   )
 })
 
-# Pipeline-health report. Depends on every event_* target plus the
-# assignment file (for the coverage bounds), so it re-renders only when
-# the underlying parquets change. Runs last in the DAG. The match statuses
-# it counts are the constants of proc/aid.R, so it also depends on aid_code.
-# With badge consumers, it also runs the star + date rule on each consumer's
-# name-resolved rows, from its raw stage, the officer lookup and the badge
-# history. With a badge history and a force table, it counts the probable
-# split identities of proc/identity.R from them and the officer lookup. The
-# review sheet of `./make.sh identity-review` is not an input.
+# The tied candidates of every event source, from the event tables and the
+# shift-level assignment table, with the ranking of the event links.
 event_specs <- Filter(function(s) s$event, specs)
 event_syms <- lapply(event_specs, function(s) {
   as.symbol(paste0("event_", s$name))
 })
 event_names <- vapply(event_specs, function(s) s$name, character(1))
+tie_targets <- if (length(event_specs)) list(tar_target_raw(
+  "tie_parquet",
+  substitute(
+    {
+      aid_code
+      parquet_code
+      sink_lf(aid$ties(EVT, assignment_path = shift_assignment), OUT, KEY)
+    },
+    list(EVT = as.call(c(list(quote(c)), event_syms)), OUT = spec$tie_path(), KEY = spec$tie_order())
+  )
+))
+
+# Pipeline-health report. Depends on every event_* target plus the
+# assignment file (for the coverage bounds) and the tied candidates, so it
+# re-renders only when the underlying parquets change. Runs last in the DAG.
+# The match statuses it counts are the constants of proc/aid.R, so it also
+# depends on aid_code.
+# With badge consumers, it also runs the star + date rule on each consumer's
+# name-resolved rows, from its raw stage, the officer lookup and the badge
+# history. With a badge history and a force table, it counts the probable
+# split identities of proc/identity.R from them and the officer lookup. The
+# review sheet of `./make.sh identity-review` is not an input.
 consumers <- as.call(c(list(quote(list)), stats::setNames(
   lapply(consumer_specs, function(s) {
     substitute(list(raw = IN, on = ON, dates = DATES, floor = FLOOR),
@@ -435,7 +468,7 @@ diagnostics_target <- tar_target_raw(
         diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
                           badge = list(path = badge_parquet, officer_path = officer_parquet,
                                        consumers = CONSUMERS),
-                          identity = IDENTITY)
+                          identity = IDENTITY, tie_path = tie_parquet)
       },
       list(EVT = as.call(c(list(quote(c)), event_syms)), NMS = event_names, CONSUMERS = consumers,
            IDENTITY = identity_files)
@@ -447,7 +480,7 @@ diagnostics_target <- tar_target_raw(
         aid_code
         identity_code
         diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
-                          identity = IDENTITY)
+                          identity = IDENTITY, tie_path = tie_parquet)
       },
       list(
         EVT = as.call(c(list(quote(c)), event_syms)),
@@ -466,7 +499,8 @@ diagnostics_target <- tar_target_raw(
 # on each consumer's raw stage, with proc/uid.R and proc/badge.R.
 output_syms <- c(unlist(lapply(specs, function(s) {
   lapply(spec$stages(s), function(stage) as.symbol(paste0(stage, "_", s$name)))
-})), if (length(roster_specs)) quote(badge_parquet))
+})), if (length(roster_specs)) quote(badge_parquet), if (length(event_specs)) quote(tie_parquet))
+tie_path <- if (length(event_specs)) quote(tie_parquet) else spec$tie_path()
 outputs <- as.call(c(list(quote(c)), output_syms))
 removed <- as.call(c(list(quote(list)), stats::setNames(
   lapply(distinct_specs, function(s) as.symbol(paste0("removed_", s$name))),
@@ -481,21 +515,24 @@ validation_target <- tar_target_raw(
         aid_code
         uid_code
         badge_code
+        repeats_code
         OUT
         integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED,
-                           badge_path = badge_parquet)
+                           badge_path = badge_parquet, tie_path = TIE)
       },
-      list(OUT = outputs, REMOVED = removed)
+      list(OUT = outputs, REMOVED = removed, TIE = tie_path)
     )
   } else {
     substitute(
       {
         integrity_code
         aid_code
+        repeats_code
         OUT
-        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED)
+        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED,
+                           tie_path = TIE)
       },
-      list(OUT = outputs, REMOVED = removed)
+      list(OUT = outputs, REMOVED = removed, TIE = tie_path)
     )
   }
 )
@@ -538,6 +575,7 @@ c(
   removed_targets,
   shift_targets,
   event_targets,
+  tie_targets,
   list(diagnostics_target, validation_target),
   manifest_targets
 )

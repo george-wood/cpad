@@ -43,11 +43,12 @@ class SpecError(Exception):
 
 class FileSpec(NamedTuple):
     path: str        # relative to the build root
-    source: str      # source name, "badge" or "officer"
-    stage: str       # raw, keyed, event, shift, badge or officer
+    source: str      # source name, "badge", "tie" or "officer"
+    stage: str       # raw, keyed, event, shift, badge, tie or officer
     id: tuple        # identifier column, if declared for this stage
     unique: tuple    # unique key, if declared for this stage
     order: tuple     # leading sort key of this file
+    among: str       # "uid" when the unique key holds among the rows with a uid
 
 
 class Spec(NamedTuple):
@@ -71,26 +72,32 @@ class Spec(NamedTuple):
 
 
 # One tab-separated line per output file: path, source, stage, identifier,
-# unique key and sort key, as proc/integrity.R applies them. Identifier and
-# unique key hold in the stages that keep the source's rows, not in a shift
-# stage, which has one row per non-null `aid`. The badge history, when a
-# source declares the badge roster, is the table "badge".
+# unique key, sort key and whether the key holds among the rows with a uid,
+# as proc/integrity.R applies them. Identifier and unique key hold in the
+# stages that keep the source's rows, not in a shift stage, which has one row
+# per non-null `aid`, and a key with `uid` from the keyed stage on. The badge
+# history, when a source declares the badge roster, is the table "badge", and
+# the tied candidates, when a source is an event source, the table "tie".
 spec_r = r"""
 options(box.path = getwd())
 box::use(proc/spec)
 line <- function(...) writeLines(paste(c("cpad-spec", ...), collapse = "\t"))
 joined <- function(x) paste(x, collapse = ",")
 for (s in spec$sources()) for (stage in spec$stages(s)) {
-  kept <- stage != "shift"
-  line(spec$stage_path(s, stage), s$name, stage, joined(if (kept) s$id),
-       joined(if (kept) s$unique), joined(spec$sort_key(s, stage)))
+  key <- spec$unique_key(s, stage)
+  line(spec$stage_path(s, stage), s$name, stage, joined(if (stage != "shift") s$id),
+       joined(key), joined(spec$sort_key(s, stage)),
+       if (length(key) && spec$resolved_key(key)) "uid" else "")
 }
 if (any(vapply(spec$sources(), spec$badge_roster, logical(1)))) {
   line(spec$badge_path(), "badge", "badge", "", joined(spec$badge_unique()),
-       joined(spec$badge_order()))
+       joined(spec$badge_order()), "")
+}
+if (any(vapply(spec$sources(), function(s) isTRUE(s$event), logical(1)))) {
+  line(spec$tie_path(), "tie", "tie", "", joined(spec$tie_unique()), joined(spec$tie_order()), "")
 }
 line("private/officer.parquet", "officer", "officer", "", joined(spec$officer_unique()),
-     joined(spec$officer_order()))
+     joined(spec$officer_order()), "")
 """
 
 
@@ -106,9 +113,9 @@ def read_spec(root=repo):
         tail = "\n".join(result.stderr.strip().splitlines()[-5:])
         raise SpecError(f"cannot read proc/spec.R through Rscript in {root}:\n{tail}")
     files, sources = {}, []
-    for path, source, stage, ident_, unique, order in rows:
+    for path, source, stage, ident_, unique, order, among in rows:
         split = lambda text: tuple(x for x in text.split(",") if x)
-        files[path] = FileSpec(path, source, stage, split(ident_), split(unique), split(order))
+        files[path] = FileSpec(path, source, stage, split(ident_), split(unique), split(order), among)
         if source != "officer" and source not in sources:
             sources.append(source)
     return Spec(tuple(sources), files)
@@ -533,7 +540,9 @@ class ReleaseDiff:
 
     def compare_keys(self, f):
         """Pairs differing rows by the declared unique key, or else counts
-        the declared identifiers that the differing rows carry."""
+        the declared identifiers that the differing rows carry. Rows outside
+        the key (a null aid in a shift stage, a null uid for a key that holds
+        among the rows with a uid) are counted, not paired."""
         entry, db = f.entry, self.db
         if entry is None:
             return
@@ -541,6 +550,8 @@ class ReleaseDiff:
             key, origin = ("aid",), "one row per non-null aid (shift stage)"
         elif entry.unique:
             key, origin = entry.unique, "unique key in proc/spec.R"
+            if entry.among:
+                origin += f", among the rows with a non-null {entry.among}"
         else:
             key = origin = None
         if key is None:
@@ -556,7 +567,12 @@ class ReleaseDiff:
         on = lambda a, b: " AND ".join(f"{a}.{ident(k)} IS NOT DISTINCT FROM {b}.{ident(k)}"
                                        for k in key)
         keys = ", ".join(map(ident, key))
-        unkeyed = " OR ".join(f"{ident(k)} IS NULL" for k in key) if entry.stage == "shift" else "false"
+        if entry.stage == "shift":
+            unkeyed = " OR ".join(f"{ident(k)} IS NULL" for k in key)
+        elif entry.among:
+            unkeyed = f"{ident(entry.among)} IS NULL"
+        else:
+            unkeyed = "false"
         db.execute(f"""
             CREATE OR REPLACE TEMP TABLE diffkeys AS
             SELECT {keys},

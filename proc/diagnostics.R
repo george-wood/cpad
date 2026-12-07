@@ -28,6 +28,10 @@
 #'                 shifts, none of which is within the linkage window of
 #'                 the event (`no_eligible_assignment`).
 #'
+#' With `tie_path`, a line below the table counts the tied candidates
+#' (`aid$ties()`): their rows, their officer-time pairs, and the share of the
+#' pairs whose candidate shifts all have the same start and end.
+#'
 #' With badge consumers, a second table checks the star + date fallback
 #' (`proc/badge.R`) on each consumer's own rows that the name key resolves
 #' and that have a star and a date, as if the name were not known:
@@ -47,6 +51,7 @@ box::use(
   proc/aid[match_statuses],
   proc/badge,
   proc/identity,
+  proc/spec,
   proc/uid
 )
 
@@ -202,7 +207,39 @@ identity_lines <- function(settings) {
   )
 }
 
-write_markdown <- function(path, bounds, rows, checked = NULL, identities = character()) {
+# The tied candidates at `path`: their rows, their (`uid`, `dt`) pairs, and
+# the pairs whose candidates all have one start and one end in the shift-level
+# assignment table at `assignment_path`.
+tie_counts <- function(path, assignment_path) {
+  shifts <- pl$scan_parquet(assignment_path)$select("aid", "dt_start", "dt_end")$
+    filter(pl$col("aid")$is_not_null())
+  pairs <- pl$scan_parquet(path)$join(shifts, on = "aid", how = "left")$
+    group_by("uid", "dt")$
+    agg(
+      pl$len()$alias("candidates"),
+      pl$struct("dt_start", "dt_end")$n_unique()$eq(1L)$alias("same")
+    )
+  as.list(as.data.frame(pairs$select(
+    pl$col("candidates")$sum()$cast(pl$Float64)$alias("rows"),
+    pl$len()$cast(pl$Float64)$alias("pairs"),
+    pl$col("same")$sum()$cast(pl$Float64)$alias("same")
+  )$collect()))
+}
+
+tie_line <- function(ties) {
+  if (is.null(ties)) return(character())
+  share <- if (ties$pairs == 0) "—" else sprintf("%.1f%%", 100 * ties$same / ties$pairs)
+  c(
+    "",
+    paste(sprintf("_Tied candidates (`%s`): %s rows for %s officer-time pairs whose events are",
+                  spec$tie_path(), format(ties$rows, big.mark = ","), format(ties$pairs, big.mark = ",")),
+          sprintf("`%s`. In %s of the pairs, every candidate shift has the same start and end._",
+                  match_statuses[["ambiguous"]], share))
+  )
+}
+
+write_markdown <- function(path, bounds, rows, checked = NULL, identities = character(),
+                           ties = NULL) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -218,6 +255,7 @@ write_markdown <- function(path, bounds, rows, checked = NULL, identities = char
     "|---|---:|---:|---:|---:|---:|---:|",
     vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
                                                  as.list(unname(r)))), character(1)),
+    tie_line(ties),
     badge_lines(checked),
     identities
   )
@@ -238,20 +276,25 @@ write_markdown <- function(path, bounds, rows, checked = NULL, identities = char
 #' @param identity Optional. For the probable split identities: the officer
 #'   lookup (`officer_path`), the badge history (`badge_path`) and the force
 #'   table (`force_path`).
+#' @param tie_path Optional. The tied candidates, counted below the match
+#'   rates.
 #' @return out_path (so callers — including the {targets} target — can
 #'   chain on it for `format = "file"` tracking).
 #' @export
-build <- function(event_paths, assignment_path, out_path, badge = NULL, identity = NULL) {
+build <- function(event_paths, assignment_path, out_path, badge = NULL, identity = NULL,
+                  tie_path = NULL) {
   bounds <- assignment_bounds(assignment_path)
   results <- vapply(event_paths, \(p) rates(p, bounds), numeric(6))
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
+  ties <- if (!is.null(tie_path)) tie_counts(tie_path, assignment_path)
   checked <- if (!is.null(badge) && length(badge$consumers)) self_check(badge)
   identities <- identity_lines(identity)
 
   print_text(bounds, rows)
+  if (!is.null(ties)) cat(tie_line(ties)[-1L], "\n", sep = "")
   if (!is.null(checked)) cat("\n", paste(badge_lines(checked)[-1L], collapse = "\n"), "\n", sep = "")
   if (length(identities)) cat("\n", paste(identities[-1L], collapse = "\n"), "\n", sep = "")
-  write_markdown(out_path, bounds, rows, checked, identities)
+  write_markdown(out_path, bounds, rows, checked, identities, ties)
   out_path
 }
