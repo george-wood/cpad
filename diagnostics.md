@@ -18,3 +18,19 @@ The star + date rule of `proc/badge.R` runs on each badge consumer's rows that t
 | consumer | rows | one officer | coverage | agrees | precision | floor |
 |---|---:|---:|---:|---:|---:|---:|
 | warrant | 290,970 | 247,912 | 85.20% | 247,524 | 99.84% | 99.50% |
+
+## Probable split identities
+
+A candidate is a pair of UIDs that are the officer of one use-of-force report (force), or that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star). See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.
+
+| differing field | star | force | both | total |
+|---|---:|---:|---:|---:|
+| `first_name` | 1 | 7 | 0 | 8 |
+| `last_name` | 24 | 74 | 0 | 98 |
+| `appointed` | 10 | 1 | 0 | 11 |
+| `yob` | 0 | 1 | 0 | 1 |
+| none | 0 | 0 | 0 | 0 |
+| several | 0 | 3 | 0 | 3 |
+| total | 35 | 86 | 0 | 121 |
+
+_UIDs in a candidate pair: 242._

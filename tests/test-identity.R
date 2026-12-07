@@ -1,0 +1,522 @@
+options(box.path = normalizePath(if (file.exists("proc/identity.R")) "." else ".."))
+box::use(
+  polars[pl], proc/diagnostics, proc/identity, proc/officer, proc/spec,
+  testthat[expect_equal, expect_error, expect_false, expect_identical, expect_match, expect_true,
+           test_that]
+)
+
+id16 <- function(i) sprintf("%016x", i)
+
+# Lookup aliases written directly, with the columns the module reads.
+alias <- function(first, last, appointed, yob, uid, middle = NA_character_, reason = "officer_profile") {
+  data.frame(first_name = first, middle_initial = middle, last_name = last,
+             appointed = as.Date(appointed), yob = as.integer(yob), uid = uid, uid_reason = reason)
+}
+
+write_frame <- function(frame, root, path) {
+  dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
+  frame$write_parquet(file.path(root, path))
+}
+
+write_lookup <- function(rows, root) {
+  write_frame(pl$DataFrame(!!!as.list(rows))$with_columns(
+    pl$col("middle_initial")$cast(pl$String), pl$col("uid")$cast(pl$String),
+    pl$Series("uid_sources", rep(list("roster"), nrow(rows)))$cast(pl$List(pl$String))
+  ), root, identity$files$officer)
+}
+
+# Badge rows: star, uid, start, end (NA for an open interval) and as_of.
+write_badge <- function(rows, root) {
+  frame <- do.call(rbind, lapply(rows, function(r) {
+    data.frame(star = r[[1]], uid = r[[2]], dt_start = as.Date(r[[3]]), dt_end = as.Date(r[[4]]),
+               as_of = as.Date(if (length(r) > 4L) r[[5]] else "2020-01-01"))
+  }))
+  write_frame(pl$DataFrame(!!!as.list(frame))$with_columns(
+    pl$col("uid")$cast(pl$String), pl$lit("p596580_star")$alias("badge_source"),
+    pl$lit(NA_character_)$alias("star_type"), pl$lit(NA_integer_)$cast(pl$Int32)$alias("days"),
+    pl$lit(FALSE)$alias("overlap")
+  ), root, spec$badge_path())
+}
+
+# Event tables with `uid` and `dt`, and the force reports' `force_id`. The
+# other columns are those the diagnostics read.
+write_events <- function(force, root, events = data.frame(uid = character(), dt = character())) {
+  as_frame <- function(rows) {
+    pl$DataFrame(!!!as.list(rows))$with_columns(
+      pl$col("uid")$cast(pl$String),
+      pl$col("dt")$cast(pl$String)$str$to_datetime("%Y-%m-%d %H:%M"),
+      pl$lit(NA_character_)$alias("aid"), pl$lit(NA)$cast(pl$Boolean)$alias("strict"),
+      pl$lit("no_assignment_records")$alias("aid_match_status")
+    )
+  }
+  for (s in Filter(function(s) isTRUE(s$event), spec$sources())) {
+    rows <- if (identical(s$name, "force")) force else events
+    write_frame(as_frame(rows), root, spec$stage_path(s, "event"))
+  }
+}
+
+write_shifts <- function(rows, root) {
+  shift <- Filter(function(s) isTRUE(s$shift), spec$sources())[[1L]]
+  start <- pl$col("date")$cast(pl$Datetime("us"))
+  write_frame(pl$DataFrame(uid = rows$uid, date = as.Date(rows$date))$with_columns(
+    pl$col("uid")$cast(pl$String), start$alias("dt_start"), start$dt$offset_by("8h")$alias("dt_end")
+  ), root, spec$stage_path(shift, "shift"))
+}
+
+force_rows <- function(...) {
+  rows <- list(...)
+  data.frame(force_id = vapply(rows, `[[`, "", 1), uid = vapply(rows, `[[`, "", 2),
+             dt = "2012-03-01 10:00")
+}
+
+# Candidates: u1/u2 differ in last name and share two stars; u3/u4 differ in
+# appointment date, u4's interval open; u5/u6 are unrelated and hand a star
+# over on one day; u7/u8 differ in first name and share a force report;
+# u9/u10 agree on nothing and share two; u11/u12 differ in birth year and
+# share a star and a report; u13/u14 agree on everything; u15/u16 lack a birth
+# year, which never matches. A holder without a UID overlaps u1.
+officers <- function() {
+  rbind(
+    alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1), "Q"), alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1)),
+    alias("ALPHA", "OTHER", "2000-01-01", 1970, id16(2)),
+    alias("BRAVO", "TWO", "2001-01-01", 1971, id16(3), reason = "clear_employee"),
+    alias("BRAVO", "TWO", "2001-02-01", 1971, id16(4), reason = "clear_employee"),
+    alias("CHARLIE", "THREE", "2002-01-01", 1972, id16(5)), alias("DELTA", "FOUR", "2003-01-01", 1973, id16(6)),
+    alias("ECHO", "FIVE", "2004-01-01", 1974, id16(7)), alias("FOXTROT", "FIVE", "2004-01-01", 1974, id16(8)),
+    alias("GOLF", "SIX", "2005-01-01", 1975, id16(9)), alias("HOTEL", "SEVEN", "2006-01-01", 1976, id16(10)),
+    alias("INDIA", "EIGHT", "2007-01-01", 1977, id16(11)), alias("INDIA", "EIGHT", "2007-01-01", 1978, id16(12)),
+    alias("JULIET", "NINE", "2008-01-01", 1979, id16(13)), alias("JULIET", "NINE", "2008-01-01", 1979, id16(14)),
+    alias("KILO", "TEN", "2009-01-01", NA, id16(15)), alias("KILO", "TEN", "2009-02-01", NA, id16(16))
+  )
+}
+
+held <- function() {
+  list(
+    list("100", id16(1), "2010-01-01", "2010-12-31"), list("100", id16(2), "2010-06-01", "2011-06-30"),
+    list("100", NA, "2010-02-01", "2010-03-01"),
+    list("101", id16(1), "2012-01-01", "2012-01-20"), list("101", id16(2), "2012-01-11", "2012-03-01"),
+    list("200", id16(3), "2009-01-01", "2010-12-31"), list("200", id16(4), "2010-12-01", NA, "2011-01-10"),
+    list("300", id16(5), "2005-01-01", "2010-03-01"), list("300", id16(6), "2010-03-01", "2015-01-01"),
+    list("400", id16(11), "2010-01-01", "2010-12-31"), list("400", id16(12), "2010-12-31", "2011-12-31"),
+    list("500", id16(13), "2010-01-01", "2010-12-31"), list("500", id16(14), "2010-01-01", "2010-12-31"),
+    list("600", id16(15), "2010-01-01", "2010-12-31"), list("600", id16(16), "2010-01-01", "2010-12-31")
+  )
+}
+
+reports <- function() {
+  force_rows(list("F1", id16(7)), list("F1", id16(8)), list("F1", NA_character_),
+             list("F2", id16(9)), list("F2", id16(10)), list("F2", id16(10)),
+             list("F3", id16(9)), list("F3", id16(10)), list("F4", id16(11)), list("F4", id16(12)),
+             list("F5", id16(1)))
+}
+
+project <- function(lookup = officers(), badge = held(), force = reports(),
+                    shifts = data.frame(uid = c(id16(c(1, 2, 2))), date = c("2010-06-05", "2010-06-05", "2010-06-06"))) {
+  root <- tempfile("identity")
+  write_lookup(lookup, root)
+  write_badge(badge, root)
+  write_events(force, root, data.frame(uid = id16(7), dt = "2013-01-01 09:00"))
+  write_shifts(shifts, root)
+  root
+}
+
+found_in <- function(root) {
+  identity$candidates(file.path(root, identity$files$officer), file.path(root, spec$badge_path()),
+                      file.path(root, spec$stage_path(spec$get("force"), "event")))
+}
+
+test_that("candidates come from shared stars of officers who agree on three fields and from force reports", {
+  found <- found_in(project())
+  expect_equal(found$uid_a, id16(c(1, 3, 7, 9, 11, 13)))
+  expect_equal(found$uid_b, id16(c(2, 4, 8, 10, 12, 14)))
+  expect_equal(found$signal, c("star", "star", "force", "force", "both", "star"))
+  expect_equal(found$differs, c("last_name", "appointed", "first_name", "several", "yob", "none"))
+  expect_equal(found$fields_agree, c(3L, 3L, 3L, 0L, 3L, 4L))
+  # Two stars; the longest overlap runs from 2010-06-01 to 2010-12-31.
+  expect_equal(found$stars, c(2L, 1L, 0L, 0L, 1L, 1L))
+  expect_equal(found$star_overlap_days[1:2], c(214L, 31L))
+  # An open interval runs to its as_of: 2010-12-01 to 2010-12-31.
+  expect_equal(found$force_reports, c(0L, 0L, 1L, 2L, 1L, 0L))
+  expect_equal(names(found), c("uid_a", "uid_b", "signal", "stars", "star_overlap_days", "force_reports",
+                               "same_first_name", "same_last_name", "same_appointed", "same_yob",
+                               "fields_agree", "differs"))
+  # The one-day handover, the officers without a birth year and the holder
+  # without a UID give no candidate.
+  expect_false(any(c(id16(5), id16(15)) %in% found$uid_a))
+  expect_false(anyNA(c(found$uid_a, found$uid_b)))
+
+  n <- identity$tally(found)
+  expect_equal(n$uids, 12L)
+  expect_equal(unname(n$pairs["total", ]), c(3, 2, 1, 6))
+  expect_equal(unname(n$pairs["last_name", ]), c(1, 0, 0, 1))
+  expect_equal(rownames(n$pairs), c(identity$differences, "total"))
+  expect_equal(colnames(n$pairs), c(identity$signals, "total"))
+
+  # A merged pair disappears: u2's aliases and stars now belong to u1.
+  lookup <- officers()
+  lookup$uid[lookup$uid == id16(2)] <- id16(1)
+  badge <- lapply(held(), function(r) { if (identical(r[[2]], id16(2))) r[[2]] <- id16(1); r })
+  expect_false(id16(1) %in% found_in(project(lookup, badge))$uid_a)
+})
+
+test_that("diagnostics count the candidates by differing field and signal", {
+  root <- project()
+  out <- file.path(root, "diagnostics.md")
+  force <- file.path(root, spec$stage_path(spec$get("force"), "event"))
+  shift <- Filter(function(s) isTRUE(s$shift), spec$sources())[[1L]]
+  utils::capture.output(diagnostics$build(
+    c(force = force), file.path(root, spec$stage_path(shift, "shift")), out,
+    identity = list(officer_path = file.path(root, identity$files$officer),
+                    badge_path = file.path(root, spec$badge_path()), force_path = force)
+  ))
+  lines <- readLines(out)
+  start <- which(lines == "## Probable split identities")
+  expect_equal(length(start), 1L)
+  expect_true("| differing field | star | force | both | total |" %in% lines)
+  expect_true("| `last_name` | 1 | 0 | 0 | 1 |" %in% lines)
+  expect_true("| none | 1 | 0 | 0 | 1 |" %in% lines)
+  expect_true("| total | 3 | 2 | 1 | 6 |" %in% lines)
+  expect_true("_UIDs in a candidate pair: 12._" %in% lines)
+  # Counts only: no UID or name reaches the report.
+  expect_false(any(grepl(paste(c(id16(1:16), "ALPHA", "OTHER"), collapse = "|"), lines)))
+})
+
+read_csv <- function(path) {
+  utils::read.csv(path, colClasses = "character", na.strings = character(), check.names = FALSE)
+}
+
+test_that("a refresh keeps typed decisions, refreshes candidates, freezes the others and appends", {
+  root <- project()
+  sheet <- file.path(root, identity$files$sheet)
+  utils::capture.output(identity$review(root))
+  first <- read_csv(sheet)
+  expect_equal(first$uid_a, id16(c(1, 3, 7, 9, 11, 13)))
+  expect_true(all(first$decision == "" & first$note == "" & first$applied == "FALSE"))
+  # u2 has more shifts and u10 more event rows; the other pairs tie and keep a.
+  expect_equal(first$keep, c("b", "a", "a", "b", "a", "a"))
+  expect_equal(first$shifts_b[1], "2")
+  expect_equal(first$shared_shift_days[1], "1")
+  expect_equal(first$middle_initials_a[1], "Q")
+  expect_equal(first$aliases_a[1], "ALPHA//ONE/2000-01-01/1970|ALPHA/Q/ONE/2000-01-01/1970")
+  expect_equal(first$events_a[3], "4")
+  expect_equal(first$first_seen_a[3], "2012-03-01")
+  expect_equal(first$last_seen_a[3], "2013-01-01")
+  expect_equal(first$clear_differs, c("FALSE", "TRUE", rep("FALSE", 4)))
+
+  # The reviewer's edits, as a spreadsheet would save them.
+  edited <- first
+  edited$decision[c(1, 4)] <- c("merge", "distinct")
+  edited$keep[c(1, 4)] <- "a"
+  edited$note[1] <- " Same officer, NAME change, 2011 "
+  utils::write.csv(edited, sheet, row.names = FALSE)
+  before <- readLines(sheet)
+  # A further report of u9 and u10 refreshes their evidence.
+  write_events(rbind(reports(), force_rows(list("F6", id16(9)), list("F6", id16(10)))), root)
+  utils::capture.output(identity$review(root))
+  second <- read_csv(sheet)
+  expect_identical(second[c("decision", "keep", "note")], edited[c("decision", "keep", "note")])
+  expect_equal(second$force_reports[4], "3")
+  expect_identical(readLines(paste0(sheet, ".bak")), before)
+  # Nothing changed, so a second refresh writes nothing.
+  stamp <- tools::md5sum(c(sheet, paste0(sheet, ".bak")))
+  utils::capture.output(identity$review(root))
+  expect_identical(tools::md5sum(c(sheet, paste0(sheet, ".bak"))), stamp)
+
+  # The merge of u1 and u2 took effect, and a new pair appears.
+  lookup <- officers()
+  lookup$uid[lookup$uid == id16(2)] <- id16(1)
+  lookup <- rbind(lookup, alias("LIMA", "ELEVEN", "2010-01-01", 1980, id16(17)),
+                  alias("LIMA", "TWELVE", "2010-01-01", 1980, id16(18)))
+  write_lookup(lookup, root)
+  write_badge(lapply(held(), function(r) { if (identical(r[[2]], id16(2))) r[[2]] <- id16(1); r }), root)
+  write_events(rbind(reports(), force_rows(list("F7", id16(17)), list("F7", id16(18)))), root)
+  utils::capture.output(identity$review(root))
+  third <- read_csv(sheet)
+  expect_equal(nrow(third), 7L)
+  expect_equal(third$uid_a, id16(c(1, 3, 7, 9, 11, 13, 17)))
+  # The merged row keeps its last evidence and is applied.
+  frozen <- setdiff(names(second), "applied")
+  expect_identical(third[1, frozen], second[1, frozen])
+  expect_equal(third$applied, c("TRUE", rep("FALSE", 6)))
+  expect_equal(third$decision[7], "")
+  expect_equal(third$signal[7], "force")
+  # Reverting the merge leaves the decision unapplied.
+  write_lookup(officers(), root)
+  utils::capture.output(identity$review(root))
+  expect_equal(read_csv(sheet)$applied[1], "FALSE")
+})
+
+test_that("unknown decisions and keep values are rejected by row, without names or UIDs", {
+  root <- project()
+  sheet <- file.path(root, identity$files$sheet)
+  utils::capture.output(identity$review(root))
+  rows <- read_csv(sheet)
+  check <- function(column, values, pattern) {
+    edited <- rows
+    edited[[column]][c(2, 5)] <- values
+    utils::write.csv(edited, sheet, row.names = FALSE)
+    message <- tryCatch(identity$review(root), error = conditionMessage)
+    expect_match(message, pattern)
+    expect_match(message, "rows 3, 6 \\(the header is row 1\\)")
+    expect_false(grepl(paste(c(id16(1:16), "ALPHA", "BRAVO", "INDIA"), collapse = "|"), message))
+    expect_error(identity$apply_merges(root), pattern)
+  }
+  check("decision", c("Merge", "yes"), "`decision` is not blank, merge or distinct")
+  check("keep", c("", "c"), "`keep` is not a or b")
+})
+
+# ---------------------------------------------------------------------------
+# Merges into the registry.
+# ---------------------------------------------------------------------------
+
+fixture <- function() {
+  dir <- tempfile("identity-lookup")
+  dir.create(dir)
+  key <- file.path(dir, "uid.key")
+  writeLines(strrep("b", 64), key)
+  list(dir = dir, key = key, stage = file.path(dir, "stage.parquet"), clear = file.path(dir, "clear.csv"))
+}
+
+staged <- function(first, middle, last, yob, date = "2001-05-01") {
+  data.frame(first_name = first, middle_initial = middle, last_name = last,
+             appointed = as.Date(date), yob = as.integer(yob))
+}
+
+# Build the lookup from the staged aliases, write it to the project at `root`
+# and return it with the inputs that `apply_merges()` rebuilds it from.
+build_lookup <- function(f, rows, root, clear = FALSE, registry = NULL) {
+  pl$DataFrame(!!!as.list(rows))$with_columns(pl$col("middle_initial")$cast(pl$String))$
+    write_parquet(f$stage)
+  inputs <- list(paths = c(assignment = f$stage), clear_path = if (clear) f$clear, uid_key_path = f$key)
+  lookup <- officer$generate_key(inputs$paths, clear_path = inputs$clear_path, uid_key_path = f$key,
+                                 registry_path = registry)$collect()
+  write_frame(lookup, root, identity$files$officer)
+  list(inputs = inputs, lookup = as.data.frame(lookup))
+}
+
+uid_of <- function(lookup, first, last, middle, yob) {
+  i <- which(lookup$first_name == first & lookup$last_name == last & lookup$middle_initial %in% middle &
+               lookup$yob %in% yob)
+  stopifnot(length(i) == 1L)
+  lookup$uid[i]
+}
+
+# A minimal sheet: one row per pair, the UIDs in order.
+write_sheet <- function(root, pairs, keep, decision = "merge") {
+  ordered <- t(apply(pairs, 1L, sort, method = "radix"))
+  keep <- ifelse(ordered[, 1] == pairs[, 1], keep, c(a = "b", b = "a")[keep])
+  path <- file.path(root, identity$files$sheet)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  utils::write.csv(data.frame(uid_a = ordered[, 1], uid_b = ordered[, 2], decision = decision,
+                              keep = unname(keep), note = ""), path, row.names = FALSE)
+}
+
+# One officer under two surnames. The old profile has two middle initials, the
+# alias without a middle initial and three undated aliases, one with a
+# middle initial seen nowhere else. An unrelated officer completes the lookup.
+renamed <- function() {
+  rbind(
+    staged("JORDAN", "Q", "NEWNAME", 1975),
+    staged("JORDAN", c("Q", "R"), "OLDNAME", 1975),
+    staged("JORDAN", c("Q", "S", NA), "OLDNAME", NA),
+    staged("MORGAN", "T", "ELSEWHERE", 1980, "1999-01-01")
+  )
+}
+
+test_that("a merge moves every alias of the dropped profile to the kept UID, idempotently", {
+  f <- fixture()
+  root <- tempfile("identity")
+  built <- build_lookup(f, renamed(), root)
+  kept <- uid_of(built$lookup, "JORDAN", "NEWNAME", "Q", 1975)
+  dropped <- uid_of(built$lookup, "JORDAN", "OLDNAME", "Q", 1975)
+  other <- uid_of(built$lookup, "MORGAN", "ELSEWHERE", "T", 1980)
+  old <- built$lookup$first_name == "JORDAN" & built$lookup$last_name == "OLDNAME"
+  expect_equal(sum(old), 6L)
+  expect_true(all(built$lookup$uid[old] == dropped))
+
+  # The pair is a candidate through a force report and goes through review.
+  write_badge(list(list("900", other, "2010-01-01", "2010-12-31")), root)
+  write_events(force_rows(list("F1", kept), list("F1", dropped)), root)
+  write_shifts(data.frame(uid = kept, date = "2010-01-01"), root)
+  utils::capture.output(identity$review(root))
+  sheet <- file.path(root, identity$files$sheet)
+  rows <- read_csv(sheet)
+  expect_equal(nrow(rows), 1L)
+  expect_equal(rows$differs, "last_name")
+  expect_equal(rows$keep, if (rows$uid_a == kept) "a" else "b")
+  rows$decision <- "merge"
+  utils::write.csv(rows, sheet, row.names = FALSE)
+
+  output <- utils::capture.output(identity$apply_merges(root, inputs = built$inputs))
+  expect_match(output, "wrote 1 merges .* \\(2 registry rows added, 0 repointed\\)")
+  expect_false(any(grepl(paste(c(kept, dropped, "JORDAN", "NAME"), collapse = "|"), output)))
+  path <- file.path(root, identity$files$registry)
+  registry <- read_csv(path)
+  # One row per middle initial of the dated profile, none for the alias
+  # without one or the undated aliases.
+  expect_equal(names(registry), c(officer$key(), "uid"))
+  expect_equal(registry$middle_initial, c("Q", "R"))
+  expect_true(all(registry$last_name == "OLDNAME" & registry$yob == "1975" & registry$uid == kept))
+  expect_false(file.exists(paste0(path, ".bak")))
+  if (.Platform$OS.type == "unix") expect_equal(format(file.mode(path)), "600")
+
+  # A second run changes nothing.
+  stamp <- tools::md5sum(path)
+  output <- utils::capture.output(identity$apply_merges(root, inputs = built$inputs))
+  expect_match(output, "already holds the 1 merges")
+  expect_identical(tools::md5sum(path), stamp)
+  expect_false(file.exists(paste0(path, ".bak")))
+
+  # Built with the registry, every alias of the old profile has the kept UID:
+  # both middle initials, the alias without one, and the undated aliases.
+  rebuilt <- build_lookup(f, renamed(), root, registry = path)$lookup
+  old <- rebuilt$first_name == "JORDAN" & rebuilt$last_name == "OLDNAME"
+  expect_true(all(rebuilt$uid[rebuilt$first_name == "JORDAN"] == kept))
+  reasons <- stats::setNames(rebuilt$uid_reason[old], paste(rebuilt$middle_initial[old], rebuilt$yob[old]))
+  expect_equal(unname(reasons[c("Q 1975", "R 1975", "NA 1975", "Q NA", "NA NA", "S NA")]),
+               c("registered_alias", "registered_alias", "missing_middle_initial", "unique_birth_year",
+                 "unique_birth_year", "middle_initial_variant"))
+  expect_equal(uid_of(rebuilt, "MORGAN", "ELSEWHERE", "T", 1980), other)
+
+  # After the build, the row is frozen and applied, and apply changes nothing.
+  write_events(force_rows(list("F1", kept)), root)
+  utils::capture.output(identity$review(root))
+  after <- read_csv(sheet)
+  expect_equal(after$applied, "TRUE")
+  expect_identical(after[setdiff(names(after), "applied")], rows[setdiff(names(rows), "applied")])
+  utils::capture.output(identity$apply_merges(root, inputs = built$inputs))
+  expect_identical(tools::md5sum(path), stamp)
+})
+
+test_that("one registry row per middle initial is needed when CLEAR verifies a variant", {
+  f <- fixture()
+  root <- tempfile("identity")
+  utils::write.csv(data.frame(
+    FIRST_NAME = "Jordan", MIDDLE_NAME = "R", LAST_NAME = "Oldname", APPOINTED_DATE = "2001-05-01",
+    BIRTH_YEAR = 1975, EMPLOYEE_NO = "77"
+  ), f$clear, row.names = FALSE)
+  built <- build_lookup(f, renamed(), root, clear = TRUE)
+  kept <- uid_of(built$lookup, "JORDAN", "NEWNAME", "Q", 1975)
+  dropped <- uid_of(built$lookup, "JORDAN", "OLDNAME", "R", 1975)
+  expect_equal(built$lookup$uid_reason[built$lookup$middle_initial %in% "R" & built$lookup$yob %in% 1975],
+               "clear_employee")
+  # A row for one middle initial leaves the verified variant on the old UID.
+  partial <- file.path(f$dir, "partial.csv")
+  utils::write.csv(transform(staged("JORDAN", "Q", "OLDNAME", 1975), uid = kept), partial, row.names = FALSE)
+  one <- build_lookup(f, renamed(), tempfile("identity"), clear = TRUE, registry = partial)$lookup
+  expect_equal(uid_of(one, "JORDAN", "OLDNAME", "R", 1975), dropped)
+  expect_true(is.na(uid_of(one, "JORDAN", "OLDNAME", NA, 1975)))
+
+  write_sheet(root, cbind(kept, dropped), "a")
+  utils::capture.output(identity$apply_merges(root, inputs = built$inputs))
+  path <- file.path(root, identity$files$registry)
+  expect_equal(read_csv(path)$middle_initial, c("Q", "R"))
+  rebuilt <- build_lookup(f, renamed(), root, clear = TRUE, registry = path)$lookup
+  expect_true(all(rebuilt$uid[rebuilt$first_name == "JORDAN"] == kept))
+})
+
+# Three profiles of one officer, appointed on three dates, and an unrelated one.
+three <- function() {
+  rbind(
+    staged("CASEY", "M", "DOE", 1970, "1995-01-01"),
+    staged("CASEY", c("M", "N"), "DOE", 1970, "1995-01-02"),
+    staged("CASEY", NA, "DOE", 1970, "1995-01-03"),
+    staged("RILEY", "P", "ELSEWHERE", 1972, "1996-01-01")
+  )
+}
+
+test_that("merges that share a UID form groups with one survivor, and chains repoint the registry", {
+  f <- fixture()
+  root <- tempfile("identity")
+  built <- build_lookup(f, three(), root)
+  u <- vapply(c("1995-01-01", "1995-01-02", "1995-01-03"), function(d) {
+    built$lookup$uid[built$lookup$first_name == "CASEY" & built$lookup$appointed == as.Date(d)][1]
+  }, character(1))
+  other <- uid_of(built$lookup, "RILEY", "ELSEWHERE", "P", 1972)
+  path <- file.path(root, identity$files$registry)
+  apply_rows <- function(pairs, keep) {
+    write_sheet(root, pairs, keep)
+    tryCatch(utils::capture.output(identity$apply_merges(root, inputs = built$inputs)),
+             error = conditionMessage)
+  }
+
+  # A UID dropped into two others, or a cycle, has no single survivor.
+  message <- apply_rows(rbind(c(u[1], u[2]), c(u[2], u[3])), c("a", "b"))
+  expect_match(message, "merges on rows 2, 3 share UIDs but do not resolve")
+  message <- apply_rows(rbind(c(u[1], u[2]), c(u[2], u[3]), c(u[3], u[1])), c("b", "b", "b"))
+  expect_match(message, "rows 2, 3, 4")
+  expect_false(file.exists(path))
+  # The kept UID must be in the lookup.
+  message <- apply_rows(rbind(c(id16(99), u[2])), "a")
+  expect_match(message, "the UID that the merges on rows 2 keep is not in the officer lookup")
+
+  # One group: the first profile keeps its UID and absorbs both others.
+  output <- apply_rows(rbind(c(u[1], u[2]), c(u[3], u[1])), c("a", "b"))
+  expect_match(output, "wrote 2 merges .* \\(3 registry rows added, 0 repointed\\)")
+  registry <- read_csv(path)
+  expect_equal(registry$appointed, c("1995-01-02", "1995-01-02", "1995-01-03"))
+  expect_equal(registry$middle_initial, c("M", "N", ""))
+  expect_true(all(registry$uid == u[1]))
+  merged <- build_lookup(f, three(), root, registry = path)
+  expect_true(all(merged$lookup$uid[merged$lookup$first_name == "CASEY"] == u[1]))
+
+  # A later merge drops the survivor into the officer's other UID: its rows
+  # are repointed, and its own aliases get rows.
+  built <- merged
+  original <- readLines(path)
+  output <- apply_rows(rbind(c(u[1], other), c(u[1], u[2]), c(u[3], u[1])), c("b", "a", "b"))
+  expect_match(output, "wrote 3 merges .* \\(1 registry rows added, 3 repointed\\)")
+  expect_identical(readLines(paste0(path, ".bak")), original)
+  registry <- read_csv(path)
+  expect_true(all(registry$uid == other))
+  chained <- build_lookup(f, three(), root, registry = path)$lookup
+  expect_true(all(chained$uid == other))
+})
+
+test_that("an alias bound elsewhere stops the merge, and so does a merge the registry cannot express", {
+  f <- fixture()
+  root <- tempfile("identity")
+  built <- build_lookup(f, three(), root)
+  u <- vapply(c("1995-01-01", "1995-01-02", "1995-01-03"), function(d) {
+    built$lookup$uid[built$lookup$first_name == "CASEY" & built$lookup$appointed == as.Date(d)][1]
+  }, character(1))
+  other <- uid_of(built$lookup, "RILEY", "ELSEWHERE", "P", 1972)
+  path <- file.path(root, identity$files$registry)
+  # An alias of the dropped UID is already bound to an unrelated UID.
+  utils::write.csv(transform(staged("CASEY", "N", "DOE", 1970, "1995-01-02"), uid = other), path,
+                   row.names = FALSE, na = "")
+  original <- tools::md5sum(path)
+  write_sheet(root, rbind(c(u[1], u[2])), "a")
+  message <- tryCatch(identity$apply_merges(root, inputs = built$inputs), error = conditionMessage)
+  expect_match(message, "already binds 1 aliases .* rows 2 drop to a UID that no merge drops")
+  expect_identical(tools::md5sum(path), original)
+  unlink(path)
+
+  # Two employee numbers bound to one UID are a registry conflict, so a group
+  # that merges two CLEAR-verified UIDs into a third cannot be expressed.
+  utils::write.csv(data.frame(
+    FIRST_NAME = "Casey", MIDDLE_NAME = c("M", "M"), LAST_NAME = "Doe",
+    APPOINTED_DATE = c("1995-01-02", "1995-01-03"), BIRTH_YEAR = 1970, EMPLOYEE_NO = c("11", "12")
+  ), f$clear, row.names = FALSE)
+  rows <- rbind(three(), staged("CASEY", "M", "DOE", 1970, "1995-01-03"))
+  built <- build_lookup(f, rows, root, clear = TRUE)
+  write_sheet(root, rbind(c(u[1], u[2]), c(u[1], u[3])), c("a", "a"))
+  message <- tryCatch(identity$apply_merges(root, inputs = built$inputs), error = conditionMessage)
+  expect_match(message, "aliases of the merges on rows 2, 3 would not take the surviving UID \\(conflicting_registry: [0-9]+\\)")
+  expect_match(message, "Nothing changed")
+  expect_false(any(grepl(paste(c(u, other, "CASEY", "DOE"), collapse = "|"), message)))
+  expect_false(file.exists(path))
+  # Either merge alone binds one employee number and resolves.
+  write_sheet(root, rbind(c(u[1], u[2]), c(u[1], u[3])), c("a", "a"), c("merge", ""))
+  utils::capture.output(identity$apply_merges(root, inputs = built$inputs))
+  merged <- build_lookup(f, rows, root, clear = TRUE, registry = path)$lookup
+  expect_true(all(merged$uid[merged$appointed %in% as.Date(c("1995-01-01", "1995-01-02"))] == u[1]))
+})
+
+test_that("without merge decisions nothing is written", {
+  root <- project()
+  utils::capture.output(identity$review(root))
+  output <- utils::capture.output(identity$apply_merges(root, inputs = list()))
+  expect_match(output, "no merge decisions")
+  expect_false(file.exists(file.path(root, identity$files$registry)))
+})

@@ -37,11 +37,16 @@
 #'   agrees        rows where that officer is the name-key uid
 #'   precision     agrees / one officer
 #'   floor         the least precision declared in proc/spec.R
+#'
+#' With `identity`, a third table counts the probable split identities of
+#' `proc/identity.R`: the candidate pairs of UIDs by differing field and
+#' signal, and the UIDs in them.
 
 box::use(
   polars[pl],
   proc/aid[match_statuses],
   proc/badge,
+  proc/identity,
   proc/uid
 )
 
@@ -170,7 +175,34 @@ badge_lines <- function(checked) {
   )
 }
 
-write_markdown <- function(path, bounds, rows, checked = NULL) {
+# The candidate pairs of `identity$candidates()` for the files in `settings`
+# (`officer_path`, `badge_path` and `force_path`), by differing field and
+# signal, and the UIDs in them.
+identity_lines <- function(settings) {
+  if (is.null(settings)) return(character())
+  n <- identity$tally(identity$candidates(settings$officer_path, settings$badge_path,
+                                          settings$force_path))
+  label <- ifelse(rownames(n$pairs) %in% c("none", "several", "total"), rownames(n$pairs),
+                  sprintf("`%s`", rownames(n$pairs)))
+  cells <- apply(n$pairs, 1L, function(r) paste(format(r, big.mark = ",", trim = TRUE), collapse = " | "))
+  c(
+    "",
+    "## Probable split identities",
+    "",
+    paste("A candidate is a pair of UIDs that are the officer of one use-of-force report (force), or",
+          "that hold one star on overlapping days and agree on at least three of first name, last name,",
+          "appointment date and birth year (star). See [Split identities](README.md#split-identities):",
+          "nothing is merged without a reviewed decision."),
+    "",
+    paste("| differing field |", paste(colnames(n$pairs), collapse = " | "), "|"),
+    paste0("|---|", paste(rep("---:", ncol(n$pairs)), collapse = "|"), "|"),
+    sprintf("| %s | %s |", label, unname(cells)),
+    "",
+    sprintf("_UIDs in a candidate pair: %s._", format(n$uids, big.mark = ","))
+  )
+}
+
+write_markdown <- function(path, bounds, rows, checked = NULL, identities = character()) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -186,7 +218,8 @@ write_markdown <- function(path, bounds, rows, checked = NULL) {
     "|---|---:|---:|---:|---:|---:|---:|",
     vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
                                                  as.list(unname(r)))), character(1)),
-    badge_lines(checked)
+    badge_lines(checked),
+    identities
   )
   writeLines(lines, path)
 }
@@ -202,18 +235,23 @@ write_markdown <- function(path, bounds, rows, checked = NULL) {
 #'   history; `officer_path`, the officer lookup; and `consumers`, a list
 #'   named by source of `list(raw, on, dates, floor)`: the raw stage, the UID
 #'   join key, the date columns and the floor of each badge consumer.
+#' @param identity Optional. For the probable split identities: the officer
+#'   lookup (`officer_path`), the badge history (`badge_path`) and the force
+#'   table (`force_path`).
 #' @return out_path (so callers — including the {targets} target — can
 #'   chain on it for `format = "file"` tracking).
 #' @export
-build <- function(event_paths, assignment_path, out_path, badge = NULL) {
+build <- function(event_paths, assignment_path, out_path, badge = NULL, identity = NULL) {
   bounds <- assignment_bounds(assignment_path)
   results <- vapply(event_paths, \(p) rates(p, bounds), numeric(6))
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
   checked <- if (!is.null(badge) && length(badge$consumers)) self_check(badge)
+  identities <- identity_lines(identity)
 
   print_text(bounds, rows)
   if (!is.null(checked)) cat("\n", paste(badge_lines(checked)[-1L], collapse = "\n"), "\n", sep = "")
-  write_markdown(out_path, bounds, rows, checked)
+  if (length(identities)) cat("\n", paste(identities[-1L], collapse = "\n"), "\n", sep = "")
+  write_markdown(out_path, bounds, rows, checked, identities)
   out_path
 }

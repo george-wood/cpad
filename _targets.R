@@ -214,6 +214,7 @@ officer_inputs <- list(
   tar_target(aid_code, c("proc/aid.R", "proc/assignment_id.R")),
   tar_target(badge_code, "proc/badge.R"),
   tar_target(diagnostics_code, "proc/diagnostics.R"),
+  tar_target(identity_code, c("proc/identity.R", "proc/spec.R")),
   tar_target(integrity_code, c("proc/integrity.R", "proc/spec.R")),
   tar_target(manifest_code, "proc/manifest.R"),
   tar_target(parquet_code, "proc/parquet.R"),
@@ -402,7 +403,9 @@ event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
 # it counts are the constants of proc/aid.R, so it also depends on aid_code.
 # With badge consumers, it also runs the star + date rule on each consumer's
 # name-resolved rows, from its raw stage, the officer lookup and the badge
-# history.
+# history. With a badge history and a force table, it counts the probable
+# split identities of proc/identity.R from them and the officer lookup. The
+# review sheet of `./make.sh identity-review` is not an input.
 event_specs <- Filter(function(s) s$event, specs)
 event_syms <- lapply(event_specs, function(s) {
   as.symbol(paste0("event_", s$name))
@@ -416,6 +419,9 @@ consumers <- as.call(c(list(quote(list)), stats::setNames(
   }),
   vapply(consumer_specs, function(s) s$name, character(1))
 )))
+identity_files <- if (length(roster_specs) && "force" %in% event_names) {
+  quote(list(officer_path = officer_parquet, badge_path = badge_parquet, force_path = event_force))
+}
 diagnostics_target <- tar_target_raw(
   "diagnostics_md",
   if (length(consumer_specs)) {
@@ -425,22 +431,28 @@ diagnostics_target <- tar_target_raw(
         aid_code
         uid_code
         badge_code
+        identity_code
         diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
                           badge = list(path = badge_parquet, officer_path = officer_parquet,
-                                       consumers = CONSUMERS))
+                                       consumers = CONSUMERS),
+                          identity = IDENTITY)
       },
-      list(EVT = as.call(c(list(quote(c)), event_syms)), NMS = event_names, CONSUMERS = consumers)
+      list(EVT = as.call(c(list(quote(c)), event_syms)), NMS = event_names, CONSUMERS = consumers,
+           IDENTITY = identity_files)
     )
   } else {
     substitute(
       {
         diagnostics_code
         aid_code
-        diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md")
+        identity_code
+        diagnostics$build(stats::setNames(EVT, NMS), shift_assignment, "diagnostics.md",
+                          identity = IDENTITY)
       },
       list(
         EVT = as.call(c(list(quote(c)), event_syms)),
-        NMS = event_names
+        NMS = event_names,
+        IDENTITY = identity_files
       )
     )
   }

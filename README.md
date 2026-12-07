@@ -48,14 +48,14 @@ Each project needs the same private UID key across its rebuilds. Restore the exi
 (umask 077 && mkdir -p private && set -C && openssl rand -hex 32 > private/officer-uid.key)
 ```
 
-The key and `private/officer.parquet` stay in the ignored `private/` directory. Retain the key securely because a different key issues different UIDs. A reviewed `private/officer-uid-registry.csv` can bind a corrected alias to its previously issued UID. Its columns are `first_name`, `middle_initial`, `last_name`, `appointed` (ISO date), `yob`, and `uid`. Back up and restore the registry together with the key if it exists.
+The key and `private/officer.parquet` stay in the ignored `private/` directory. Retain the key securely because a different key issues different UIDs. A reviewed `private/officer-uid-registry.csv` can bind a corrected alias to its previously issued UID. Its columns are `first_name`, `middle_initial`, `last_name`, `appointed` (ISO date), `yob`, and `uid`. `./make.sh identity-apply` adds the reviewed merges of split identities to it (see [Split identities](#split-identities)). Back up and restore the registry together with the key if it exists.
 
 ```sh
 Rscript tests/run.R
 ./make.sh
 ```
 
-`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables and the badge history (`db/badge.parquet`, see [Badge history](#badge-history)) are under `db/`, with match rates in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs materializes temporary Parquet copies of the assignment stages in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
+`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables and the badge history (`db/badge.parquet`, see [Badge history](#badge-history)) are under `db/`, with match rates and the probable split identities in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs materializes temporary Parquet copies of the assignment stages in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
 
 Every Parquet file under `db/`, including the stages, and `private/officer.parquet` uses zstd compression at level 3 and row groups of 262,144 rows. Rows are written in a total order. The leading sort key below comes first. Every remaining column follows in schema order, and nulls sort last. Nested columns, such as `assignment_source_rows` and the officer lookup's `sources`, are not part of the order, so a table with a nested column has a unique ID in its key. Before the UID join, the officer's last name, first name, appointment date, and birth year take the place of `uid`. The keys are declared in `proc/spec.R` and applied in `proc/parquet.R`.
 
@@ -204,6 +204,39 @@ A source declared `badge_consumer` in `proc/spec.R` (in the current data, warran
 - When exactly one holder is left, the row takes its `uid`, `uid_status` is `resolved`, and `uid_reason` is `badge_date`. A source with only the appointment year, such as warrant, also takes the appointment date that the officer's aliases share.
 
 A row with two or more holders left, a holder without a `uid`, no holder, or no holder with its last name keeps its name-key status and reason. `validation.md` counts these outcomes for each consumer. It also reruns the rule on the consumer's rows resolved by name that have a star and a date, as if the name were not known. Where the rule returns one officer, that officer must be the name-key `uid` on at least the share that the consumer declares as `floor` (0.995 for warrant), or the build fails. `diagnostics.md` shows the same coverage and precision. A source cannot be both badge evidence and a badge consumer, because the fallback would then resolve rows with evidence built from them. `proc/spec.R` stops with an error for such a declaration.
+
+### Split identities
+
+A UID comes from an officer's profile or CLEAR employee number (see [Identifier recipes](#identifier-recipes)), so a changed surname or a corrected appointment date gives one officer a second UID that the name key never links. `proc/identity.R` looks for such pairs of UIDs in the built files. Two signals point to one.
+
+- Star: both UIDs hold one star on overlapping days in the badge history, an open interval running to its `as_of`. Unrelated officers hand a star over on a shared day, so this signal also needs the two UIDs to agree on at least three of first name, last name, appointment date, and birth year.
+- Force: both UIDs are the officer of one use-of-force report.
+
+A field agrees when the values of the two UIDs' aliases in the officer lookup have one in common. Nulls never match. A pair with either signal is a candidate. `diagnostics.md` counts the candidates by signal and by the field that differs, and the UIDs in them. The candidates depend only on the built files, so a pair disappears once it is merged.
+
+Nothing is merged without a reviewed `merge` decision. Two commands, which are not targets, keep a private review sheet and turn its decisions into rows of the UID registry. Nothing in the build reads the sheet.
+
+```sh
+./make.sh identity-review
+./make.sh identity-apply
+./make.sh
+```
+
+`./make.sh identity-review` writes or refreshes `private/identity-review.csv`, with one row per candidate pair. Several values in one field are joined with `|`.
+
+- `uid_a` and `uid_b` are the pair. The reviewer types `decision` (blank, `merge`, or `distinct`), `keep` (`a` or `b`, the UID that a merge keeps), and `note`. `keep` starts as the side with more shifts, then more event rows, then `a`.
+- `applied` is true when every alias recorded for either side now has the UID that the row's merges keep.
+- The evidence of the pair is `signal` (`star`, `force`, or `both`), `stars`, `star_overlap_days` (the longest overlap), `force_reports`, `same_first_name`, `same_last_name`, `same_appointed`, `same_yob`, `fields_agree`, and `differs`: the field that differs when three agree, `none` when all four do, and otherwise `several`.
+- Each side, with the suffix `_a` or `_b`, has the first names, last names, appointment dates, birth years, and middle initials of its aliases, its supporting sources (`sources`), whether an alias resolves through a CLEAR employee number (`clear`), its shifts in `db/assignment.parquet`, its rows in the event tables (`events`), the first and last date of either (`first_seen` and `last_seen`), and its aliases (`aliases`, each as first name, middle initial, last name, appointment date, and birth year joined with `/`).
+- `shared_shift_days` counts the dates on which both UIDs have a shift, which one officer should not have. `clear_differs` is true when both sides rest on a CLEAR employee number. CLEAR then treats them as two employees, which is evidence against a merge.
+
+A refresh keeps `decision`, `keep`, and `note` as typed. The evidence of a row is refreshed while its pair is a candidate and stays as it was once the pair is not, for example after a merge. Rows are never removed, and new candidates are appended with a blank decision. The previous sheet is kept as `private/identity-review.csv.bak`. An unknown `decision` or `keep` stops the command with the numbers of the rows that have it.
+
+`./make.sh identity-apply` writes the `merge` rows to `private/officer-uid-registry.csv` and creates the file if needed. Merges that share a UID form a group, which must resolve to one surviving UID in the officer lookup. For each profile of a dropped UID, the command binds one row per middle initial of its aliases, or one row without a middle initial when they have none, to the surviving UID. With all its middle initials in the registry, a profile resolves entirely to the registry UID, including the alias without a middle initial, and its undated aliases follow its dated ones (see [Linkage columns](#linkage-columns)). A single middle initial is not enough when CLEAR verifies another. Rows that point at a dropped UID, from an earlier merge, are repointed to the survivor. Before writing, the command rebuilds the officer lookup in memory with the new registry. It stops if an alias of a merged UID would not take the surviving UID or another officer's alias would change its UID, and also when the registry already binds an alias of a dropped UID to another UID. Existing rows are kept, a second run changes nothing, and the previous registry is kept as `private/officer-uid-registry.csv.bak`. The next `./make.sh` rebuilds the lookup and every table with the merged UIDs, and the next refresh marks the row `applied`. To undo a merge, remove its rows from the registry and rebuild.
+
+The registry cannot bind the aliases of two CLEAR employee numbers to one UID, which the lookup treats as a registry conflict that leaves both unresolved. A group that drops two UIDs resting on different employee numbers into one survivor stops at the check, and so does a later merge into a survivor whose registry rows already bind another employee number.
+
+The review sheet and the registry hold officer names and UIDs, so they stay in `private/`. Back up the registry together with the UID key: without it, a rebuild issues the dropped UIDs again.
 
 ### Identifier recipes
 

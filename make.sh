@@ -7,7 +7,14 @@
 #   ./make.sh outdated       # list the targets a build would rerun
 #   ./make.sh visnetwork     # open the DAG viewer
 #   ./make.sh destroy        # nuke targets metadata
+#   ./make.sh identity-review   # write or refresh private/identity-review.csv,
+#                               # the probable split identities to review
+#   ./make.sh identity-apply    # write its merge decisions to the UID registry
+#                               # private/officer-uid-registry.csv; then build
 #   ./make.sh 'tar_make(names = raw_arrest)'   # arbitrary targets expr
+#
+# The two identity commands are not targets. Nothing in the build reads the
+# review sheet, and the next build reads the registry that identity-apply writes.
 #
 # Before anything else, the script compares the R on PATH with the R version
 # recorded in renv.lock. A different major.minor version stops the run. A
@@ -47,6 +54,8 @@ case "${1:-make}" in
     ;;
   visnetwork) expr='targets::tar_visnetwork()' ;;
   destroy)    expr='targets::tar_destroy()' ;;
+  identity-review) expr='options(box.path = getwd()); box::use(proc/identity); identity$review()' ;;
+  identity-apply)  expr='options(box.path = getwd()); box::use(proc/identity); identity$apply_merges()' ;;
   *)          expr="targets::$1" ;;
 esac
 
