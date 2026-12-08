@@ -153,6 +153,43 @@ test_that("the row ID payload is a fixed list that the column table cannot reord
                    c("assignment_row_id", payload, "assignment_source_rows", "tenure"))
 })
 
+test_that("grouping the records one year at a time matches one grouping of them all", {
+  # The years meet between the first two dates. A shift on each side crosses
+  # midnight, the one of 31 December into the next year. Two records have no
+  # date that parses.
+  first <- release_csv(c(
+    sample_row(date = "31-Dec-2019"),
+    sample_row(date = "01-Jan-2020"),
+    sample_row(date = "01-Jan-2020", editor = "CHANGED"),
+    sample_row(date = "31-Dec-2019", star = "002"),
+    sample_row(date = "31-Dec-2019", start = "2300", end = "0700"),
+    sample_row(date = "not a date")
+  ))
+  second <- release_csv(c(
+    sample_row(date = "01-Jan-2020"),
+    sample_row(date = "31-Dec-2019", star = "002", editor = "CHANGED"),
+    sample_row(date = "01-Jan-2020", start = "2300", end = "0700"),
+    sample_row(date = "")
+  ))
+  files <- released(c(first, second))
+  occurrence <- pl$struct("source_file", "source_row", "modified_by_last", "modified_by_first",
+                          "modified_date")
+  expected <- assignment$records(files)$
+    group_by(!!!assignment$payload)$
+    agg(occurrence$sort_by("source_file", "source_row")$alias("assignment_source_rows"))
+  built <- assignment$build(files, chunk_size = 2)$
+    select(!!!assignment$payload, "assignment_source_rows")
+  in_order <- function(lf) collect_data(lf$sort(!!!assignment$payload, nulls_last = TRUE))
+
+  expect_identical(in_order(built), in_order(expected))
+  # Six payloads: the repeat across files, the modifier variants and the two
+  # records without a date each share one.
+  rows <- in_order(built)
+  expect_identical(nrow(rows), 6L)
+  expect_identical(vapply(rows$assignment_source_rows, nrow, 1L), c(1L, 2L, 1L, 3L, 1L, 2L))
+  expect_true(is.na(rows$date[[6]]))
+})
+
 test_that("analytical assignment IDs distinguish missing values and unresolved officers", {
   file <- release_csv(c(sample_row(star = "001", unit = ""),
                         sample_row(star = "002", unit = "null"),

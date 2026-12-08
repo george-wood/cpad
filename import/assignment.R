@@ -64,21 +64,18 @@ payload <- c(
 # The modifier fields, which each occurrence keeps in `assignment_source_rows`.
 modifiers <- c("modified_by_last", "modified_by_first", "modified_date")
 
-#' Scan the assignment release and preserve each normalized payload once.
-#' Grouping uses the payload values. Records that differ only in the modifier
-#' fields share a row, and `assignment_source_rows` lists every occurrence.
-#' Source row numbers are one-based CSV records, excluding the header.
+#' The normalized released records of `files`, with the CSV path
+#' (`source_file`), the one-based record number excluding the header
+#' (`source_row`) and the modifier fields of each.
 #' @export
-build <- function(files = path(), chunk_size = 1e6) {
+records <- function(files = path()) {
   table <- columns()$p602033
   released <- lapply(as.character(files$p602033), function(file) {
     scan_columns(file, table, types(), row_index_name = "source_row",
                  row_index_offset = 1L)$
       with_columns(pl$lit(file)$alias("source_file"))
   })
-  source_row <- pl$struct("source_file", "source_row", !!!modifiers)
-
-  distinct <- pl$concat(!!!released)$
+  pl$concat(!!!released)$
     with_columns(
       pl$
         col("appointed")$
@@ -113,12 +110,34 @@ build <- function(files = path(), chunk_size = 1e6) {
         otherwise(
           pl$col("dt_end")
         )
-    )$
-    group_by(!!!payload)$
-    agg(source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows"))
+    )
+}
 
-  rows <- with_id(distinct, "assignment_row_id", row_label, payload,
-                  chunk_size = chunk_size)
+#' Scan the assignment release and preserve each normalized payload once.
+#' Grouping uses the payload values. Records that differ only in the modifier
+#' fields share a row, and `assignment_source_rows` lists every occurrence.
+#' @export
+build <- function(files = path(), chunk_size = 1e6) {
+  # A list aggregation does not stream, so the grouping holds the records it
+  # groups in memory. It therefore groups one year of `date` at a time. The
+  # payload includes `date`, so the records of one payload share a year or
+  # all lack a date. The records are written to a temporary folder for each
+  # year, and one for the records without a date.
+  dir <- tempfile("cpad-assignment-")
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  records(files)$sink_parquet(
+    pl$PartitionBy(dir, key = pl$col("date")$dt$year()$alias("year"), include_key = FALSE)
+  )
+  years <- lapply(list.dirs(dir, recursive = FALSE), pl$scan_parquet, hive_partitioning = FALSE)
+  # A release without records writes no folder.
+  if (!length(years)) years <- list(records(files))
+  source_row <- pl$struct("source_file", "source_row", !!!modifiers)
+  rows <- pl$concat(!!!lapply(years, function(year) {
+    distinct <- year$
+      group_by(!!!payload)$
+      agg(source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows"))
+    with_id(distinct, "assignment_row_id", row_label, payload, chunk_size = chunk_size)
+  }))
   # Each row is one distinct payload, so two payloads share an ID exactly when
   # there are fewer distinct IDs than rows.
   counts <- as.data.frame(rows$filter(pl$col("assignment_row_id")$is_not_null())$select(
