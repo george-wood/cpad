@@ -316,16 +316,19 @@ shared_days <- function(found, uids, root) {
   ifelse(is.na(n), 0L, n)
 }
 
-# For each pair, the event rows of `uid_a` whose `dt` lies within a shift of
-# `uid_b`, from its `dt_start` to its `dt_end`, in `a_in_b`, and those of
-# `uid_b` within a shift of `uid_a` in `b_in_a`.
+# For each pair, the event rows of `uid_a` whose `dt` lies within a shift that
+# `uid_b` worked, from its `dt_start` to its `dt_end`, in `a_in_b`, and those
+# of `uid_b` within a shift that `uid_a` worked in `b_in_a`. A shift is worked
+# when `present_for_duty` is true, a null counting as false: an event inside
+# a row for a day off is no evidence that the two are one person.
 events_in_shifts <- function(found, uids, root) {
   stages <- stage_files(root)
-  # Per UID and shift start, the latest end of its shifts that start then or
-  # earlier. An instant lies within a shift of the UID when this reach at the
-  # last start on or before it is on or after it.
+  # Per UID and shift start, the latest end of its worked shifts that start
+  # then or earlier. An instant lies within a shift of the UID when this reach
+  # at the last start on or before it is on or after it.
   reach <- pl$scan_parquet(stages$shift)$
-    filter(among("uid", uids) & pl$col("dt_start")$is_not_null() & pl$col("dt_end")$is_not_null())$
+    filter(among("uid", uids) & pl$col("present_for_duty")$fill_null(FALSE) &
+             pl$col("dt_start")$is_not_null() & pl$col("dt_end")$is_not_null())$
     group_by("uid", "dt_start")$
     agg(pl$col("dt_end")$max())$
     sort("uid", "dt_start")$
@@ -524,7 +527,8 @@ write_private <- function(rows, path) {
 #'   `|`.
 #' - `shared_shift_days`, the dates on which both have a shift,
 #'   `events_a_in_shifts_b`, the event rows of `uid_a` whose `dt` lies within
-#'   a shift of `uid_b`, `events_b_in_shifts_a` the reverse, and
+#'   a shift that `uid_b` worked (`present_for_duty` true),
+#'   `events_b_in_shifts_a` the reverse, and
 #'   `clear_differs`, true when both sides rest on a CLEAR employee number.
 #' A refresh keeps the typed columns of every row, refreshes the evidence of
 #' the rows whose pair is still a candidate, keeps that of the others as it

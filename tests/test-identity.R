@@ -55,12 +55,15 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
   }
 }
 
-# Shifts: `uid` and `date`, each from midnight for 8 hours or for `hours`.
+# Shifts: `uid` and `date`, each from midnight for 8 hours or for `hours`,
+# and `present_for_duty` from `present`, true by default.
 write_shifts <- function(rows, root) {
   shift <- Filter(function(s) isTRUE(s$shift), spec$sources())[[1L]]
   start <- pl$col("date")$cast(pl$Datetime("us"))
   hours <- if (is.null(rows$hours)) rep(8, nrow(rows)) else rows$hours
-  write_frame(pl$DataFrame(uid = rows$uid, date = as.Date(rows$date), hours = hours)$with_columns(
+  present <- if (is.null(rows$present)) rep(TRUE, nrow(rows)) else rows$present
+  write_frame(pl$DataFrame(uid = rows$uid, date = as.Date(rows$date), hours = hours,
+                           present_for_duty = present)$with_columns(
     pl$col("uid")$cast(pl$String), start$alias("dt_start"),
     (start + pl$duration(hours = pl$col("hours")))$alias("dt_end")
   )$drop("hours"), root, spec$stage_path(shift, "shift"))
@@ -198,24 +201,28 @@ late_officers <- function() {
 }
 
 # u22 has a 36-hour shift from 2006-02-28 and an 8-hour shift on 2006-03-01,
-# u21 an 8-hour shift on 2011-05-01.
+# u21 an 8-hour shift on 2011-05-01. u22 was not present for duty on
+# 2007-03-01, and its row for 2008-03-01 has a null `present_for_duty`; u21
+# was not present on 2011-05-02.
 late_shifts <- function() {
-  data.frame(uid = id16(c(22, 22, 21, 26, 28, 29, 30)),
+  data.frame(uid = id16(c(22, 22, 21, 26, 28, 29, 30, 22, 22, 21)),
              date = c("2006-02-28", "2006-03-01", "2011-05-01", "2010-01-01", "2006-03-01", "2006-03-01",
-                      "2006-03-01"),
-             hours = c(36, 8, 8, 8, 8, 8, 8))
+                      "2006-03-01", "2007-03-01", "2008-03-01", "2011-05-02"),
+             hours = c(36, 8, 8, 8, 8, 8, 8, 8, 8, 8), present = c(rep(TRUE, 7), FALSE, NA, FALSE))
 }
 
 # Force rows: u21 at the start of u22's long shift, inside both of its shifts,
 # inside only the long one, which the later short shift does not reach, and
-# after both; u22 at the end of u21's shift; u24; and the shared reports of
-# u27 and u28 and of u33 and u34.
+# after both; u22 at the end of u21's shift; u24; u21 inside u22's two rows
+# for days not worked and u22 inside u21's; and the shared reports of u27 and
+# u28 and of u33 and u34.
 late_events <- function() {
-  data.frame(force_id = c("G1", "G2", "G3", "G4", "G5", "G6", "F8", "F8", "F9", "F9"),
-             uid = id16(c(21, 21, 21, 21, 22, 24, 27, 28, 33, 34)),
+  data.frame(force_id = c("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "F8", "F8", "F9", "F9"),
+             uid = id16(c(21, 21, 21, 21, 22, 24, 21, 21, 22, 27, 28, 33, 34)),
              dt = c("2006-02-28 00:00", "2006-03-01 07:00", "2006-03-01 10:00", "2006-03-01 13:00",
-                    "2011-05-01 08:00", "2006-03-01 10:00", "2012-01-01 10:00", "2012-01-01 10:00",
-                    "2006-03-01 10:00", "2006-03-01 10:00"))
+                    "2011-05-01 08:00", "2006-03-01 10:00", "2007-03-01 04:00", "2008-03-01 04:00",
+                    "2011-05-02 04:00", "2012-01-01 10:00", "2012-01-01 10:00", "2006-03-01 10:00",
+                    "2006-03-01 10:00"))
 }
 
 late_project <- function() {
@@ -277,16 +284,19 @@ read_csv <- function(path) {
   utils::read.csv(path, colClasses = "character", na.strings = character(), check.names = FALSE)
 }
 
-test_that("the review sheet counts the event rows of each side inside the other's shifts", {
+test_that("the review sheet counts the event rows of each side inside the other's worked shifts", {
   root <- late_project()
   utils::capture.output(identity$review(root))
   rows <- read_csv(file.path(root, identity$files$sheet))
   expect_equal(rows$uid_a, id16(c(21, 27, 33)))
   expect_equal(rows$activity_lead_days, c("1403", "0", "1402"))
-  # u21: the start of the long shift, inside both, inside the long one only.
-  # u27's report falls outside u28's shift, and u34 has no shift.
+  # u21: the start of the long shift, inside both, inside the long one only,
+  # but not inside u22's rows for days not worked, one with a null
+  # `present_for_duty`. u27's report falls outside u28's shift, and u34 has no
+  # shift.
   expect_equal(rows$events_a_in_shifts_b, c("3", "0", "0"))
-  # u22: the end of u21's shift. u27 and u33 have no shift.
+  # u22: the end of u21's shift, but not inside u21's row for a day not
+  # worked. u27 and u33 have no shift.
   expect_equal(rows$events_b_in_shifts_a, c("1", "0", "0"))
   expect_equal(rows$shared_shift_days, c("0", "0", "0"))
   expect_equal(rows$appointed_b[1], "2010-01-01|2011-01-01")
@@ -378,7 +388,7 @@ test_that("a sheet written before the activity signal refreshes with the new col
   write_lookup(rbind(lookup, late_officers()), root)
   write_badge(lapply(held(), function(r) { if (identical(r[[2]], id16(2))) r[[2]] <- id16(1); r }), root)
   write_events(rbind(reports(), late_events()), root, data.frame(uid = id16(7), dt = "2013-01-01 09:00"))
-  write_shifts(rbind(data.frame(uid = id16(1), date = "2010-06-05", hours = 8), late_shifts()), root)
+  write_shifts(rbind(data.frame(uid = id16(1), date = "2010-06-05", hours = 8, present = TRUE), late_shifts()), root)
   utils::capture.output(identity$review(root))
   rows <- read_csv(sheet)
   expect_equal(names(rows), names(fresh))
