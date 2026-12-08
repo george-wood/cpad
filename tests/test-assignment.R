@@ -211,7 +211,7 @@ test_that("the final assignment table has one row per shift", {
 
 test_that("assignment stages write distinct files and only the shift stage is final", {
   s <- spec$get("assignment")
-  paths <- c(spec$raw_path(s), spec$keyed_path(s), spec$shift_path(s))
+  paths <- vapply(spec$stages(s), function(stage) spec$stage_path(s, stage), "", USE.NAMES = FALSE)
   expect_identical(paths, c("db/stages/raw/assignment.parquet",
                             "db/stages/keyed/assignment.parquet", "db/assignment.parquet"))
 })

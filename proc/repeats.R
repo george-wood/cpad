@@ -68,23 +68,22 @@ drop <- function(frame, resolved = FALSE, vary = character()) {
   if (length(vary)) collapse(frame, vary) else frame$unique()
 }
 
-#' Row counts of a source declared distinct. `source` is the lazy frame of
-#' its importer, `keyed` the lazy UID join of its raw stage, `vary` the
-#' columns its source rows may differ in and `keyed_vary` the further columns
-#' its keyed rows may differ in. Returns the source rows, the exact repeats
-#' removed at the raw stage, the further rows that the raw stage merged into
-#' another row as variants, the exact repeats with a non-null `uid` removed
-#' at the keyed stage, and the further rows with a non-null `uid` that the
-#' keyed stage merged into another row as variants.
+#' Count the rows that `drop()` removes from `frame` with the same `resolved`
+#' and `vary`, collecting `frame` once. At the raw stage, `frame` is the lazy
+#' frame of a distinct source's importer, and the counts are its rows, the
+#' exact repeats removed and the further rows merged into another row as
+#' variants. At the keyed stage (`resolved`), `frame` is the lazy UID join of
+#' its raw stage, and the counts are the exact repeats with a non-null `uid`
+#' removed and the further rows with a non-null `uid` merged into another row
+#' as variants.
 #' @export
-tally <- function(source, keyed, vary = character(), keyed_vary = character()) {
-  n <- rows(source)
-  distinct <- rows(source$unique())
-  others <- setdiff(names(source$collect_schema()), vary)
-  groups <- if (length(vary)) rows(source$select(!!!others)$unique()) else distinct
-  resolved <- compared(keyed, TRUE)
-  kept <- rows(resolved$unique())
-  outside <- setdiff(names(keyed$collect_schema()), merged(keyed_vary, TRUE))
-  c(source = n, raw = n - distinct, variants = distinct - groups,
-    keyed = rows(resolved) - kept, keyed_variants = kept - rows(resolved$select(!!!outside)$unique()))
+tally <- function(frame, resolved = FALSE, vary = character()) {
+  frame <- compared(frame, resolved)$collect()$lazy()
+  n <- rows(frame)
+  distinct <- rows(frame$unique())
+  varying <- merged(vary, resolved)
+  outside <- setdiff(names(frame$collect_schema()), varying)
+  groups <- if (length(varying)) rows(frame$select(!!!outside)$unique()) else distinct
+  if (resolved) c(keyed = n - distinct, keyed_variants = distinct - groups)
+  else c(source = n, raw = n - distinct, variants = distinct - groups)
 }

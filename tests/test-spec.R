@@ -46,6 +46,7 @@ test_that("the defaults are filled once and the selectors read them", {
   expect_identical(named(spec$event_sources(filled)), "joined")
   expect_identical(spec$lookup_sources(filled), list())
   expect_error(spec$shift_source(filled), "exactly one source with a shift stage, not 0", fixed = TRUE)
+  expect_null(spec$force_source(filled))
 
   # The pipeline's sources: the seven sources of the officer lookup, the
   # event sources and the one shift source.
@@ -53,6 +54,26 @@ test_that("the defaults are filled once and the selectors read them", {
                    c("arrest", "assignment", "award", "force", "military", "roster", "stop"))
   expect_identical(named(spec$event_sources()), c("arrest", "contact", "force", "stop"))
   expect_identical(spec$shift_source()$name, "assignment")
+  expect_identical(spec$force_source()$name, "force")
   expect_identical(spec$officer_path(), "private/officer.parquet")
   expect_identical(spec$registry_path(), "private/officer-uid-registry.csv")
+})
+
+test_that("a source's last stage writes its final table and its other stages db/stages/", {
+  path <- function(s) {
+    vapply(spec$stages(s), function(stage) spec$stage_path(s, stage), "", USE.NAMES = FALSE)
+  }
+  filled <- spec$check_sources(list(plain, joined))
+  expect_identical(path(filled[[1L]]), "db/plain.parquet")
+  expect_identical(path(filled[[2L]]),
+                   c("db/stages/raw/joined.parquet", "db/stages/keyed/joined.parquet",
+                     "db/joined.parquet"))
+  # An event stage before a shift stage is not the last stage.
+  both <- spec$check_sources(list(modifyList(joined, list(shift = TRUE))))[[1L]]
+  expect_identical(path(both)[3:4], c("db/stages/event/joined.parquet", "db/joined.parquet"))
+  # The badge history stands in for the badge roster's final table.
+  expect_identical(path(spec$get("star")),
+                   c("db/stages/raw/star.parquet", "db/stages/keyed/star.parquet"))
+  expect_error(spec$stage_path(filled[[1L]], "keyed"), "unknown stage of source plain: keyed",
+               fixed = TRUE)
 })

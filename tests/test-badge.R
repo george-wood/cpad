@@ -475,7 +475,8 @@ merged_db <- function(f) {
   write(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root,
         spec$stage_path(consumer, "keyed"))
   list(root = root,
-       removed = list(consumer = repeats$tally(pl$scan_parquet(raw), join, keyed_vary = "star")))
+       removed = list(consumer = c(repeats$tally(pl$scan_parquet(raw)),
+                                   repeats$tally(join, resolved = TRUE, vary = "star"))))
 }
 
 merged_failures <- function(db) {

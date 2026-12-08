@@ -780,7 +780,7 @@ check_consumer <- function(s, root, officer_path, badge_path) {
   dates <- s$badge_consumer$dates
   floor <- s$badge_consumer$floor
   keyed_path <- spec$stage_path(s, "keyed")
-  raw_path <- file.path(root, spec$raw_path(s))
+  raw_path <- file.path(root, spec$stage_path(s, "raw"))
   assessed <- uid$badge_outcomes(raw_path, s$on, dates, file.path(root, badge_path),
                                  file.path(root, officer_path))
   n <- badge$tally(assessed)

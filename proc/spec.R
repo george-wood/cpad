@@ -289,6 +289,14 @@ shift_source <- function(specs = sources()) {
   shift[[1L]]
 }
 
+#' The source of the use-of-force reports, whose event stage gives the force
+#' signal of the probable split identities (`proc/identity.R`), or NULL
+#' without one.
+#' @export
+force_source <- function(specs = sources()) {
+  Find(function(s) identical(s$name, "force"), event_sources(specs))
+}
+
 #' Path of the badge history, the table of star evidence that `proc/badge.R`
 #' builds from the badge evidence sources.
 #' @export
@@ -346,34 +354,6 @@ officer_labels <- function() officer$labels()
 #' @export
 final_path <- function(name) paste0("db/", name, ".parquet")
 
-#' Raw (stage-1) output path. If a source has no keyed and no event stage,
-#' raw IS the final stage, so it goes straight to db/<name>.parquet.
-#' @export
-raw_path <- function(s) {
-  if (s$key == "none" && !s$event) final_path(s$name)
-  else paste0("db/stages/raw/", s$name, ".parquet")
-}
-
-#' Keyed (stage-2) output path. If a source has no event or shift stage,
-#' keyed IS the final stage, so it goes straight to db/<name>.parquet. The
-#' badge roster source has no final table: the badge history stands in for
-#' it, so its keyed stage stays under db/stages/keyed/.
-#' Only defined for sources with key != "none".
-#' @export
-keyed_path <- function(s) {
-  if (s$event || s$shift || badge_roster(s)) paste0("db/stages/keyed/", s$name, ".parquet")
-  else final_path(s$name)
-}
-
-#' Event (stage-3) output path. Final stage for event sources.
-#' Only defined for sources with event = TRUE.
-#' @export
-event_path <- function(s) final_path(s$name)
-
-#' Shift (stage-3) output path. Final stage for sources with shift = TRUE.
-#' @export
-shift_path <- function(s) final_path(s$name)
-
 #' Stages a source writes, in build order: "raw", then "keyed" for a source
 #' with a UID join, then "event" or "shift" where declared.
 #' @export
@@ -381,11 +361,19 @@ stages <- function(s) {
   c("raw", if (s$key != "none") "keyed", if (s$event) "event", if (s$shift) "shift")
 }
 
-#' Output path of a source at one stage: "raw", "keyed", "event" or "shift".
+#' Output path of a source at one of its `stages()`. Its last stage writes
+#' its final table at `final_path()`, so the canonical output is at the same
+#' flat path however many stages the source has. The badge roster source has
+#' no final table: the badge history stands in for it. Every other stage
+#' writes db/stages/<stage>/<name>.parquet.
 #' @export
 stage_path <- function(s, stage) {
-  switch(stage, raw = raw_path(s), keyed = keyed_path(s), event = event_path(s),
-         shift = shift_path(s), stop("unknown stage: ", stage))
+  written <- stages(s)
+  if (length(stage) != 1L || !stage %in% written) {
+    stop("unknown stage of source ", s$name, ": ", paste(stage, collapse = ", "))
+  }
+  if (identical(stage, written[[length(written)]]) && !badge_roster(s)) final_path(s$name)
+  else paste0("db/stages/", stage, "/", s$name, ".parquet")
 }
 
 #' Leading sort key of a source's output at one stage. The final table

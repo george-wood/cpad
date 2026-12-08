@@ -651,9 +651,11 @@ update_registry <- function(existing, current, plan, lines) {
 
 # The inputs of the officer lookup, as the targets store under `root` records
 # them: the raw stages it reads, named by source, and the evidence and key
-# files. The call is qualified: a module imported by the pipeline that
-# imports from targets hashes differently in each session, which would leave
-# `diagnostics_md` always outdated.
+# files. The call is qualified: targets hashes each module that a command
+# uses together with the modules it imports, and `diagnostics_md` uses this
+# one through proc/diagnostics.R. A module that imports from targets hashes
+# differently in each session, which would leave `diagnostics_md` always
+# outdated.
 store_inputs <- function(root) {
   store <- file.path(root, "_targets")
   read <- function(name) {
@@ -666,7 +668,7 @@ store_inputs <- function(root) {
   lookup_sources <- spec$lookup_sources()
   list(
     paths = stats::setNames(
-      vapply(lookup_sources, function(s) file.path(root, spec$raw_path(s)), character(1)),
+      vapply(lookup_sources, function(s) file.path(root, spec$stage_path(s, "raw")), character(1)),
       vapply(lookup_sources, function(s) s$name, character(1))
     ),
     clear_path = read("clear_officer_evidence"),

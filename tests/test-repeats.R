@@ -69,7 +69,7 @@ test_that("after the UID join, a repeated row with a non-null uid is kept once",
   kept <- rows(repeats$drop(f$keyed, resolved = TRUE))
   expect_identical(kept[!is.na(kept$uid), "action"], c("hold", "push"))
   expect_equal(nrow(keyed) - nrow(kept), 1L)
-  expect_equal(repeats$tally(f$source, f$keyed),
+  expect_equal(c(repeats$tally(f$source), repeats$tally(f$keyed, resolved = TRUE)),
                c(source = 6, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
 })
 
@@ -114,9 +114,10 @@ test_that("rows that differ only in vary columns become one row, null where the 
   # Without `vary`, only the exact repeat goes.
   expect_equal(nrow(rows(repeats$drop(source))), 10L)
   keyed <- pl$LazyFrame(uid = c("x", "x", NA, NA))
-  expect_equal(repeats$tally(source, keyed, vary = c("star", "unit")),
+  expect_equal(c(repeats$tally(source, vary = c("star", "unit")),
+                 repeats$tally(keyed, resolved = TRUE)),
                c(source = 11, raw = 1, variants = 3, keyed = 1, keyed_variants = 0))
-  expect_equal(repeats$tally(source, keyed),
+  expect_equal(c(repeats$tally(source), repeats$tally(keyed, resolved = TRUE)),
                c(source = 11, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
 })
 
@@ -169,9 +170,9 @@ test_that("at the keyed stage, rows of one uid that differ only in uid_reason an
 
   # The tally counts the exact repeat and the rows collapsed as variants apart.
   source <- pl$LazyFrame(x = c(1, 1, 2))
-  expect_equal(repeats$tally(source, keyed, keyed_vary = "race"),
+  expect_equal(c(repeats$tally(source), repeats$tally(keyed, resolved = TRUE, vary = "race")),
                c(source = 3, raw = 1, variants = 0, keyed = 1, keyed_variants = 4))
-  expect_equal(repeats$tally(source, keyed),
+  expect_equal(c(repeats$tally(source), repeats$tally(keyed, resolved = TRUE)),
                c(source = 3, raw = 1, variants = 0, keyed = 1, keyed_variants = 2))
   expect_equal(nrow(kept), nrow(rows(keyed)) - 1 - 4)
 })
