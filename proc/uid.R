@@ -3,7 +3,8 @@
 box::use(
   polars[pl],
   proc/badge,
-  proc/officer
+  proc/officer,
+  proc/spec
 )
 
 comparison_key <- function(columns) paste0(".uid_key_", columns)
@@ -13,17 +14,7 @@ with_key <- function(frame, columns) {
   officer$normalize(frame, columns, output = comparison_key(columns))
 }
 
-lookup <- function(path, columns) {
-  frame <- pl$scan_parquet(path)
-  if (!"uid_status" %in% names(frame)) {
-    frame <- frame$with_columns(
-      pl$when(pl$col("uid")$is_not_null())$then(pl$lit("resolved"))$
-        otherwise(pl$lit("unmatched"))$alias("uid_status"),
-      pl$lit("officer_lookup")$alias("uid_reason")
-    )
-  }
-  with_key(frame, columns)
-}
+lookup <- function(path, columns) with_key(pl$scan_parquet(path), columns)
 
 # Every equally ranked alias participates. Multiple aliases for one UID may
 # collapse, but multiple UIDs or disputed aliases keep the result unresolved.
@@ -127,7 +118,7 @@ officer_appointed <- function(frame, officer_path) {
 #' fallback resolves its officer's appointment date.
 #' @export
 join <- function(db, on, validate = TRUE,
-                 officer_path = "private/officer.parquet",
+                 officer_path = spec$officer_path(),
                  badge_path = NULL, badge_dates = NULL) {
   if (missing(on)) on <- officer$key()
   original <- pl$scan_parquet(db)
@@ -148,7 +139,7 @@ join <- function(db, on, validate = TRUE,
 #' for the checks and diagnostics of a badge consumer.
 #' @export
 badge_outcomes <- function(db, on, dates, badge_path,
-                           officer_path = "private/officer.parquet") {
+                           officer_path = spec$officer_path()) {
   badge$assess(name_key(db, on, officer_path, candidates = TRUE), comparison_key(on), dates,
                badge_path, officer_path)
 }
@@ -159,7 +150,7 @@ badge_outcomes <- function(db, on, dates, badge_path,
 #' @export
 join_asof <- function(db, validate = TRUE, tolerance = NULL,
                       left_on = "yob_lower", right_on = "yob", ..., by,
-                      officer_path = "private/officer.parquet") {
+                      officer_path = spec$officer_path()) {
   original <- pl$scan_parquet(db)
   keys <- comparison_key(by)
   source <- with_key(original, by)$with_columns(

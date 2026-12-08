@@ -9,7 +9,7 @@ box::use(
 #' @export
 path <- function() {
   list(
-    p638148 = data_files("warrant/p638148", reg = "_1")
+    p638148 = data_files("warrant/p638148", "_1[.]csv$")
   )
 }
 

@@ -9,7 +9,7 @@ box::use(
 #' @export
 path <- function() {
   list(
-    p606699 = data_files("military", reg = "_3")
+    p606699 = data_files("military/p606699", "_3[.]csv$")
   )
 }
 
@@ -74,9 +74,6 @@ build <- function() {
         str$strptime(pl$Date, format = "%Y-%m-%d"),
       pl$col("reserve_discharged")$
         str$strptime(pl$Date, format = "%Y-%m-%d")
-    )$
-    sort(
-      "appointed"
     )$
     unique()
 }

@@ -68,13 +68,6 @@ drop <- function(frame, resolved = FALSE, vary = character()) {
   if (length(vary)) collapse(frame, vary) else frame$unique()
 }
 
-#' The number of exact repeats that `drop()` removes from a lazy frame.
-#' @export
-removed <- function(frame, resolved = FALSE) {
-  frame <- compared(frame, resolved)
-  rows(frame) - rows(frame$unique())
-}
-
 #' Row counts of a source declared distinct. `source` is the lazy frame of
 #' its importer, `keyed` the lazy UID join of its raw stage, `vary` the
 #' columns its source rows may differ in and `keyed_vary` the further columns

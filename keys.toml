@@ -13,7 +13,6 @@ stop_id = "CONTACT_CARD_ID"
 force_id = "TRR_REPORT_ID"
 warrant_id = "WARRANT_NO"
 award_id = "PPS_AWARD_DETAIL_ID, AWARD_ID or AWARD_REF_NUMBER, by release"
-ticket_id = "ticket_number"
 
 # aid and assignment_row_id: the first 24 lowercase hexadecimal characters
 # (96 bits) of SHA-256 over the UTF-8 bytes of the canonical string, with no

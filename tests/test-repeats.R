@@ -26,8 +26,8 @@ test_that("a source row that repeats another in every column is kept once", {
   # a null, are all kept.
   expect_identical(kept$stop_id, c("s1", "s2", "s2", "s3", "s3"))
   expect_identical(kept$star, c("1", "2", "2", "3", NA))
-  expect_equal(repeats$removed(source), 2)
-  expect_equal(repeats$removed(repeats$drop(source)), 0)
+  expect_equal(nrow(rows(source)) - nrow(kept), 2L)
+  expect_equal(nrow(unique(kept)), nrow(kept))
 })
 
 # A raw event stage in which one officer appears under two spellings of one
@@ -68,7 +68,7 @@ test_that("after the UID join, a repeated row with a non-null uid is kept once",
 
   kept <- rows(repeats$drop(f$keyed, resolved = TRUE))
   expect_identical(kept[!is.na(kept$uid), "action"], c("hold", "push"))
-  expect_equal(repeats$removed(f$keyed, resolved = TRUE), 1)
+  expect_equal(nrow(keyed) - nrow(kept), 1L)
   expect_equal(repeats$tally(f$source, f$keyed),
                c(source = 6, raw = 1, variants = 0, keyed = 1, keyed_variants = 0))
 })
@@ -85,7 +85,7 @@ test_that("rows with a null uid that repeat only after the names are dropped are
   expect_identical(without_names(kept[is.na(kept$uid), ]), without_names(unresolved))
   expect_equal(nrow(kept), 4L)
   # Comparing every row would merge them.
-  expect_equal(repeats$removed(f$keyed), 2)
+  expect_equal(nrow(keyed) - nrow(unique(keyed)), 2L)
 })
 
 test_that("rows that differ only in vary columns become one row, null where the copies disagree", {

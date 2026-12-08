@@ -11,10 +11,11 @@ box::use(
 # dropped or collapsed, as `repeats$tally()` returns them.
 sources <- list(
   list(name = "assignment", key = "regular", event = FALSE, shift = TRUE, personnel = TRUE,
-       id = "assignment_row_id", unique = "assignment_row_id"),
-  list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, id = "contact_id",
-       unique = c("contact_id", "role")),
-  list(name = "beat", key = "none", event = FALSE)
+       lookup = TRUE, order = c("uid", "dt_start", "aid"), id = "assignment_row_id",
+       unique = "assignment_row_id"),
+  list(name = "contact", key = "regular", event = TRUE, distinct = TRUE, lookup = TRUE,
+       order = c("dt", "contact_id", "role"), id = "contact_id", unique = c("contact_id", "role")),
+  list(name = "beat", key = "none", event = FALSE, order = c("beat", "unit"))
 )
 removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0, keyed_variants = 0))
 

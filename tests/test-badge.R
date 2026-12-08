@@ -141,18 +141,21 @@ test_that("the spec declares one roster, observed evidence and a consumer, and r
   expect_identical(spec$badge_path(), "db/badge.parquet")
   expect_identical(spec$get("warrant")$badge_consumer, list(dates = "date", floor = 0.995))
 
-  roster <- list(name = "star", key = "regular", badge_evidence = list(kind = "roster", precedence = "a"))
-  both <- list(name = "both", key = "regular", badge_evidence = list(kind = "observed", date = "d"),
+  roster <- list(name = "star", key = "regular", event = FALSE, order = "uid",
+                 badge_evidence = list(kind = "roster", precedence = "a"))
+  both <- list(name = "both", key = "regular", event = FALSE, order = "uid",
+               badge_evidence = list(kind = "observed", date = "d"),
                badge_consumer = list(dates = "d", floor = 0.9))
   expect_error(spec$check_sources(list(roster, both)),
                "source `both` is declared as both badge evidence and a badge consumer")
   # The roster is evidence too.
   expect_error(spec$check_sources(list(modifyList(roster, list(badge_consumer = list(dates = "d", floor = 1))))),
                "both badge evidence and a badge consumer")
-  consumer <- list(name = "c", key = "regular", badge_consumer = list(dates = "d", floor = 0.9))
+  consumer <- list(name = "c", key = "regular", event = FALSE, order = "uid",
+                   badge_consumer = list(dates = "d", floor = 0.9))
   expect_identical(length(spec$check_sources(list(roster, consumer))), 2L)
   expect_error(spec$check_sources(list(consumer)), "exactly one badge roster source, not 0")
-  expect_error(spec$check_sources(list(roster, modifyList(consumer, list(key = "asof")))),
+  expect_error(spec$check_sources(list(roster, modifyList(consumer, list(key = "asof", by = "last_name")))),
                "without a regular UID join")
   expect_error(spec$check_sources(list(roster, modifyList(consumer, list(badge_consumer = list(dates = "d", floor = 0))))),
                "floor")
@@ -324,14 +327,15 @@ test_that("the UID join resolves only the rows the rule settles and keeps the re
 # The integrity checks of the badge history and of a consumer.
 # ---------------------------------------------------------------------------
 
-check_sources <- list(
-  list(name = "consumer", key = "regular", on = on, event = FALSE, id = "consumer_id",
-       badge_consumer = list(dates = "date", floor = 0.5)),
-  list(name = "seen", key = "regular", on = spec$officer_order(), event = FALSE,
-       badge_evidence = list(kind = "observed", date = "date")),
+check_sources <- spec$check_sources(list(
+  list(name = "consumer", key = "regular", on = on, event = FALSE, order = "consumer_id",
+       id = "consumer_id", badge_consumer = list(dates = "date", floor = 0.5)),
+  list(name = "seen", key = "regular", on = spec$officer_order(), event = FALSE, lookup = TRUE,
+       order = c("uid", "date"), badge_evidence = list(kind = "observed", date = "date")),
   list(name = "star", key = "regular", on = spec$officer_order(), event = FALSE, lookup = FALSE,
+       order = c("uid", "star", "dt_start"),
        badge_evidence = list(kind = "roster", precedence = precedence))
-)
+))
 
 alias <- function(i) {
   frame <- as.data.frame(officers()$select("first_name", "middle_initial", "last_name", "appointed", "yob"))

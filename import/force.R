@@ -5,12 +5,14 @@ box::use(
   proc/utility[scan_aliased, data_files, assert_low_drop]
 )
 
-#' Path to data
+#' Path to data. The report file of each packet is `_0`, except in p583646,
+#' where it is `_1`.
 #' @export
 path <- function() {
+  packets <- file.path("trr", c("p046360", "p456008", "p461899", "p583646"))
   list(
-    report = data_files("trr/", reg = "_0|p583646_1"),
-    action = data_files("trr/", reg = "_2")
+    report = data_files(packets, "_0[.]csv$|^p583646_1[.]csv$"),
+    action = data_files(packets, "_2[.]csv$")
   )
 }
 

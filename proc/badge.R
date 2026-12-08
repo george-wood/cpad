@@ -39,7 +39,8 @@
 
 box::use(
   polars[pl],
-  proc/officer
+  proc/officer,
+  proc/spec
 )
 
 #' Columns of the badge history, in order.
@@ -63,7 +64,7 @@ normalize_star <- function(column) {
     otherwise(pl$lit(NA_character_))
 }
 
-key <- c("star", "dt_start", "uid", "badge_source", "dt_end")
+key <- spec$badge_unique()
 
 # The usable roster intervals of the keyed roster stage at `path`, ranked by
 # `precedence` (highest first).

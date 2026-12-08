@@ -26,9 +26,9 @@ box::use(
 #' @export
 path <- function() {
   list(
-    p596580_4 = data_files("roster/p596580", reg = "p596580_4[.]csv$"),
-    p540798 = data_files("roster/p540798", reg = "p540798_0[.]csv$"),
-    p596580_2 = data_files("roster/p596580", reg = "p596580_2[.]csv$")
+    p596580_4 = data_files("roster/p596580", "p596580_4[.]csv$"),
+    p540798 = data_files("roster/p540798", "p540798_0[.]csv$"),
+    p596580_2 = data_files("roster/p596580", "p596580_2[.]csv$")
   )
 }
 

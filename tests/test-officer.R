@@ -285,9 +285,6 @@ test_that("the lookup records the sources of each alias and those that support i
     officers("ALICE", "D", 1950), officers("BEA", "F", 1945, "1975-01-01"),
     transform(officers("ERIN", "R", 1970), first_name = NA_character_)
   ), f$other)
-  # A source without every key column adds no alias.
-  names_only <- file.path(dirname(f$stage), "names.parquet")
-  write_officer_parquet(data.frame(first_name = "FRAN", last_name = "EXAMPLE"), names_only)
   # CLEAR has ALICE with another birth year, a profile in no source.
   utils::write.csv(data.frame(
     FIRST_NAME = "Alice", MIDDLE_NAME = "D", LAST_NAME = "EXAMPLE", APPOINTED_DATE = "2000-06-01",
@@ -295,7 +292,7 @@ test_that("the lookup records the sources of each alias and those that support i
   ), f$clear, row.names = FALSE)
   utils::write.csv(transform(officers("DORA", "K", 1955), uid = "00000000000000dd"),
                    f$registry, row.names = FALSE)
-  paths <- c(assignment = f$stage, arrest = f$other, contact = names_only)
+  paths <- c(assignment = f$stage, arrest = f$other)
   map <- collect_lookup(f, paths, clear_path = f$clear, registry_path = f$registry)
 
   expect_identical(names(map)[10:11], c("sources", "uid_sources"))
@@ -332,6 +329,14 @@ test_that("the lookup records the sources of each alias and those that support i
   expect_equal(plain[1:9], map[1:9])
   expect_identical(sort(unique(unlist(plain$sources))),
                    sort(c("derived", "clear", "registry", "stage", "other")))
+})
+
+test_that("a lookup source without every key column stops the lookup, naming it", {
+  f <- fixture()
+  write_officer_parquet(officers("ALICE", "D", 1950), f$stage)
+  write_officer_parquet(data.frame(first_name = "FRAN", last_name = "EXAMPLE"), f$other)
+  expect_error(collect_lookup(f, c(assignment = f$stage, contact = f$other)),
+               "lookup source `contact` has no column `middle_initial`, `appointed`, `yob`")
 })
 
 test_that("the lookup with its source lists is written identically from any path order", {

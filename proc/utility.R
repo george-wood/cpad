@@ -5,19 +5,19 @@ box::use(
   polars[pl]
 )
 
-#' List data files under a subpath of the raw-data root.
+#' List the CSV files in the packet folders `path` under the raw-data root,
+#' searched recursively, in sorted order. `pattern` is a regular expression
+#' matched against the file name only, never against a folder, and a file
+#' is selected only if its name also ends in `.csv`. Directories are never
+#' selected.
 #'
 #' Renamed from `ls` to avoid shadowing `base::ls` — reading
 #' `ls("arrest/p701162")` in an import module looked like an R primitive.
 #' @export
-data_files <- function(path, reg = "\\.csv$",
-                       base = "raw", ...) {
-  sort(dir_ls(
-    path = file.path(base, path),
-    regexp = reg,
-    recurse = TRUE,
-    ...
-  ), method = "radix")
+data_files <- function(path, pattern = "[.]csv$", base = "raw") {
+  files <- dir_ls(path = file.path(base, path), type = "file", recurse = TRUE)
+  name <- basename(files)
+  sort(files[grepl("[.]csv$", name) & grepl(pattern, name)], method = "radix")
 }
 
 #' Rename `lf`'s columns per `alias`, dropping entries whose old names are

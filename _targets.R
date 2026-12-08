@@ -190,7 +190,7 @@ raw_targets <- lapply(specs, function(s) {
     KEY = spec$sort_key(s, "raw"),
     ROWS = distinct_rows(s, substitute(MOD$build(), list(MOD = as.symbol(s$name))))
   )
-  cmd <- if (isTRUE(s$distinct)) {
+  cmd <- if (s$distinct) {
     substitute(
       {
         INPUT
@@ -217,9 +217,9 @@ officer_inputs <- list(
   tar_target(clear_officer_evidence, "raw/complaint/clear/clear_cpd_witness.csv"),
   tar_target(supplemental_officer_evidence, "raw/roster/misc/roster_1936-2017_2017-04.csv"),
   tar_target(officer_uid_key, "private/officer-uid.key"),
-  tar_target(
-    officer_registry,
-    "private/officer-uid-registry.csv"[file.exists("private/officer-uid-registry.csv")],
+  tar_target_raw(
+    "officer_registry",
+    substitute(PATH[file.exists(PATH)], list(PATH = spec$registry_path())),
     cue = input_cue
   ),
   tar_target(uid_code, c("proc/officer.R", "proc/uid.R", "proc/utility.R")),
@@ -235,8 +235,8 @@ officer_inputs <- list(
 
 # The explicit list of raw target symbols gives targets dependency edges.
 # Their names are the source names that the lookup records in `sources`.
-# A source declared `lookup = FALSE` adds no aliases.
-lookup_specs <- Filter(function(s) !isFALSE(s$lookup), specs)
+# Only the sources declared `lookup` add aliases.
+lookup_specs <- spec$lookup_sources(specs)
 raw_syms <- stats::setNames(
   lapply(lookup_specs, function(s) as.symbol(paste0("raw_", s$name))),
   vapply(lookup_specs, function(s) s$name, character(1))
@@ -249,10 +249,11 @@ officer_target <- tar_target_raw(
       parquet_code
       sink_officer(
         PATHS, clear_officer_evidence, supplemental_officer_evidence,
-        officer_uid_key, officer_registry, "private/officer.parquet", KEY
+        officer_uid_key, officer_registry, OUT, KEY
       )
     },
-    list(PATHS = as.call(c(list(quote(c)), raw_syms)), KEY = spec$officer_order())
+    list(PATHS = as.call(c(list(quote(c)), raw_syms)), OUT = spec$officer_path(),
+         KEY = spec$officer_order())
   )
 )
 
@@ -298,7 +299,7 @@ keyed_targets <- lapply(
         },
         values
       )
-    } else if (isTRUE(s$distinct)) {
+    } else if (s$distinct) {
       substitute(
         {
           uid_code
@@ -354,7 +355,7 @@ badge_targets <- lapply(roster_specs, function(s) {
 # stages collapse. The stage targets only write files, so this target counts
 # from the same importer and UID join, for the row count checks in
 # proc/integrity.R.
-distinct_specs <- Filter(function(s) isTRUE(s$distinct), specs)
+distinct_specs <- Filter(function(s) s$distinct, specs)
 removed_targets <- lapply(distinct_specs, function(s) {
   values <- list(BUILD = substitute(MOD$build(), list(MOD = as.symbol(s$name))),
                  JOIN = uid_join(s), VARY = s$vary, KEYED = s$keyed_vary)
@@ -383,7 +384,7 @@ removed_targets <- lapply(distinct_specs, function(s) {
 })
 
 # The shift stage collapses keyed assignment variants to one row per AID.
-shift_targets <- lapply(Filter(function(s) isTRUE(s$shift), specs), function(s) {
+shift_targets <- lapply(Filter(function(s) s$shift, specs), function(s) {
   tar_target_raw(
     paste0("shift_", s$name),
     substitute(
@@ -399,7 +400,7 @@ shift_targets <- lapply(Filter(function(s) isTRUE(s$shift), specs), function(s) 
 })
 
 # Event links are selected from the shift-level assignment intervals.
-event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
+event_targets <- lapply(spec$event_sources(specs), function(s) {
   keyed_sym <- as.symbol(paste0("keyed_", s$name))
   out_path <- spec$event_path(s)
   tar_target_raw(
@@ -417,7 +418,7 @@ event_targets <- lapply(Filter(function(s) s$event, specs), function(s) {
 
 # The tied candidates of every event source, from the event tables and the
 # shift-level assignment table, with the ranking of the event links.
-event_specs <- Filter(function(s) s$event, specs)
+event_specs <- spec$event_sources(specs)
 event_syms <- lapply(event_specs, function(s) {
   as.symbol(paste0("event_", s$name))
 })

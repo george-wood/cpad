@@ -380,11 +380,11 @@ check_table <- function(entry, root, officer_uids, shifts, window, statuses, mat
 # `uid`) by their supporting sources, those in a source declared `personnel`
 # and those only in other sources, and the aliases in no source by label.
 check_officer_sources <- function(path, root, sources, labels) {
-  sources <- Filter(function(s) !isFALSE(s$lookup), sources)
+  sources <- spec$lookup_sources(sources)
   frame <- pl$scan_parquet(file.path(root, path))
   columns <- names(frame$collect_schema())
   names <- vapply(sources, function(s) s$name, character(1))
-  personnel <- names[vapply(sources, function(s) isTRUE(s$personnel), logical(1))]
+  personnel <- names[vapply(sources, function(s) s$personnel, logical(1))]
   checks <- c(
     "`sources` lists at least one source, or else only labels",
     sprintf("`sources` names only sources in `proc/spec.R` and the labels %s, sorted and each once",
@@ -471,7 +471,7 @@ check_rows <- function(s, root, rows, removed = NULL) {
   kept <- setdiff(stages, "shift")
   checks <- list()
   label <- paste(s$name, "stages")
-  distinct <- isTRUE(s$distinct)
+  distinct <- s$distinct
   if (distinct) {
     check <- "the raw stage has the importer's rows less the exact repeats removed"
     if (length(s$vary)) {
@@ -792,7 +792,7 @@ check_consumer <- function(s, root, officer_path, badge_path) {
   # row, `badge_date`, or `repeats$aliases_reason` where a row resolved by
   # name shares its columns and uid.
   keyed <- pl$scan_parquet(file.path(root, keyed_path))
-  merged <- isTRUE(s$distinct)
+  merged <- s$distinct
   shared <- c(setdiff(intersect(names(pl$scan_parquet(raw_path)$collect_schema()),
                                 names(keyed$collect_schema())), if (merged) s$keyed_vary), "uid")
   ruled <- assessed$
@@ -880,7 +880,7 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' table, the counts of `officers` by supporting sources, the `badge` facts
 #' and the facts of the sources that declare `actions`.
 #' @export
-check <- function(sources = spec$sources(), officer_path = "private/officer.parquet",
+check <- function(sources = spec$sources(), officer_path = spec$officer_path(),
                   officer_unique = spec$officer_unique(),
                   officer_labels = spec$officer_labels(), root = ".",
                   window = window_us, statuses = match_statuses,
@@ -890,19 +890,17 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
   tallied <- c("source", "raw", "variants", "keyed", "keyed_variants")
   for (s in sources) {
     counts <- removed[[s$name]]
-    if (isTRUE(s$distinct) && !all(tallied %in% names(counts))) {
+    if (s$distinct && !all(tallied %in% names(counts))) {
       stop("The rows removed from distinct source ", s$name, " are not given.", call. = FALSE)
     }
   }
   officer_uids <- pl$scan_parquet(file.path(root, officer_path))$
     select("uid")$drop_nulls()$unique()
-  shift_sources <- Filter(function(s) isTRUE(s$shift), sources)
-  event_sources <- Filter(function(s) isTRUE(s$event), sources)
+  event_sources <- spec$event_sources(sources)
   shifts <- NULL
   ties <- NULL
   if (length(event_sources)) {
-    if (length(shift_sources) != 1L) stop("Event links need exactly one source with a shift stage.")
-    path <- spec$stage_path(shift_sources[[1L]], "shift")
+    path <- spec$stage_path(spec$shift_source(sources), "shift")
     shifts <- list(path = path, frame = pl$scan_parquet(file.path(root, path))$
       filter(pl$col("aid")$is_not_null())$
       select(
@@ -921,7 +919,7 @@ check <- function(sources = spec$sources(), officer_path = "private/officer.parq
   facts <- list()
   for (s in sources) {
     rows <- numeric()
-    distinct <- isTRUE(s$distinct)
+    distinct <- s$distinct
     for (stage in spec$stages(s)) {
       kept <- stage != "shift"
       entry <- list(

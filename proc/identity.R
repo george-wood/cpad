@@ -40,8 +40,8 @@ box::use(
 #' @export
 files <- list(
   sheet = "private/identity-review.csv",
-  registry = "private/officer-uid-registry.csv",
-  officer = "private/officer.parquet"
+  registry = spec$registry_path(),
+  officer = spec$officer_path()
 )
 
 fields <- c("first_name", "last_name", "appointed", "yob")
@@ -267,9 +267,8 @@ lookup <- function(root) {
 # activity of an officer.
 stage_files <- function(root) {
   sources <- spec$sources()
-  shift <- Filter(function(s) isTRUE(s$shift), sources)[[1L]]
-  list(shift = file.path(root, spec$stage_path(shift, "shift")),
-       events = vapply(Filter(function(s) isTRUE(s$event), sources),
+  list(shift = file.path(root, spec$stage_path(spec$shift_source(sources), "shift")),
+       events = vapply(spec$event_sources(sources),
                        function(s) file.path(root, spec$stage_path(s, "event")), character(1)))
 }
 
@@ -664,7 +663,7 @@ store_inputs <- function(root) {
     }
     file.path(root, path)
   }
-  lookup_sources <- Filter(function(s) !isFALSE(s$lookup), spec$sources())
+  lookup_sources <- spec$lookup_sources()
   list(
     paths = stats::setNames(
       vapply(lookup_sources, function(s) file.path(root, spec$raw_path(s)), character(1)),

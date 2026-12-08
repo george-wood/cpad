@@ -53,20 +53,25 @@ empty_key <- function() {
   )
 }
 
-# The distinct normalized aliases of each source that has every key column,
-# with the source name in `source`. Source names are the names of `paths`,
-# or else the file names without their extension.
+# The distinct normalized aliases of each source, with the source name in
+# `source`. Source names are the names of `paths`, or else the file names
+# without their extension. Stops when a source lacks a key column.
 collect_key <- function(paths) {
   if (is.null(names(paths))) names(paths) <- sub("[.][^.]*$", "", basename(paths))
   keys <- Map(function(path, name) {
     frame <- pl$scan_parquet(path)
-    if (!all(key() %in% names(frame))) return(NULL)
+    absent <- setdiff(key(), names(frame))
+    if (length(absent)) {
+      stop(sprintf(paste("The officer lookup source `%s` has no column %s in its raw stage. Only a",
+                         "source with every key column can be declared `lookup = TRUE` in",
+                         "proc/spec.R."),
+                   name, paste(sprintf("`%s`", absent), collapse = ", ")), call. = FALSE)
+    }
     rows <- as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
     rows$source <- rep(name, nrow(rows))
     rows
   }, paths, names(paths))
-  unique(do.call(rbind, c(list(transform(empty_key(), source = character())),
-                          unname(Filter(Negate(is.null), keys)))))
+  unique(do.call(rbind, c(list(transform(empty_key(), source = character())), unname(keys))))
 }
 
 #' Labels that `sources` gives an alias in no source's raw stage, in place of
@@ -414,9 +419,10 @@ resolve_no_year <- function(rows, candidates, registry) {
 #' The key file must remain fixed across builds. The registry is a read-only
 #' input that can preserve an issued UID for a reviewed corrected alias.
 #'
-#' `paths` are the raw stages of the sources, named by source. `sources`
-#' lists the sources in which each alias occurs, sorted. An alias that
-#' occurs in no source has the `labels()` of its origin there instead.
+#' `paths` are the raw stages of the sources, named by source, and each has
+#' every column of `key()`. `sources` lists the sources in which each alias
+#' occurs, sorted. An alias that occurs in no source has the `labels()` of
+#' its origin there instead.
 #' `uid_sources` lists the sources that support the alias's officer, sorted:
 #' the source names in `sources`, without labels, over the aliases that share
 #' its UID, or in the alias's own `sources` without a UID. It is empty for an

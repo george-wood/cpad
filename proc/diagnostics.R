@@ -55,19 +55,25 @@ box::use(
   proc/uid
 )
 
+# The earliest shift start (`lo`) and the latest shift end (`hi`) of the
+# assignment table at `path`, with their dates as text, in a one-row polars
+# frame. The bounds stay naive polars datetimes, like the event times they
+# are compared with, so the report does not depend on the time zone.
 assignment_bounds <- function(path) {
-  as.data.frame(
-    pl$scan_parquet(path)$select(
+  pl$scan_parquet(path)$
+    select(
       pl$min("dt_start")$alias("lo"),
       pl$max("dt_end")$alias("hi")
-    )$collect()
-  )
+    )$
+    with_columns(pl$col(c("lo", "hi"))$dt$date()$dt$to_string("%Y-%m-%d")$name$suffix("_date"))$
+    collect()
 }
 
 rates <- function(path, bounds) {
   lf <- pl$scan_parquet(path)
+  bound <- function(name) pl$lit(bounds$get_column(name))$first()
   in_tf <- pl$col("uid")$is_not_null() &
-    pl$col("dt")$is_between(bounds$lo, bounds$hi)
+    pl$col("dt")$is_between(bound("lo"), bound("hi"))
 
   top <- as.data.frame(
     lf$select(
@@ -114,11 +120,8 @@ build_rows <- function(event_paths, results) {
 
 #' Render assignment bounds as a date range (no time-of-day).
 fmt_window <- function(bounds) {
-  sprintf(
-    "%s to %s",
-    format(as.Date(bounds$lo), "%Y-%m-%d"),
-    format(as.Date(bounds$hi), "%Y-%m-%d")
-  )
+  dates <- as.data.frame(bounds$select("lo_date", "hi_date"))
+  sprintf("%s to %s", dates$lo_date, dates$hi_date)
 }
 
 print_text <- function(bounds, rows) {

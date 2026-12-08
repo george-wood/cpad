@@ -9,7 +9,7 @@ box::use(
 #' @export
 path <- function() {
   list(
-    p646845 = data_files("isr")
+    p646845 = data_files("isr/p646845")
   )
 }
 
@@ -17,7 +17,7 @@ path <- function() {
 get_schema <- function() {
   list(
     CONTACT_CARD_ID = pl$String,
-    CONTACT_CARD_ID = pl$String,
+    CONTACT_TYPE_CD = pl$String,
     CONTACT_TYPE_DESCR = pl$String,
     CARD_NO = pl$String,
     CONTACT_DATE_TIME = pl$String,
@@ -430,8 +430,7 @@ query <- function() {
 melt <- function(q) {
   expand_officer_roles(q, unname(unlist(alias())))$
     with_columns(
-      pl$col("appointed")$str$to_date(format = "%Y/%m/%d", strict = FALSE),
-      pl$col("yob")$cast(pl$Int32)
+      pl$col("appointed")$str$to_date(format = "%Y/%m/%d", strict = FALSE)
     )
 }
 

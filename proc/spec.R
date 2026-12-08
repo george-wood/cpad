@@ -20,10 +20,13 @@ box::use(
 
 #' Per-source spec.
 #'
-#' Fields:
+#' Fields. `name`, `key`, `event` and `order` are required, and `by` for an
+#' asof UID join. `check_sources()` rejects any other field name and fills
+#' the defaults of the optional fields.
 #'   name     character. Source name (also the final parquet stem).
 #'   key      "none" | "regular" | "asof". Whether/how the UID stage joins.
-#'   on       character vector. Join key for regular UID joins.
+#'   on       character vector, optional (default `officer$key()`). Join key
+#'            for regular UID joins.
 #'   by       character vector. Asof-join `by` columns for asof UID joins.
 #'   event    logical. Whether the source gets an AID (event) stage.
 #'   shift    logical, optional (default FALSE). Whether the keyed stage is
@@ -37,12 +40,12 @@ box::use(
 #'            column other than `uid_reason` and `keyed_vary`. Its
 #'            `uid_reason` is theirs where they agree and `officer_aliases`
 #'            where they differ. Rows with a null `uid` are all kept.
-#'   vary     character, optional. For a distinct source, columns in which
+#'   vary     character, optional, only with `distinct`. Columns in which
 #'            otherwise identical source rows may differ. The raw stage
 #'            collapses such rows to one row, whose `vary` columns keep
 #'            their value where all copies agree and are null where they
 #'            disagree.
-#'   keyed_vary character, optional. For a distinct source, columns in which
+#'   keyed_vary character, optional, only with `distinct`. Columns in which
 #'            otherwise identical rows with one non-null `uid` may differ
 #'            at the keyed stage, besides `uid_reason`. They keep their value
 #'            where all copies agree and are null where they disagree.
@@ -64,10 +67,12 @@ box::use(
 #'            department personnel: assignment records or the roster.
 #'            `validation.md` counts the officers in these sources and the
 #'            officers supported only by others.
-#'   lookup   logical, optional (default TRUE). Whether the aliases in the
-#'            source's raw stage feed the officer lookup. Star sets FALSE: its
-#'            aliases come from roster files that roster already reads, and
-#'            the lookup does not depend on it.
+#'   lookup   logical, optional (default FALSE). Whether the aliases in the
+#'            source's raw stage feed the officer lookup. Its raw stage must
+#'            then have every column of `officer$key()`, or the lookup stops.
+#'            Star has them but declares FALSE: its aliases come from roster
+#'            files that roster already reads, and the lookup does not depend
+#'            on it.
 #'   badge_evidence list, optional. The source is evidence for the badge
 #'            history at `badge_path()`, built by `proc/badge.R`.
 #'            kind = "roster": the keyed stage has one row per released star
@@ -93,7 +98,7 @@ box::use(
 #'            columns and the linkage columns.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct`, `vary` and `keyed_vary` in the built
-#' files. `check_sources()` checks the badge fields.
+#' files.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -107,18 +112,21 @@ sources <- function() {
   # identifier, role and `uid` among the rows with a `uid`. Force has a row
   # per reported action, and some reports have two UIDs, so it declares no
   # unique key. Assignment keeps every released record in
-  # `assignment_source_rows` instead.
+  # `assignment_source_rows` instead. The sources declared `lookup` feed the
+  # officer lookup. Beat has no officer names, contact no middle initial,
+  # appointment date or birth year, and warrant the appointment year in
+  # place of the date.
   check_sources(list(
-    list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE,
+    list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE,
          keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
          unique = c("arrest_id", "role", "uid")),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
-         personnel = TRUE, order = c("uid", "dt_start", "aid"),
+         personnel = TRUE, lookup = TRUE, order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
                        keyed = c("uid", "dt_start", "assignment_row_id")),
          id = "assignment_row_id", unique = "assignment_row_id",
          badge_evidence = list(kind = "observed", date = "date")),
-    list(name = "award", key = "regular", on = k, event = FALSE,
+    list(name = "award", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = c("uid", "incident_start", "award_id"),
          stages = list(raw = c(officer_name, "incident_start", "award_id")),
          id = "award_id", unique = "award_id"),
@@ -128,11 +136,11 @@ sources <- function() {
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
          unique = c("contact_id", "role")),
     list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
-         event = TRUE, distinct = TRUE, order = c("dt", "force_id"), id = "force_id",
+         event = TRUE, distinct = TRUE, lookup = TRUE, order = c("dt", "force_id"), id = "force_id",
          actions = c("person", "resistance_type", "action", "description")),
-    list(name = "military", key = "regular", on = k, event = FALSE,
+    list(name = "military", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = "uid", stages = list(raw = officer_name)),
-    list(name = "roster", key = "none", event = FALSE, personnel = TRUE,
+    list(name = "roster", key = "none", event = FALSE, personnel = TRUE, lookup = TRUE,
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
     # Star holds the released star intervals of three roster files, one row
     # per interval. Its aliases repeat roster's, so they stay out of the
@@ -143,7 +151,7 @@ sources <- function() {
          badge_evidence = list(kind = "roster",
                                precedence = c("p596580_star", "p540798", "p596580_title"))),
     list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
-         order = c("dt", "stop_id", "role"), id = "stop_id",
+         lookup = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
          unique = c("stop_id", "role"),
          badge_evidence = list(kind = "observed", date = "dt")),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
@@ -160,26 +168,62 @@ sources <- function() {
   ))
 }
 
-#' Check the badge fields of `sources` and return `sources`. Stops when a
-#' source is both badge evidence and a badge consumer, when a field is
-#' malformed, or when badge evidence or consumers lack exactly one roster.
+# The fields a source can declare, documented at `sources()`.
+fields <- c("name", "key", "on", "by", "event", "shift", "distinct", "vary", "keyed_vary", "order",
+            "stages", "id", "unique", "personnel", "lookup", "badge_evidence", "badge_consumer",
+            "actions")
+
+#' Check the fields of `sources` and return `sources` with the defaults of
+#' their optional fields filled in. Stops, naming the field, when a source
+#' declares a field outside `fields`, lacks a required field, declares a
+#' logical field that is not TRUE or FALSE, or declares `vary` or
+#' `keyed_vary` without `distinct`. Stops when a source is both badge
+#' evidence and a badge consumer, when a badge field is malformed, or when
+#' badge evidence or consumers lack exactly one roster.
 #' @export
 check_sources <- function(sources) {
   fail <- function(name, ...) {
     stop(sprintf("proc/spec.R: source `%s` %s", name, paste0(...)), call. = FALSE)
   }
   text <- function(x) is.character(x) && length(x) > 0L && !anyNA(x) && all(nzchar(x))
+  flag <- function(x) is.logical(x) && length(x) == 1L && !is.na(x)
+  defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE,
+                   vary = character(), keyed_vary = character())
   rosters <- character()
   badged <- FALSE
-  for (s in sources) {
+  for (i in seq_along(sources)) {
+    s <- sources[[i]]
+    if (!text(s$name) || length(s$name) != 1L) {
+      stop(sprintf("proc/spec.R: source %d has no `name`.", i), call. = FALSE)
+    }
+    unknown <- setdiff(names(s), fields)
+    if (length(unknown)) {
+      fail(s$name, "declares `", unknown[[1L]], "`, which is not a field of a source.")
+    }
+    if (!identical(length(s$key), 1L) || !s$key %in% c("none", "regular", "asof")) {
+      fail(s$name, "needs `key`, one of \"none\", \"regular\" or \"asof\".")
+    }
+    if (is.null(s$event)) fail(s$name, "lacks the required field `event`.")
+    if (is.null(s$order)) fail(s$name, "lacks the required field `order`.")
+    if (!text(s$order)) fail(s$name, "declares `order`, which must name columns.")
+    if (identical(s$key, "asof") && is.null(s$by)) {
+      fail(s$name, "lacks the field `by`, which an asof UID join requires.")
+    }
+    for (field in c("event", "shift", "distinct", "personnel", "lookup")) {
+      if (!is.null(s[[field]]) && !flag(s[[field]])) {
+        fail(s$name, "declares `", field, "`, which must be TRUE or FALSE.")
+      }
+    }
+    for (field in c("vary", "keyed_vary")) {
+      if (length(s[[field]]) && !isTRUE(s$distinct)) {
+        fail(s$name, "declares `", field, "` without `distinct = TRUE`.")
+      }
+    }
     evidence <- s$badge_evidence
     consumer <- s$badge_consumer
     if (!is.null(evidence) && !is.null(consumer)) {
       fail(s$name, "is declared as both badge evidence and a badge consumer. The star + date ",
            "fallback cannot resolve a source's rows with a badge history built from them.")
-    }
-    if (!is.null(s$lookup) && !(is.logical(s$lookup) && length(s$lookup) == 1L && !is.na(s$lookup))) {
-      fail(s$name, "declares `lookup`, which must be TRUE or FALSE.")
     }
     if (!is.null(evidence)) {
       badged <- TRUE
@@ -208,12 +252,41 @@ check_sources <- function(sources) {
         fail(s$name, "is a badge consumer whose `floor` is not a share in (0, 1].")
       }
     }
+    for (field in names(defaults)) {
+      if (is.null(s[[field]])) s[[field]] <- defaults[[field]]
+    }
+    if (identical(s$key, "regular") && is.null(s$on)) s$on <- officer$key()
+    sources[[i]] <- s
   }
   if (badged && length(rosters) != 1L) {
     stop(sprintf("proc/spec.R: badge evidence and consumers need exactly one badge roster source, not %d.",
                  length(rosters)), call. = FALSE)
   }
   sources
+}
+
+# The sources of `specs`, checked by `check_sources()`, for which `field` is
+# TRUE.
+having <- function(specs, field) specs[vapply(specs, function(s) s[[field]], logical(1))]
+
+#' The sources whose raw stage feeds the officer lookup (`lookup`).
+#' @export
+lookup_sources <- function(specs = sources()) having(specs, "lookup")
+
+#' The sources with an event (AID) stage.
+#' @export
+event_sources <- function(specs = sources()) having(specs, "event")
+
+#' The source with a shift stage, whose shifts the event AIDs link to. Stops
+#' unless there is exactly one.
+#' @export
+shift_source <- function(specs = sources()) {
+  shift <- having(specs, "shift")
+  if (length(shift) != 1L) {
+    stop(sprintf("proc/spec.R: event links need exactly one source with a shift stage, not %d.",
+                 length(shift)), call. = FALSE)
+  }
+  shift[[1L]]
 }
 
 #' Path of the badge history, the table of star evidence that `proc/badge.R`
@@ -247,6 +320,15 @@ tie_order <- function() c("uid", "dt", "aid")
 #' @export
 tie_unique <- function() c("uid", "dt", "aid")
 
+#' Path of the officer lookup, one row per officer alias. It is private.
+#' @export
+officer_path <- function() "private/officer.parquet"
+
+#' Path of the reviewed UID registry, which the officer lookup reads when it
+#' exists. It is private.
+#' @export
+registry_path <- function() "private/officer-uid-registry.csv"
+
 #' Leading sort key of `private/officer.parquet`, one row per officer alias.
 #' @export
 officer_order <- function() officer$key()
@@ -279,7 +361,7 @@ raw_path <- function(s) {
 #' Only defined for sources with key != "none".
 #' @export
 keyed_path <- function(s) {
-  if (s$event || isTRUE(s$shift) || badge_roster(s)) paste0("db/stages/keyed/", s$name, ".parquet")
+  if (s$event || s$shift || badge_roster(s)) paste0("db/stages/keyed/", s$name, ".parquet")
   else final_path(s$name)
 }
 
@@ -296,7 +378,7 @@ shift_path <- function(s) final_path(s$name)
 #' with a UID join, then "event" or "shift" where declared.
 #' @export
 stages <- function(s) {
-  c("raw", if (s$key != "none") "keyed", if (s$event) "event", if (isTRUE(s$shift)) "shift")
+  c("raw", if (s$key != "none") "keyed", if (s$event) "event", if (s$shift) "shift")
 }
 
 #' Output path of a source at one stage: "raw", "keyed", "event" or "shift".

@@ -1,0 +1,58 @@
+options(box.path = normalizePath(if (file.exists("proc/spec.R")) "." else ".."))
+box::use(
+  proc/officer, proc/spec,
+  testthat[expect_error, expect_identical, expect_null, test_that]
+)
+
+# A source without a UID join and an event source with a regular UID join,
+# each with the required fields only.
+plain <- list(name = "plain", key = "none", event = FALSE, order = "x")
+joined <- list(name = "joined", key = "regular", event = TRUE, order = c("dt", "joined_id"))
+named <- function(sources) vapply(sources, function(s) s$name, character(1))
+
+test_that("a source declares only the documented fields and every required one", {
+  expect_error(spec$check_sources(list(c(plain, list(distinkt = TRUE)))),
+               "source `plain` declares `distinkt`, which is not a field of a source", fixed = TRUE)
+  for (field in c("event", "order")) {
+    expect_error(spec$check_sources(list(plain[names(plain) != field])),
+                 sprintf("source `plain` lacks the required field `%s`", field), fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(plain[names(plain) != "key"])), "source `plain` needs `key`",
+               fixed = TRUE)
+  expect_error(spec$check_sources(list(modifyList(joined, list(key = "asof")))),
+               "source `joined` lacks the field `by`", fixed = TRUE)
+  expect_error(spec$check_sources(list(modifyList(plain, list(lookup = "yes")))),
+               "source `plain` declares `lookup`, which must be TRUE or FALSE", fixed = TRUE)
+})
+
+test_that("only a distinct source declares vary and keyed_vary", {
+  for (field in c("vary", "keyed_vary")) {
+    declared <- c(joined, stats::setNames(list("star"), field))
+    expect_error(spec$check_sources(list(declared)),
+                 sprintf("source `joined` declares `%s` without `distinct = TRUE`", field), fixed = TRUE)
+    distinct <- spec$check_sources(list(c(declared, list(distinct = TRUE))))
+    expect_identical(distinct[[1L]][[field]], "star")
+  }
+})
+
+test_that("the defaults are filled once and the selectors read them", {
+  filled <- spec$check_sources(list(plain, joined))
+  expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "vary", "keyed_vary")],
+                   list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE,
+                        vary = character(), keyed_vary = character()))
+  expect_null(filled[[1L]]$on)
+  expect_identical(filled[[2L]]$on, officer$key())
+  expect_identical(spec$check_sources(filled), filled)
+  expect_identical(named(spec$event_sources(filled)), "joined")
+  expect_identical(spec$lookup_sources(filled), list())
+  expect_error(spec$shift_source(filled), "exactly one source with a shift stage, not 0", fixed = TRUE)
+
+  # The pipeline's sources: the seven sources of the officer lookup, the
+  # event sources and the one shift source.
+  expect_identical(named(spec$lookup_sources()),
+                   c("arrest", "assignment", "award", "force", "military", "roster", "stop"))
+  expect_identical(named(spec$event_sources()), c("arrest", "contact", "force", "stop"))
+  expect_identical(spec$shift_source()$name, "assignment")
+  expect_identical(spec$officer_path(), "private/officer.parquet")
+  expect_identical(spec$registry_path(), "private/officer-uid-registry.csv")
+})

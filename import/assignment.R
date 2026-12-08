@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/assignment_id[assert_unique, row_label, with_id],
+  proc/assignment_id[row_label, with_id],
   proc/utility[scan_aliased, data_files]
 )
 
@@ -128,7 +128,16 @@ build <- function(source = path()$p602033, chunk_size = 1e6) {
 
   rows <- with_id(distinct, "assignment_row_id", row_label, payload_cols,
                   chunk_size = chunk_size)
-  assert_unique(rows, "assignment_row_id", payload_cols)
+  # Each row is one distinct payload, so two payloads share an ID exactly when
+  # there are fewer distinct IDs than rows.
+  counts <- as.data.frame(rows$filter(pl$col("assignment_row_id")$is_not_null())$select(
+    pl$col("assignment_row_id")$n_unique()$alias("ids"),
+    pl$len()$alias("payloads")
+  )$collect())
+  if (counts$ids != counts$payloads) {
+    stop(sprintf("`assignment_row_id` maps %s distinct payloads to %s distinct IDs.",
+                 counts$payloads, counts$ids))
+  }
   rows$
     select("assignment_row_id", !!!payload_cols, "assignment_source_rows")$
     with_columns(

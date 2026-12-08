@@ -29,6 +29,7 @@ get_schema <- function() {
     `ARREST DATE/TIME` = pl$String,
     `ARRESTEE RACE` = pl$String,
     `ARRESTEE AGE` = pl$Float64,
+    `ARRESTEE GENDER` = pl$String,
     `STATUTE` = pl$String,
     `CHARGE TYPE` = pl$String,
     # p708085

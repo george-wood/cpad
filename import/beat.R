@@ -9,7 +9,7 @@ box::use(
 #' @export
 path <- function() {
   list(
-    p621077 = data_files("beat/p621077", reg = "_1")
+    p621077 = data_files("beat/p621077", "_1[.]csv$")
   )
 }
 
@@ -56,6 +56,5 @@ build <- function() {
           format = "%Y-%m-%dT%H:%M:%S",
           strict = FALSE
         )
-    )$
-    sort("beat")
+    )
 }
