@@ -16,6 +16,9 @@ release_csv <- function(lines, path = tempfile(fileext = ".csv")) {
   path
 }
 
+# The importer's `files`, shaped like `assignment$path()`.
+released <- function(files) list(p602033 = files)
+
 sample_row <- function(star = "001", start = "0800", end = "1600",
                        unit = "1", first = "FIRST", duty = "True",
                        date = "01-Jan-2020", editor = "OTHER", middle = "A",
@@ -48,7 +51,7 @@ key_sample <- function(raw) {
 shift_sample <- function(lines) {
   keyed <- tempfile(fileext = ".parquet")
   final <- tempfile(fileext = ".parquet")
-  key_sample(assignment$build(release_csv(lines)))$sink_parquet(keyed)
+  key_sample(assignment$build(released(release_csv(lines))))$sink_parquet(keyed)
   aid$collapse(keyed)$sink_parquet(final)
   list(keyed = keyed, final = final)
 }
@@ -85,11 +88,13 @@ test_that("released payload IDs are stable and source occurrences remain traceab
   another <- release_csv(sample_row(editor = "CHANGED"))
   shuffled <- release_csv(c(sample_row(star = "003", first = "OTHER"),
                             sample_row(star = "002"), sample_row()))
-  raw <- assignment$build(c(input, another))
+  raw <- assignment$build(released(c(input, another)))
   columns <- c("star", "assignment_row_id", "aid", "aid_variant_count", "aid_badge_ambiguous")
   keyed <- collect_data(key_sample(raw)$select(!!!columns)$sort("star"))
-  reordered <- collect_data(key_sample(assignment$build(c(another, shuffled), chunk_size = 1))$
-                              select(!!!columns)$filter(pl$col("star")$ne("003"))$sort("star"))
+  reordered <- collect_data(
+    key_sample(assignment$build(released(c(another, shuffled)), chunk_size = 1))$
+      select(!!!columns)$filter(pl$col("star")$ne("003"))$sort("star")
+  )
 
   expect_identical(keyed, reordered)
   expect_identical(nrow(keyed), 2L)
@@ -131,12 +136,29 @@ test_that("released payload IDs are stable and source occurrences remain traceab
   expect_identical(locations, refs[c("source_file", "source_row")])
 })
 
+test_that("the row ID payload is a fixed list that the column table cannot reorder", {
+  # README.md (Identifier recipes) and keys.toml list these fields in this order.
+  payload <- c("date", "unit", "watch", "beat", "vehicle", "dt_start", "dt_end", "last_name",
+               "first_name", "middle_initial", "rank", "star", "gender", "race", "yob", "appointed",
+               "present_for_duty", "absence_code", "absence_description")
+  expect_identical(assignment$payload, payload)
+  # Every released column is in the payload or is a modifier field, which
+  # `assignment_source_rows` keeps for each occurrence.
+  released_columns <- unname(assignment$columns()$p602033)
+  expect_true(all(payload %in% released_columns))
+  expect_identical(setdiff(released_columns, payload),
+                   c("modified_by_last", "modified_by_first", "modified_date"))
+  raw <- assignment$build(released(release_csv(sample_row())))
+  expect_identical(names(raw$collect_schema()),
+                   c("assignment_row_id", payload, "assignment_source_rows", "tenure"))
+})
+
 test_that("analytical assignment IDs distinguish missing values and unresolved officers", {
   file <- release_csv(c(sample_row(star = "001", unit = ""),
                         sample_row(star = "002", unit = "null"),
                         sample_row(star = "003", start = ""),
                         sample_row(star = "004", first = "UNKNOWN")))
-  keyed <- collect_data(key_sample(assignment$build(file))$
+  keyed <- collect_data(key_sample(assignment$build(released(file)))$
     select("star", "unit", "dt_start", "aid", "aid_variant_count", "aid_badge_ambiguous")$sort("star"))
 
   expect_true(is.na(keyed$unit[[1]]))
@@ -219,7 +241,7 @@ test_that("assignment stages write distinct files and only the shift stage is fi
 test_that("each assignment stage has the columns of its declared sort key", {
   s <- spec$get("assignment")
   lines <- c(sample_row(star = "001"), sample_row(star = "002"), sample_row(first = "UNKNOWN"))
-  raw <- assignment$build(release_csv(lines))
+  raw <- assignment$build(released(release_csv(lines)))
   paths <- shift_sample(lines)
   columns <- list(
     raw = names(raw$collect_schema()),

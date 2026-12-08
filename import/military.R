@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/utility[scan_aliased, data_files]
+  proc/utility[scan_columns, data_files]
 )
 
 #' Path to data
@@ -13,66 +13,44 @@ path <- function() {
   )
 }
 
-#' Define the schema
-get_schema <- function() {
+#' Raw columns, with the names they take
+#' @export
+columns <- function() {
   list(
-    LAST_NME = pl$String,
-    MI = pl$String,
-    FIRST_NME = pl$String,
-    DESCR = pl$String,
-    STAR_NO = pl$String,
-    RACE = pl$String,
-    SEX = pl$String,
-    BIRTH_YEAR = pl$Int32,
-    APPOINTED_DATE = pl$String,
-    ACT_BRANCH = pl$String,
-    ACT_RANK = pl$String,
-    ACT_DATE_DISCHARGED = pl$String,
-    ACT_DISCHARGE_TYPE = pl$String,
-    START_DATE = pl$String,
-    RES_BRANCH = pl$String,
-    RES_RANK = pl$String,
-    RES_DATE_DISCHARGED = pl$String,
-    RES_DISCHARGE_TYPE = pl$String
+    p606699 = c(
+      LAST_NME = "last_name",
+      MI = "middle_initial",
+      FIRST_NME = "first_name",
+      DESCR = "description",
+      STAR_NO = "star",
+      RACE = "race",
+      SEX = "gender",
+      BIRTH_YEAR = "yob",
+      APPOINTED_DATE = "appointed",
+      ACT_BRANCH = "active_branch",
+      ACT_RANK = "active_rank",
+      ACT_DATE_DISCHARGED = "active_discharged",
+      ACT_DISCHARGE_TYPE = "active_discharge_type",
+      START_DATE = "reserve_start",
+      RES_BRANCH = "reserve_branch",
+      RES_RANK = "reserve_rank",
+      RES_DATE_DISCHARGED = "reserve_discharged",
+      RES_DISCHARGE_TYPE = "reserve_discharge_type"
+    )
   )
 }
 
-#' Alias for column names
-alias <- function() {
-  list(
-    LAST_NME = "last_name",
-    MI = "middle_initial",
-    FIRST_NME = "first_name",
-    DESCR = "description",
-    STAR_NO = "star",
-    RACE = "race",
-    SEX = "gender",
-    BIRTH_YEAR = "yob",
-    APPOINTED_DATE = "appointed",
-    ACT_BRANCH = "active_branch",
-    ACT_RANK = "active_rank",
-    ACT_DATE_DISCHARGED = "active_discharged",
-    ACT_DISCHARGE_TYPE = "active_discharge_type",
-    START_DATE = "reserve_start",
-    RES_BRANCH = "reserve_branch",
-    RES_RANK = "reserve_rank",
-    RES_DATE_DISCHARGED = "reserve_discharged",
-    RES_DISCHARGE_TYPE = "reserve_discharge_type"
-  )
+#' Columns that are not text
+types <- function() {
+  list(yob = pl$Int32)
 }
 
 #' Read the data, apply schema, and write dataset
 #' @export
-build <- function() {
-  scan_aliased(path()$p606699, get_schema(), alias())$
+build <- function(files = path()) {
+  scan_columns(files$p606699, columns()$p606699, types())$
     with_columns(
-      pl$col("appointed")$
-        str$strptime(pl$Date, format = "%Y-%m-%d"),
-      pl$col("active_discharged")$
-        str$strptime(pl$Date, format = "%Y-%m-%d"),
-      pl$col("reserve_start")$
-        str$strptime(pl$Date, format = "%Y-%m-%d"),
-      pl$col("reserve_discharged")$
+      pl$col(c("appointed", "active_discharged", "reserve_start", "reserve_discharged"))$
         str$strptime(pl$Date, format = "%Y-%m-%d")
     )$
     unique()

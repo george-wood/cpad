@@ -3,7 +3,7 @@
 box::use(
   polars[pl],
   proc/assignment_id[row_label, with_id],
-  proc/utility[scan_aliased, data_files]
+  proc/utility[scan_columns, data_files]
 )
 
 #' Path to data
@@ -14,78 +14,69 @@ path <- function() {
   )
 }
 
-#' Define the schema
-get_schema <- function() {
+#' Raw columns, with the names they take
+#' @export
+columns <- function() {
   list(
-    AA_DATE = pl$String,
-    UNIT = pl$String,
-    WATCH = pl$String,
-    BEAT = pl$String,
-    CAR_VEHICLE_NUMER = pl$String,
-    START_TIME = pl$String,
-    END_TIME = pl$String,
-    LAST_NME = pl$String,
-    FIRST_NME = pl$String,
-    MIDDLE_INITIAL = pl$String,
-    RANK = pl$String,
-    STAR_NO = pl$String,
-    GENDER = pl$String,
-    RACE = pl$String,
-    YEAR_OF_BIRTH = pl$Int32,
-    APPOINTMENT_DATE = pl$String,
-    PRESENT_FOR_DUTY = pl$String,
-    ABSENCE_CD = pl$String,
-    ABSENCE_DESCR = pl$String,
-    MODIFIED_BY_LAST = pl$String,
-    MODIFIED_BY_FIRST = pl$String,
-    MODIFIED_DATE = pl$String
+    p602033 = c(
+      AA_DATE = "date",
+      UNIT = "unit",
+      WATCH = "watch",
+      BEAT = "beat",
+      CAR_VEHICLE_NUMER = "vehicle",
+      START_TIME = "dt_start",
+      END_TIME = "dt_end",
+      LAST_NME = "last_name",
+      FIRST_NME = "first_name",
+      MIDDLE_INITIAL = "middle_initial",
+      RANK = "rank",
+      STAR_NO = "star",
+      GENDER = "gender",
+      RACE = "race",
+      YEAR_OF_BIRTH = "yob",
+      APPOINTMENT_DATE = "appointed",
+      PRESENT_FOR_DUTY = "present_for_duty",
+      ABSENCE_CD = "absence_code",
+      ABSENCE_DESCR = "absence_description",
+      MODIFIED_BY_LAST = "modified_by_last",
+      MODIFIED_BY_FIRST = "modified_by_first",
+      MODIFIED_DATE = "modified_date"
+    )
   )
 }
 
-#' Alias for column names
-alias <- function() {
-  list(
-    AA_DATE = "date",
-    UNIT = "unit",
-    WATCH = "watch",
-    BEAT = "beat",
-    CAR_VEHICLE_NUMER = "vehicle",
-    START_TIME = "dt_start",
-    END_TIME = "dt_end",
-    LAST_NME = "last_name",
-    FIRST_NME = "first_name",
-    MIDDLE_INITIAL = "middle_initial",
-    RANK = "rank",
-    STAR_NO = "star",
-    GENDER = "gender",
-    RACE = "race",
-    YEAR_OF_BIRTH = "yob",
-    APPOINTMENT_DATE = "appointed",
-    PRESENT_FOR_DUTY = "present_for_duty",
-    ABSENCE_CD = "absence_code",
-    ABSENCE_DESCR = "absence_description",
-    MODIFIED_BY_LAST = "modified_by_last",
-    MODIFIED_BY_FIRST = "modified_by_first",
-    MODIFIED_DATE = "modified_date"
-  )
+#' Columns that are not text
+types <- function() {
+  list(yob = pl$Int32)
 }
+
+#' The payload of `assignment_row_id`, in the order of its canonical string:
+#' every normalized released column except the modifier fields. It is fixed
+#' here, apart from the column table, so that reordering the table cannot
+#' change an ID.
+#' @export
+payload <- c(
+  "date", "unit", "watch", "beat", "vehicle", "dt_start", "dt_end", "last_name", "first_name",
+  "middle_initial", "rank", "star", "gender", "race", "yob", "appointed", "present_for_duty",
+  "absence_code", "absence_description"
+)
+
+# The modifier fields, which each occurrence keeps in `assignment_source_rows`.
+modifiers <- c("modified_by_last", "modified_by_first", "modified_date")
 
 #' Scan the assignment release and preserve each normalized payload once.
 #' Grouping uses the payload values. Records that differ only in the modifier
 #' fields share a row, and `assignment_source_rows` lists every occurrence.
 #' Source row numbers are one-based CSV records, excluding the header.
 #' @export
-build <- function(source = path()$p602033, chunk_size = 1e6) {
-  aliases <- alias()
-  schema <- get_schema()
-  released <- lapply(as.character(source), function(file) {
-    scan_aliased(file, schema, aliases, row_index_name = "source_row",
+build <- function(files = path(), chunk_size = 1e6) {
+  table <- columns()$p602033
+  released <- lapply(as.character(files$p602033), function(file) {
+    scan_columns(file, table, types(), row_index_name = "source_row",
                  row_index_offset = 1L)$
       with_columns(pl$lit(file)$alias("source_file"))
   })
-  modifier_cols <- c("modified_by_last", "modified_by_first", "modified_date")
-  payload_cols <- setdiff(unlist(aliases, use.names = FALSE), modifier_cols)
-  source_row <- pl$struct("source_file", "source_row", !!!modifier_cols)
+  source_row <- pl$struct("source_file", "source_row", !!!modifiers)
 
   distinct <- pl$concat(!!!released)$
     with_columns(
@@ -123,10 +114,10 @@ build <- function(source = path()$p602033, chunk_size = 1e6) {
           pl$col("dt_end")
         )
     )$
-    group_by(!!!payload_cols)$
+    group_by(!!!payload)$
     agg(source_row$sort_by("source_file", "source_row")$alias("assignment_source_rows"))
 
-  rows <- with_id(distinct, "assignment_row_id", row_label, payload_cols,
+  rows <- with_id(distinct, "assignment_row_id", row_label, payload,
                   chunk_size = chunk_size)
   # Each row is one distinct payload, so two payloads share an ID exactly when
   # there are fewer distinct IDs than rows.
@@ -139,7 +130,7 @@ build <- function(source = path()$p602033, chunk_size = 1e6) {
                  counts$payloads, counts$ids))
   }
   rows$
-    select("assignment_row_id", !!!payload_cols, "assignment_source_rows")$
+    select("assignment_row_id", !!!payload, "assignment_source_rows")$
     with_columns(
       pl$col("date")$sub(pl$col("appointed"))$dt$total_days()$alias("tenure")
     )

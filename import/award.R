@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/utility[scan_aliased, data_files]
+  proc/utility[scan_columns, data_files]
 )
 
 #' Path to data. Four FOIA packets, each with its own column conventions:
@@ -21,41 +21,18 @@ path <- function() {
 }
 
 # ---------------------------------------------------------------------------
-# Per-packet schemas and aliases.
+# Per-packet columns.
 #
 # Every packet carries the same logical fields but under different names
 # and with different date formats. We scan each packet with its own
-# schema/alias and normalize dates post-scan, then diagonal-concat. This
+# columns and normalize dates post-scan, then diagonal-concat. This
 # mirrors the multi-group approach in contact.R / arrest.R.
 # ---------------------------------------------------------------------------
 
-schema_p061715 <- function() {
-  list(
-    LAST_NME            = pl$String,
-    FIRST_NME           = pl$String,
-    MIDDLE_INITIAL      = pl$String,
-    BIRTH_YEAR          = pl$Int32,
-    GENDER              = pl$String,
-    RACE                = pl$String,
-    STAR                = pl$String,
-    APPOINTED_DATE      = pl$String,
-    RANK                = pl$String,
-    LAST_PROMOTION_DATE = pl$String,
-    RESIGNATION_DATE    = pl$String,
-    PPS_AWARD_DETAIL_ID = pl$String,
-    AWARD_TYPE          = pl$String,
-    AWARD_REQUEST_DATE  = pl$String,
-    TRACKING_NO         = pl$String,
-    CURRENT_STATUS      = pl$String,
-    REQUESTER           = pl$String,
-    INCIDENT_START_DATE = pl$String,
-    INCIDENT_END_DATE   = pl$String,
-    CEREMONY_DATE       = pl$String
-  )
-}
-
-alias_p061715 <- function() {
-  list(
+#' Raw columns of each packet, with the names they take, in release order
+#' @export
+columns <- function() {
+  p061715 <- c(
     LAST_NME            = "last_name",
     FIRST_NME           = "first_name",
     MIDDLE_INITIAL      = "middle_initial",
@@ -77,136 +54,72 @@ alias_p061715 <- function() {
     INCIDENT_END_DATE   = "incident_end",
     CEREMONY_DATE       = "ceremony_date"
   )
-}
-
-#' p456632 shares nearly all columns with p061715; only the award-ID
-#' column name differs, plus DELAYED_REASON is new. Deriving from the
-#' p061715 maps keeps the common fields in lockstep.
-schema_p456632 <- function() {
-  s <- schema_p061715()
-  s$PPS_AWARD_DETAIL_ID <- NULL
-  c(s, list(
-    AWARD_ID       = pl$String,
-    DELAYED_REASON = pl$String
-  ))
-}
-
-alias_p456632 <- function() {
-  a <- alias_p061715()
-  a$PPS_AWARD_DETAIL_ID <- NULL
-  c(a, list(
-    AWARD_ID       = "award_id",
-    DELAYED_REASON = "delayed_reason"
-  ))
-}
-
-schema_p506887 <- function() {
   list(
-    AWARDEE_LASTN       = pl$String,
-    AWARDEE_FIRSTN      = pl$String,
-    AWARDEE_MI          = pl$String,
-    BIRTHYEAR           = pl$Int32,
-    SEX                 = pl$String,
-    RACE                = pl$String,
-    CPD_STAR_NO         = pl$String,
-    APPOINTED_DATE      = pl$String,
-    SENIORITY_DATE      = pl$String,
-    RESIGNATION_DATE    = pl$String,
-    AWARDEE_RANK        = pl$String,
-    AWARD_REF_NUMBER    = pl$String,
-    AWARD_TYPE          = pl$String,
-    AWARD_REQUEST_DATE  = pl$String,
-    CURRENT_STATUS      = pl$String,
-    REQ_LASTN           = pl$String,
-    REQ_FIRSTN          = pl$String,
-    REQ_MI              = pl$String,
-    INCIDENT_START_DATE = pl$String,
-    INCIDENT_END_DATE   = pl$String,
-    INCIDENT_DESCR      = pl$String,
-    DELAYED_REASON      = pl$String,
-    CEREMONY_DATE       = pl$String
+    p061715 = p061715,
+    # p456632 shares nearly all columns with p061715; only the award-ID
+    # column name differs, plus DELAYED_REASON is new. Deriving from the
+    # p061715 columns keeps the common fields in lockstep.
+    p456632 = c(
+      p061715[names(p061715) != "PPS_AWARD_DETAIL_ID"],
+      AWARD_ID       = "award_id",
+      DELAYED_REASON = "delayed_reason"
+    ),
+    p506887 = c(
+      AWARDEE_LASTN       = "last_name",
+      AWARDEE_FIRSTN      = "first_name",
+      AWARDEE_MI          = "middle_initial",
+      BIRTHYEAR           = "yob",
+      SEX                 = "gender",
+      RACE                = "race",
+      CPD_STAR_NO         = "star",
+      APPOINTED_DATE      = "appointed",
+      SENIORITY_DATE      = "last_promotion",
+      RESIGNATION_DATE    = "resigned",
+      AWARDEE_RANK        = "rank",
+      AWARD_REF_NUMBER    = "award_id",
+      AWARD_TYPE          = "award_type",
+      AWARD_REQUEST_DATE  = "award_requested",
+      CURRENT_STATUS      = "status",
+      # REQ_LASTN/FIRSTN/MI are scratch columns — concatenated into
+      # `requester` post-scan then dropped, so the final schema matches
+      # the free-text `requester` the other packets produce.
+      REQ_LASTN           = "req_last_name",
+      REQ_FIRSTN          = "req_first_name",
+      REQ_MI              = "req_middle_initial",
+      INCIDENT_START_DATE = "incident_start",
+      INCIDENT_END_DATE   = "incident_end",
+      INCIDENT_DESCR      = "incident_description",
+      DELAYED_REASON      = "delayed_reason",
+      CEREMONY_DATE       = "ceremony_date"
+    ),
+    p583900 = c(
+      AWARDEE_LASTN                 = "last_name",
+      AWARDEE_FIRSTN                = "first_name",
+      AWARDEE_MI                    = "middle_initial",
+      AWARDEE_BIRTHYEAR             = "yob",
+      AWARDEE_SEX                   = "gender",
+      AWARDEE_RACE                  = "race",
+      AWARDEE_STAR_NO               = "star",
+      AWARDEE_TITLE_CURR            = "rank",
+      APPOINTED_DATE                = "appointed",
+      LAST_PROMOTION_SENIORITY_DATE = "last_promotion",
+      AWARD_TYPE                    = "award_type",
+      AWARD_REQUEST_DATE            = "award_requested",
+      AWARD_REF_NUMBER              = "award_id",
+      CURRENT_STATUS                = "status",
+      REQ_NAME                      = "requester",
+      INCIDENT_START_DATE           = "incident_start",
+      INCIDENT_END_DATE             = "incident_end",
+      INCIDENT_DESCR                = "incident_description",
+      DELAYED_REASON                = "delayed_reason",
+      CEREMONY_DATE                 = "ceremony_date"
+    )
   )
 }
 
-alias_p506887 <- function() {
-  list(
-    AWARDEE_LASTN       = "last_name",
-    AWARDEE_FIRSTN      = "first_name",
-    AWARDEE_MI          = "middle_initial",
-    BIRTHYEAR           = "yob",
-    SEX                 = "gender",
-    RACE                = "race",
-    CPD_STAR_NO         = "star",
-    APPOINTED_DATE      = "appointed",
-    SENIORITY_DATE      = "last_promotion",
-    RESIGNATION_DATE    = "resigned",
-    AWARDEE_RANK        = "rank",
-    AWARD_REF_NUMBER    = "award_id",
-    AWARD_TYPE          = "award_type",
-    AWARD_REQUEST_DATE  = "award_requested",
-    CURRENT_STATUS      = "status",
-    # REQ_LASTN/FIRSTN/MI are scratch columns — concatenated into
-    # `requester` post-scan then dropped, so the final schema matches
-    # the free-text `requester` the other packets produce.
-    REQ_LASTN           = "req_last_name",
-    REQ_FIRSTN          = "req_first_name",
-    REQ_MI              = "req_middle_initial",
-    INCIDENT_START_DATE = "incident_start",
-    INCIDENT_END_DATE   = "incident_end",
-    INCIDENT_DESCR      = "incident_description",
-    DELAYED_REASON      = "delayed_reason",
-    CEREMONY_DATE       = "ceremony_date"
-  )
-}
-
-schema_p583900 <- function() {
-  list(
-    AWARDEE_LASTN                 = pl$String,
-    AWARDEE_FIRSTN                = pl$String,
-    AWARDEE_MI                    = pl$String,
-    AWARDEE_BIRTHYEAR             = pl$Int32,
-    AWARDEE_SEX                   = pl$String,
-    AWARDEE_RACE                  = pl$String,
-    AWARDEE_STAR_NO               = pl$String,
-    AWARDEE_TITLE_CURR            = pl$String,
-    APPOINTED_DATE                = pl$String,
-    LAST_PROMOTION_SENIORITY_DATE = pl$String,
-    AWARD_TYPE                    = pl$String,
-    AWARD_REQUEST_DATE            = pl$String,
-    AWARD_REF_NUMBER              = pl$String,
-    CURRENT_STATUS                = pl$String,
-    REQ_NAME                      = pl$String,
-    INCIDENT_START_DATE           = pl$String,
-    INCIDENT_END_DATE             = pl$String,
-    INCIDENT_DESCR                = pl$String,
-    DELAYED_REASON                = pl$String,
-    CEREMONY_DATE                 = pl$String
-  )
-}
-
-alias_p583900 <- function() {
-  list(
-    AWARDEE_LASTN                 = "last_name",
-    AWARDEE_FIRSTN                = "first_name",
-    AWARDEE_MI                    = "middle_initial",
-    AWARDEE_BIRTHYEAR             = "yob",
-    AWARDEE_SEX                   = "gender",
-    AWARDEE_RACE                  = "race",
-    AWARDEE_STAR_NO               = "star",
-    AWARDEE_TITLE_CURR            = "rank",
-    APPOINTED_DATE                = "appointed",
-    LAST_PROMOTION_SENIORITY_DATE = "last_promotion",
-    AWARD_TYPE                    = "award_type",
-    AWARD_REQUEST_DATE            = "award_requested",
-    AWARD_REF_NUMBER              = "award_id",
-    CURRENT_STATUS                = "status",
-    REQ_NAME                      = "requester",
-    INCIDENT_START_DATE           = "incident_start",
-    INCIDENT_END_DATE             = "incident_end",
-    INCIDENT_DESCR                = "incident_description",
-    DELAYED_REASON                = "delayed_reason",
-    CEREMONY_DATE                 = "ceremony_date"
-  )
+#' Columns that are not text
+types <- function() {
+  list(yob = pl$Int32)
 }
 
 # ---------------------------------------------------------------------------
@@ -257,7 +170,7 @@ post_p506887 <- function(lf) {
 
 #' p583900: ISO, e.g. `2005-09-26`. Also carries six structured requester
 #' columns (REQ_RACE/REQ_BIRTH_YEAR/...) that aren't in the other packets;
-#' drop them so the diagonal concat's schema stays clean.
+#' drop them, where present, so the diagonal concat's schema stays clean.
 post_p583900 <- function(lf) {
   fmt <- "%Y-%m-%d"
   date_cols <- c(
@@ -272,42 +185,36 @@ post_p583900 <- function(lf) {
     with_columns(
       pl$col(date_cols)$str$to_date(format = fmt, strict = FALSE)
     )$
-    drop(!!!extra_cols)
+    drop(!!!extra_cols, strict = FALSE)
+}
+
+#' Each packet's post-scan normalization
+post <- function() {
+  list(
+    p061715 = post_legacy,
+    p456632 = post_legacy,
+    p506887 = post_p506887,
+    p583900 = post_p583900
+  )
 }
 
 #' Read all four packets, normalize, concat, and dedupe.
 #'
 #' Packets overlap by `award_id` (same system-wide IDs recur across
-#' releases). We concat in release order (oldest -> newest) and dedupe
-#' with `keep = "last"` so the most recent release's values win on shared
-#' IDs. Rows with a null `award_id` are dropped — they can't be joined
-#' to anything downstream.
+#' releases). We concat in release order (oldest -> newest), the order of
+#' `columns()`, and dedupe with `keep = "last"` so the most recent release's
+#' values win on shared IDs. A packet without files is left out. Rows with a
+#' null `award_id` are dropped — they can't be joined to anything
+#' downstream.
 #' @export
-build <- function() {
-  src <- path()
-
-  parts <- list()
-  if (length(src$p061715)) {
-    parts$p061715 <- post_legacy(
-      scan_aliased(src$p061715, schema_p061715(), alias_p061715())
-    )
-  }
-  if (length(src$p456632)) {
-    parts$p456632 <- post_legacy(
-      scan_aliased(src$p456632, schema_p456632(), alias_p456632())
-    )
-  }
-  if (length(src$p506887)) {
-    parts$p506887 <- post_p506887(
-      scan_aliased(src$p506887, schema_p506887(), alias_p506887())
-    )
-  }
-  if (length(src$p583900)) {
-    parts$p583900 <- post_p583900(
-      scan_aliased(src$p583900, schema_p583900(), alias_p583900())
-    )
-  }
-  stopifnot(length(parts) > 0L)
+build <- function(files = path()) {
+  tables <- columns()
+  steps <- post()
+  packets <- Filter(function(packet) length(files[[packet]]) > 0L, names(tables))
+  stopifnot(length(packets) > 0L)
+  parts <- lapply(packets, function(packet) {
+    steps[[packet]](scan_columns(files[[packet]], tables[[packet]], types()))
+  })
 
   unified <- if (length(parts) == 1L) {
     parts[[1]]

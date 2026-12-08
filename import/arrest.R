@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/utility[scan_aliased, data_files]
+  proc/utility[scan_columns, data_files, event_rows, parse_first]
 )
 
 #' Path to data
@@ -14,99 +14,62 @@ path <- function() {
   )
 }
 
-#' Define the schema
-get_schema <- function() {
+#' Raw columns of each packet, with the names they take
+#' @export
+columns <- function() {
   list(
-    # p701162
-    `PO FIRST NAME` = pl$String,
-    `PO MIDDLE NAME` = pl$String,
-    `PO LAST NAME` = pl$String,
-    `PO RACE` = pl$String,
-    `PO GENDER` = pl$String,
-    `ROLE` = pl$String,
-    `CB` = pl$String,
-    `RD` = pl$String,
-    `ARREST DATE/TIME` = pl$String,
-    `ARRESTEE RACE` = pl$String,
-    `ARRESTEE AGE` = pl$Float64,
-    `ARRESTEE GENDER` = pl$String,
-    `STATUTE` = pl$String,
-    `CHARGE TYPE` = pl$String,
-    # p708085
-    `CB NO` = pl$String,
-    `DATETIME` = pl$String,
-    `EMPLOYEE ROLE` = pl$String,
-    `FIRST NAME` = pl$String,
-    `LAST NAME` = pl$String,
-    `APPOINTED DATE` = pl$String,
-    `YOB` = pl$Int32
+    p701162 = c(
+      `PO FIRST NAME`    = "first_name",
+      `PO MIDDLE NAME`   = "middle_initial",
+      `PO LAST NAME`     = "last_name",
+      `PO RACE`          = "race",
+      `PO GENDER`        = "gender",
+      `ROLE`             = "role",
+      `CB`               = "arrest_id",
+      `RD`               = "rd",
+      `ARREST DATE/TIME` = "dt",
+      `ARRESTEE RACE`    = "civilian_race",
+      `ARRESTEE AGE`     = "civilian_age",
+      `ARRESTEE GENDER`  = "civilian_gender",
+      `STATUTE`          = "statute",
+      `CHARGE TYPE`      = "charge_type"
+    ),
+    p708085 = c(
+      `CB NO`            = "arrest_id",
+      `DATETIME`         = "dt",
+      `EMPLOYEE ROLE`    = "role",
+      `FIRST NAME`       = "first_name",
+      `LAST NAME`        = "last_name",
+      `APPOINTED DATE`   = "appointed",
+      `YOB`              = "yob"
+    )
   )
 }
 
-#' Alias for column names
-alias <- function() {
-  list(
-    # p701162
-    `PO FIRST NAME`    = "first_name",
-    `PO MIDDLE NAME`   = "middle_initial",
-    `PO LAST NAME`     = "last_name",
-    `PO RACE`          = "race",
-    `PO GENDER`        = "gender",
-    `ROLE`             = "role",
-    `CB`               = "arrest_id",
-    `RD`               = "rd",
-    `ARREST DATE/TIME` = "dt",
-    `ARRESTEE RACE`    = "civilian_race",
-    `ARRESTEE AGE`     = "civilian_age",
-    `ARRESTEE GENDER`  = "civilian_gender",
-    `STATUTE`          = "statute",
-    `CHARGE TYPE`      = "charge_type",
-    # p708085
-    `CB NO`            = "arrest_id",
-    `DATETIME`         = "dt",
-    `EMPLOYEE ROLE`    = "role",
-    `FIRST NAME`       = "first_name",
-    `LAST NAME`        = "last_name",
-    `APPOINTED DATE`   = "appointed",
-    `YOB`              = "yob"
-  )
+#' Columns that are not text
+types <- function() {
+  list(civilian_age = pl$Float64, yob = pl$Int32)
 }
 
 #' Scan csv with schema, wrangle, and create identifier
-query <- function(x) {
-  scan_aliased(x, get_schema(), alias())$
+query <- function(x, columns) {
+  scan_columns(x, columns, types())$
     filter(
       pl$col("arrest_id")$ne("J")
     )$
     with_columns(
-      pl$coalesce(
-        pl$
-          col("dt")$
-          str$to_datetime(
-            format = "%d-%b-%Y %H:%M",
-            strict = FALSE
-          ),
-        pl$
-          col("dt")$
-          str$to_datetime(
-            format = "%Y-%m-%d %H:%M:%S",
-            strict = FALSE
-          )
-      )
+      parse_first("dt", c("%d-%b-%Y %H:%M", "%Y-%m-%d %H:%M:%S"), "datetime")
     )$
     unique()
 }
 
 #' Execute read, bind, filter and write dataset
 #' @export
-build <- function() {
-  query(
-    path()$p701162
-  )$
+build <- function(files = path()) {
+  tables <- columns()
+  rows <- query(files$p701162, tables$p701162)$
     join(
-      other = query(
-        path()$p708085
-      ),
+      other = query(files$p708085, tables$p708085),
       on = c(
         "arrest_id",
         "dt",
@@ -124,8 +87,6 @@ build <- function() {
           format = "%Y-%m-%d",
           strict = FALSE
         )
-    )$
-    filter(
-      pl$col("dt")$is_not_null()
     )
+  event_rows(rows, "arrest$build()")
 }

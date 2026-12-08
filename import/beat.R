@@ -2,7 +2,7 @@
 
 box::use(
   polars[pl],
-  proc/utility[scan_aliased, data_files]
+  proc/utility[scan_columns, data_files]
 )
 
 #' Path to data
@@ -13,45 +13,29 @@ path <- function() {
   )
 }
 
-#' Define the schema
-get_schema <- function() {
+#' Raw columns, with the names they take
+#' @export
+columns <- function() {
   list(
-    BEAT = pl$String,
-    DESCR = pl$String,
-    CPD_UNIT_NO = pl$String,
-    UNIT_NAME = pl$String,
-    RADIO_ZONE = pl$String,
-    START_DATE = pl$String,
-    END_DATE = pl$String
-  )
-}
-
-#' Alias for column names
-alias <- function() {
-  list(
-    BEAT = "beat",
-    DESCR = "description",
-    CPD_UNIT_NO = "unit",
-    UNIT_NAME = "unit_name",
-    RADIO_ZONE = "radio_zone",
-    START_DATE = "dt_start",
-    END_DATE = "dt_end"
+    p621077 = c(
+      BEAT = "beat",
+      DESCR = "description",
+      CPD_UNIT_NO = "unit",
+      UNIT_NAME = "unit_name",
+      RADIO_ZONE = "radio_zone",
+      START_DATE = "dt_start",
+      END_DATE = "dt_end"
+    )
   )
 }
 
 #' Read the data, apply schema, and write dataset
 #' @export
-build <- function() {
-  scan_aliased(path()$p621077, get_schema(), alias())$
+build <- function(files = path()) {
+  scan_columns(files$p621077, columns()$p621077)$
     with_columns(
       pl$
-        col("dt_start")$
-        str$to_datetime(
-          format = "%Y-%m-%dT%H:%M:%S",
-          strict = FALSE
-        ),
-      pl$
-        col("dt_end")$
+        col(c("dt_start", "dt_end"))$
         str$to_datetime(
           format = "%Y-%m-%dT%H:%M:%S",
           strict = FALSE
