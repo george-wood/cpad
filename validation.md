@@ -30,14 +30,14 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/arrest.parquet | `uid_reason` is never null | 3,629,088 | 0 |
 | db/arrest.parquet | `uid` is non-null exactly when `uid_status` is resolved | 3,629,088 | 0 |
 | db/arrest.parquet | every `uid` is in the officer lookup | 3,628,324 | 0 |
-| db/arrest.parquet | every non-null `aid` is a shift in db/assignment.parquet | 2,275,403 | 0 |
-| db/arrest.parquet | the linked shift has the event's `uid` | 2,275,403 | 0 |
-| db/arrest.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 2,275,403 | 0 |
+| db/arrest.parquet | every non-null `aid` is a shift in db/assignment.parquet | 2,285,431 | 0 |
+| db/arrest.parquet | the linked shift has the event's `uid` | 2,285,431 | 0 |
+| db/arrest.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 2,285,431 | 0 |
 | db/arrest.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 3,629,088 | 0 |
 | db/arrest.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 3,629,088 | 0 |
-| db/arrest.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 1,349,348 | 0 |
-| db/arrest.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,026,611 | 0 |
-| db/arrest.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 3,573 | 0 |
+| db/arrest.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 1,339,305 | 0 |
+| db/arrest.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,033,022 | 0 |
+| db/arrest.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 3,588 | 0 |
 | db/arrest.parquet | identifier `arrest_id` is never null | 3,629,088 | 0 |
 | db/arrest.parquet | unique key (arrest_id, role, uid) holds among the rows with a non-null `uid` | 3,628,324 | 0 |
 | db/arrest.parquet | no row with a non-null `uid` repeats another row in every column | 3,628,324 | 0 |
@@ -84,58 +84,58 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stages/keyed/contact.parquet | `uid_status` is never null | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid_reason` is never null | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | `uid` is non-null exactly when `uid_status` is resolved | 4,235,178 | 0 |
-| db/stages/keyed/contact.parquet | every `uid` is in the officer lookup | 4,226,961 | 0 |
+| db/stages/keyed/contact.parquet | every `uid` is in the officer lookup | 4,227,585 | 0 |
 | db/stages/keyed/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/stages/keyed/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
-| db/stages/keyed/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,226,961 | 0 |
-| db/stages/keyed/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,226,961 | 0 |
+| db/stages/keyed/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,227,585 | 0 |
+| db/stages/keyed/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,227,585 | 0 |
 | db/contact.parquet | `uid` is null or 16 lowercase hex characters | 4,235,178 | 0 |
 | db/contact.parquet | `aid` is null or 24 lowercase hex characters | 4,235,178 | 0 |
 | db/contact.parquet | `uid_status` is never null | 4,235,178 | 0 |
 | db/contact.parquet | `uid_reason` is never null | 4,235,178 | 0 |
 | db/contact.parquet | `uid` is non-null exactly when `uid_status` is resolved | 4,235,178 | 0 |
-| db/contact.parquet | every `uid` is in the officer lookup | 4,226,961 | 0 |
-| db/contact.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,894,721 | 0 |
-| db/contact.parquet | the linked shift has the event's `uid` | 1,894,721 | 0 |
-| db/contact.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,894,721 | 0 |
+| db/contact.parquet | every `uid` is in the officer lookup | 4,227,585 | 0 |
+| db/contact.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,910,217 | 0 |
+| db/contact.parquet | the linked shift has the event's `uid` | 1,910,217 | 0 |
+| db/contact.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,910,217 | 0 |
 | db/contact.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 4,235,178 | 0 |
 | db/contact.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 4,235,178 | 0 |
-| db/contact.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 2,330,074 | 0 |
-| db/contact.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,960,527 | 0 |
-| db/contact.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 2,166 | 0 |
+| db/contact.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 2,315,197 | 0 |
+| db/contact.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,974,724 | 0 |
+| db/contact.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 2,171 | 0 |
 | db/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
-| db/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,226,961 | 0 |
-| db/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,226,961 | 0 |
+| db/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,227,585 | 0 |
+| db/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,227,585 | 0 |
 | contact stages | the raw stage has the importer's rows less the exact repeats removed | 4,235,178 | 0 |
 | contact stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 4,235,178 | 0 |
 | db/stages/raw/force.parquet | identifier `force_id` is never null | 650,699 | 0 |
 | db/stages/raw/force.parquet | no row repeats another row in every column | 650,699 | 0 |
-| db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 650,378 | 0 |
-| db/stages/keyed/force.parquet | `uid_status` is never null | 650,378 | 0 |
-| db/stages/keyed/force.parquet | `uid_reason` is never null | 650,378 | 0 |
-| db/stages/keyed/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 650,378 | 0 |
-| db/stages/keyed/force.parquet | every `uid` is in the officer lookup | 648,095 | 0 |
-| db/stages/keyed/force.parquet | identifier `force_id` is never null | 650,378 | 0 |
-| db/stages/keyed/force.parquet | no row with a non-null `uid` repeats another row in every column | 648,095 | 0 |
-| db/stages/keyed/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 648,095 | 0 |
-| db/force.parquet | `uid` is null or 16 lowercase hex characters | 650,378 | 0 |
-| db/force.parquet | `aid` is null or 24 lowercase hex characters | 650,378 | 0 |
-| db/force.parquet | `uid_status` is never null | 650,378 | 0 |
-| db/force.parquet | `uid_reason` is never null | 650,378 | 0 |
-| db/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 650,378 | 0 |
-| db/force.parquet | every `uid` is in the officer lookup | 648,095 | 0 |
-| db/force.parquet | every non-null `aid` is a shift in db/assignment.parquet | 195,923 | 0 |
-| db/force.parquet | the linked shift has the event's `uid` | 195,923 | 0 |
-| db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 195,923 | 0 |
-| db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 650,378 | 0 |
-| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 650,378 | 0 |
-| db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 451,702 | 0 |
-| db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 374,022 | 0 |
+| db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 647,454 | 0 |
+| db/stages/keyed/force.parquet | `uid_status` is never null | 647,454 | 0 |
+| db/stages/keyed/force.parquet | `uid_reason` is never null | 647,454 | 0 |
+| db/stages/keyed/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 647,454 | 0 |
+| db/stages/keyed/force.parquet | every `uid` is in the officer lookup | 645,171 | 0 |
+| db/stages/keyed/force.parquet | identifier `force_id` is never null | 647,454 | 0 |
+| db/stages/keyed/force.parquet | no row with a non-null `uid` repeats another row in every column | 645,171 | 0 |
+| db/stages/keyed/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 645,171 | 0 |
+| db/force.parquet | `uid` is null or 16 lowercase hex characters | 647,454 | 0 |
+| db/force.parquet | `aid` is null or 24 lowercase hex characters | 647,454 | 0 |
+| db/force.parquet | `uid_status` is never null | 647,454 | 0 |
+| db/force.parquet | `uid_reason` is never null | 647,454 | 0 |
+| db/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 647,454 | 0 |
+| db/force.parquet | every `uid` is in the officer lookup | 645,171 | 0 |
+| db/force.parquet | every non-null `aid` is a shift in db/assignment.parquet | 196,416 | 0 |
+| db/force.parquet | the linked shift has the event's `uid` | 196,416 | 0 |
+| db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 196,416 | 0 |
+| db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 647,454 | 0 |
+| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 647,454 | 0 |
+| db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 448,285 | 0 |
+| db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 374,587 | 0 |
 | db/force.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 470 | 0 |
-| db/force.parquet | identifier `force_id` is never null | 650,378 | 0 |
-| db/force.parquet | no row with a non-null `uid` repeats another row in every column | 648,095 | 0 |
-| db/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 648,095 | 0 |
+| db/force.parquet | identifier `force_id` is never null | 647,454 | 0 |
+| db/force.parquet | no row with a non-null `uid` repeats another row in every column | 645,171 | 0 |
+| db/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 645,171 | 0 |
 | force stages | the raw stage has the importer's rows less the exact repeats removed | 650,699 | 0 |
 | force stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 650,699 | 0 |
 | db/military.parquet | `uid` is null or 16 lowercase hex characters | 406 | 0 |
@@ -169,13 +169,13 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | `uid_reason` is never null | 1,725,729 | 0 |
 | db/stop.parquet | `uid` is non-null exactly when `uid_status` is resolved | 1,725,729 | 0 |
 | db/stop.parquet | every `uid` is in the officer lookup | 1,725,702 | 0 |
-| db/stop.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,514,046 | 0 |
-| db/stop.parquet | the linked shift has the event's `uid` | 1,514,046 | 0 |
-| db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,046 | 0 |
+| db/stop.parquet | every non-null `aid` is a shift in db/assignment.parquet | 1,514,339 | 0 |
+| db/stop.parquet | the linked shift has the event's `uid` | 1,514,339 | 0 |
+| db/stop.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 1,514,339 | 0 |
 | db/stop.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 1,725,729 | 0 |
 | db/stop.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 1,725,729 | 0 |
-| db/stop.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 208,620 | 0 |
-| db/stop.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 145,054 | 0 |
+| db/stop.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 208,327 | 0 |
+| db/stop.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 145,078 | 0 |
 | db/stop.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 3,036 | 0 |
 | db/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
 | db/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
@@ -196,29 +196,29 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/warrant.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason`, `star`, `unit` and `beat_assignment` | 290,267 | 0 |
 | warrant stages | the raw stage has the importer's rows less the exact repeats removed | 312,178 | 0 |
 | warrant stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 312,178 | 0 |
-| db/tie.parquet | `uid` is null or 16 lowercase hex characters | 13,821 | 0 |
-| db/tie.parquet | `aid` is null or 24 lowercase hex characters | 13,821 | 0 |
-| db/tie.parquet | every `uid` is in the officer lookup | 13,821 | 0 |
-| db/tie.parquet | `aid` is null exactly when `uid` is null | 13,821 | 0 |
-| db/tie.parquet | unique key (uid, dt, aid) holds | 13,821 | 0 |
-| db/tie.parquet | `uid`, `dt` and `aid` are never null | 13,821 | 0 |
-| db/tie.parquet | every (`uid`, `dt`) pair is the `uid` and `dt` of an ambiguous_assignment row in an event table | 6,884 | 0 |
-| db/tie.parquet | every `aid` is an eligible shift in db/assignment.parquet with the row's `uid`, and `dt` is inside its linkage window (1 h before the shift start to 3 h after its end) | 13,821 | 0 |
-| db/badge.parquet | `uid` is null or 16 lowercase hex characters | 83,331 | 0 |
-| db/badge.parquet | every `uid` is in the officer lookup | 83,314 | 0 |
-| db/badge.parquet | unique key (star, dt_start, uid, badge_source, dt_end) holds | 83,331 | 0 |
-| db/badge.parquet | `star` is a whole number without leading zeros, never null | 83,331 | 0 |
-| db/badge.parquet | `dt_start` and `as_of` are never null | 83,331 | 0 |
-| db/badge.parquet | `dt_end` is null or on or after `dt_start` | 83,331 | 0 |
-| db/badge.parquet | `dt_start` and `dt_end` are on or before `as_of` | 83,331 | 0 |
-| db/badge.parquet | `badge_source` is one of `p596580_star`, `p540798`, `p596580_title`, `assignment` or `stop` | 83,331 | 0 |
+| db/tie.parquet | `uid` is null or 16 lowercase hex characters | 13,855 | 0 |
+| db/tie.parquet | `aid` is null or 24 lowercase hex characters | 13,855 | 0 |
+| db/tie.parquet | every `uid` is in the officer lookup | 13,855 | 0 |
+| db/tie.parquet | `aid` is null exactly when `uid` is null | 13,855 | 0 |
+| db/tie.parquet | unique key (uid, dt, aid) holds | 13,855 | 0 |
+| db/tie.parquet | `uid`, `dt` and `aid` are never null | 13,855 | 0 |
+| db/tie.parquet | every (`uid`, `dt`) pair is the `uid` and `dt` of an ambiguous_assignment row in an event table | 6,901 | 0 |
+| db/tie.parquet | every `aid` is an eligible shift in db/assignment.parquet with the row's `uid`, and `dt` is inside its linkage window (1 h before the shift start to 3 h after its end) | 13,855 | 0 |
+| db/badge.parquet | `uid` is null or 16 lowercase hex characters | 83,296 | 0 |
+| db/badge.parquet | every `uid` is in the officer lookup | 83,279 | 0 |
+| db/badge.parquet | unique key (star, dt_start, uid, badge_source, dt_end) holds | 83,296 | 0 |
+| db/badge.parquet | `star` is a whole number without leading zeros, never null | 83,296 | 0 |
+| db/badge.parquet | `dt_start` and `as_of` are never null | 83,296 | 0 |
+| db/badge.parquet | `dt_end` is null or on or after `dt_start` | 83,296 | 0 |
+| db/badge.parquet | `dt_start` and `dt_end` are on or before `as_of` | 83,296 | 0 |
+| db/badge.parquet | `badge_source` is one of `p596580_star`, `p540798`, `p596580_title`, `assignment` or `stop` | 83,296 | 0 |
 | db/badge.parquet | `uid` is never null on observed rows | 31,646 | 0 |
-| db/badge.parquet | `days` is at least 1 exactly on observed rows, which have no `star_type` | 83,331 | 0 |
-| db/badge.parquet | `overlap` is true exactly when a row of another holder for the same star overlaps in time | 83,331 | 0 |
+| db/badge.parquet | `days` is at least 1 exactly on observed rows, which have no `star_type` | 83,296 | 0 |
+| db/badge.parquet | `overlap` is true exactly when a row of another holder for the same star overlaps in time | 83,296 | 0 |
 | db/badge.parquet | roster rows are the keyed star rows less those without a star or start date, with an end before the start, repeated in one release, or superseded by a higher-ranked release | 148,872 | 0 |
 | db/badge.parquet | observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows resolved by name with a star and a date | 31,646 | 0 |
 | db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 311,313 | 0 |
-| db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,912 | 0 |
+| db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,979 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 77,953 | 0 |
 | private/officer.parquet | `uid_status` is never null | 77,953 | 0 |
 | private/officer.parquet | `uid_reason` is never null | 77,953 | 0 |
@@ -246,7 +246,7 @@ the copies agree and is `officer_aliases` where they differ.
 |---|---:|---:|---:|---:|---:|---:|---:|
 | db/stages/raw/arrest.parquet | 3,629,106 | 844,685 | — | — | 0 | 0 | — |
 | db/stages/keyed/arrest.parquet | 3,629,088 | 844,685 | 764 | — | 0 | 2 | 16 |
-| db/arrest.parquet | 3,629,088 | 844,685 | 764 | 1,353,685 | 0 | — | — |
+| db/arrest.parquet | 3,629,088 | 844,685 | 764 | 1,343,657 | 0 | — | — |
 | db/stages/raw/assignment.parquet | 30,142,817 | 30,142,817 | — | — | 0 | — | — |
 | db/stages/keyed/assignment.parquet | 30,142,817 | 30,142,817 | 44 | 44 | 0 | — | — |
 | db/assignment.parquet | 30,119,853 | 30,119,809 | 44 | 44 | 0 | — | — |
@@ -254,11 +254,11 @@ the copies agree and is `officer_aliases` where they differ.
 | db/award.parquet | 114,027 | 114,027 | 4 | — | 0 | — | — |
 | db/beat.parquet | 47,063 | — | — | — | 0 | — | — |
 | db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
-| db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | — | 0 | 0 | 0 |
-| db/contact.parquet | 4,235,178 | 2,257,157 | 8,217 | 2,340,457 | 0 | — | — |
+| db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 7,593 | — | 0 | 0 | 0 |
+| db/contact.parquet | 4,235,178 | 2,257,157 | 7,593 | 2,324,961 | 0 | — | — |
 | db/stages/raw/force.parquet | 650,699 | 85,901 | — | — | 0 | 0 | — |
-| db/stages/keyed/force.parquet | 650,378 | 85,901 | 2,283 | — | 0 | 321 | 0 |
-| db/force.parquet | 650,378 | 85,901 | 2,283 | 454,455 | 0 | — | — |
+| db/stages/keyed/force.parquet | 647,454 | 85,901 | 2,283 | — | 0 | 2,609 | 636 |
+| db/force.parquet | 647,454 | 85,901 | 2,283 | 451,038 | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
 | db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
@@ -266,11 +266,11 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/keyed/star.parquet | 148,872 | — | 19 | — | 2 | — | — |
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
 | db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | 0 |
-| db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,683 | 0 | — | — |
+| db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,390 | 0 | — | — |
 | db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | 0 | — |
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
-| db/tie.parquet | 13,821 | — | 0 | 0 | 0 | — | — |
-| db/badge.parquet | 83,331 | — | 17 | — | 0 | — | — |
+| db/tie.parquet | 13,855 | — | 0 | 0 | 0 | — | — |
+| db/badge.parquet | 83,296 | — | 17 | — | 0 | — | — |
 | private/officer.parquet | 77,953 | — | 159 | — | 0 | — | — |
 
 ## Officer sources
@@ -284,21 +284,21 @@ distinct `uid` values, and their supporting sources are the sources in `uid_sour
 
 | fact | count |
 |---|---:|
-| officers (distinct `uid`) | 36,588 |
-| officers with 0 supporting sources | 2 |
-| officers with 1 supporting source | 17,582 |
-| officers with 2 supporting sources | 1,937 |
-| officers with 3 supporting sources | 1,906 |
-| officers with 4 supporting sources | 3,345 |
-| officers with 5 supporting sources | 4,714 |
-| officers with 6 supporting sources | 6,929 |
+| officers (distinct `uid`) | 36,470 |
+| officers with 0 supporting sources | 1 |
+| officers with 1 supporting source | 17,575 |
+| officers with 2 supporting sources | 1,888 |
+| officers with 3 supporting sources | 1,849 |
+| officers with 4 supporting sources | 3,324 |
+| officers with 5 supporting sources | 4,724 |
+| officers with 6 supporting sources | 6,936 |
 | officers with 7 supporting sources | 173 |
-| officers in `assignment` or `roster` | 35,593 |
-| officers in neither `assignment` nor `roster`, only in other sources | 993 |
+| officers in `assignment` or `roster` | 35,515 |
+| officers in neither `assignment` nor `roster`, only in other sources | 954 |
 | aliases | 77,953 |
 | aliases in no source, labelled `clear` | 66 |
 | aliases in no source, labelled `derived` | 29,118 |
-| aliases in no source, labelled `registry` | 0 |
+| aliases in no source, labelled `registry` | 1 |
 
 ## Several rows per event
 
@@ -310,7 +310,7 @@ counting as a value.
 
 | fact | value |
 |---|---:|
-| `force`: `force_id` values with more than one `uid` | 437 |
+| `force`: `force_id` values with more than one `uid` | 17 |
 | `force`: `force_id` values whose rows disagree in a column other than `person`, `resistance_type`, `action`, `description` and the linkage columns | 601 |
 
 ## Badge history and fallback
@@ -328,7 +328,7 @@ is the name-key `uid`.
 | fact | value |
 |---|---:|
 | rows from `p596580_star` | 51,462 |
-| rows from `p540798` | 157 |
+| rows from `p540798` | 122 |
 | rows from `p596580_title` | 66 |
 | rows from `assignment` | 18,693 |
 | rows from `stop` | 12,953 |
@@ -336,18 +336,18 @@ is the name-key `uid`.
 | roster rows left out: no star or no start date | 2 |
 | roster rows left out: end before start | 131 |
 | roster rows left out: repeated in one release | 3 |
-| roster rows left out: superseded by a higher-ranked release | 97,051 |
+| roster rows left out: superseded by a higher-ranked release | 97,086 |
 | rows without a `uid` (an unknown holder) | 17 |
-| rows with `overlap` | 1,855 |
-| star-days held by two or more holders | 323,375 |
-| `warrant`: rows the name key leaves unresolved, with a star and a date | 17 |
-| `warrant`: resolved by star and date (`badge_date`) | 17 |
+| rows with `overlap` | 1,693 |
+| star-days held by two or more holders | 248,039 |
+| `warrant`: rows the name key leaves unresolved, with a star and a date | 11 |
+| `warrant`: resolved by star and date (`badge_date`) | 11 |
 | `warrant`: left unresolved: two or more holders | 0 |
 | `warrant`: left unresolved: a holder without a `uid` | 0 |
 | `warrant`: left unresolved: no holder | 0 |
 | `warrant`: left unresolved: no holder with the row's last name | 0 |
 | `warrant`: left unresolved: holder not among the name-key candidates | 0 |
-| `warrant`: rows resolved by name, with a star and a date | 290,970 |
-| `warrant`: the rule returns one officer (coverage) | 247,912 (85.20%) |
-| `warrant`: that officer is the name-key `uid` (precision) | 247,524 (99.84%) |
+| `warrant`: rows resolved by name, with a star and a date | 290,976 |
+| `warrant`: the rule returns one officer (coverage) | 247,979 (85.22%) |
+| `warrant`: that officer is the name-key `uid` (precision) | 247,975 (100.00%) |
 | `warrant`: least precision (`floor` in `proc/spec.R`) | 99.50% |
