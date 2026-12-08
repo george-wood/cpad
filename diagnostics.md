@@ -23,16 +23,16 @@ The star + date rule of `proc/badge.R` runs on each badge consumer's rows that t
 
 ## Probable split identities
 
-A candidate is a pair of UIDs that are the officer of one use-of-force report (force), or that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star). See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.
+A candidate is a pair of UIDs that are the officer of one use-of-force report (force), that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star), or that share a first name, last name and birth year on one alias each while the first shift or event of one falls before its earliest appointment date and on or after that of the other (activity). A pair found by more than one signal counts as combined. See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.
 
-| differing field | star | force | both | total |
-|---|---:|---:|---:|---:|
-| `first_name` | 0 | 0 | 0 | 0 |
-| `last_name` | 0 | 0 | 0 | 0 |
-| `appointed` | 0 | 0 | 0 | 0 |
-| `yob` | 0 | 0 | 0 | 0 |
-| none | 0 | 0 | 0 | 0 |
-| several | 0 | 3 | 0 | 3 |
-| total | 0 | 3 | 0 | 3 |
+| differing field | star | force | activity | combined | total |
+|---|---:|---:|---:|---:|---:|
+| `first_name` | 0 | 0 | 0 | 0 | 0 |
+| `last_name` | 0 | 0 | 0 | 0 | 0 |
+| `appointed` | 0 | 0 | 24 | 0 | 24 |
+| `yob` | 0 | 0 | 0 | 0 | 0 |
+| none | 0 | 0 | 0 | 0 | 0 |
+| several | 0 | 3 | 0 | 0 | 3 |
+| total | 0 | 3 | 24 | 0 | 27 |
 
-_UIDs in a candidate pair: 6._
+_UIDs in a candidate pair: 54._

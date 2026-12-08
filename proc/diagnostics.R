@@ -44,7 +44,7 @@
 #'
 #' With `identity`, a third table counts the probable split identities of
 #' `proc/identity.R`: the candidate pairs of UIDs by differing field and
-#' signal, and the UIDs in them.
+#' signal, those found by several signals as combined, and the UIDs in them.
 
 box::use(
   polars[pl],
@@ -181,12 +181,13 @@ badge_lines <- function(checked) {
 }
 
 # The candidate pairs of `identity$candidates()` for the files in `settings`
-# (`officer_path`, `badge_path` and `force_path`), by differing field and
-# signal, and the UIDs in them.
+# (`officer_path`, `badge_path`, `force_path`, `shift_path` and
+# `event_paths`), by differing field and signal, and the UIDs in them.
 identity_lines <- function(settings) {
   if (is.null(settings)) return(character())
   n <- identity$tally(identity$candidates(settings$officer_path, settings$badge_path,
-                                          settings$force_path))
+                                          settings$force_path, settings$shift_path,
+                                          settings$event_paths))
   label <- ifelse(rownames(n$pairs) %in% c("none", "several", "total"), rownames(n$pairs),
                   sprintf("`%s`", rownames(n$pairs)))
   cells <- apply(n$pairs, 1L, function(r) paste(format(r, big.mark = ",", trim = TRUE), collapse = " | "))
@@ -194,10 +195,13 @@ identity_lines <- function(settings) {
     "",
     "## Probable split identities",
     "",
-    paste("A candidate is a pair of UIDs that are the officer of one use-of-force report (force), or",
+    paste("A candidate is a pair of UIDs that are the officer of one use-of-force report (force),",
           "that hold one star on overlapping days and agree on at least three of first name, last name,",
-          "appointment date and birth year (star). See [Split identities](README.md#split-identities):",
-          "nothing is merged without a reviewed decision."),
+          "appointment date and birth year (star), or that share a first name, last name and birth year",
+          "on one alias each while the first shift or event of one falls before its earliest appointment",
+          "date and on or after that of the other (activity). A pair found by more than one signal counts",
+          "as combined. See [Split identities](README.md#split-identities): nothing is merged without a",
+          "reviewed decision."),
     "",
     paste("| differing field |", paste(colnames(n$pairs), collapse = " | "), "|"),
     paste0("|---|", paste(rep("---:", ncol(n$pairs)), collapse = "|"), "|"),
@@ -274,8 +278,9 @@ write_markdown <- function(path, bounds, rows, checked = NULL, identities = char
 #'   named by source of `list(raw, on, dates, floor)`: the raw stage, the UID
 #'   join key, the date columns and the floor of each badge consumer.
 #' @param identity Optional. For the probable split identities: the officer
-#'   lookup (`officer_path`), the badge history (`badge_path`) and the force
-#'   table (`force_path`).
+#'   lookup (`officer_path`), the badge history (`badge_path`), the force
+#'   table (`force_path`), the shift-level assignment table (`shift_path`)
+#'   and the event tables (`event_paths`).
 #' @param tie_path Optional. The tied candidates, counted below the match
 #'   rates.
 #' @return out_path (so callers — including the {targets} target — can

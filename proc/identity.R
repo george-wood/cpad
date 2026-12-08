@@ -5,7 +5,7 @@
 #' A UID is issued for an officer profile (first name, last name, appointment
 #' date and birth year) or for a CLEAR employee number (`proc/officer.R`). A
 #' changed surname or a corrected date therefore gives an officer a second UID
-#' that the name key never links. Two signals in the built files point to
+#' that the name key never links. Three signals in the built files point to
 #' such pairs of UIDs:
 #'
 #' - Star: the two UIDs hold one star on overlapping days in the badge
@@ -14,6 +14,11 @@
 #'   agree on at least three of first name, last name, appointment date and
 #'   birth year.
 #' - Force: the two UIDs are the officer of one use-of-force report.
+#' - Activity: an alias of each UID has the same first name, last name and
+#'   birth year, and the first shift or event row of one UID falls before its
+#'   own earliest appointment date and on or after that of the other. An
+#'   appointment date is not stable across source extracts, so a profile with
+#'   a later date can begin after the officer's first recorded activity.
 #'
 #' A field agrees when the sets of its values over the lookup aliases of the
 #' two UIDs intersect. Nulls never match. `candidates()` is a function of the
@@ -41,9 +46,10 @@ files <- list(
 
 fields <- c("first_name", "last_name", "appointed", "yob")
 
-#' Values of `signal`: the star signal, the force signal or both.
+#' The signals, in the order in which `signal` lists those that found a pair,
+#' joined with `|`: for example `star`, `activity` or `force|activity`.
 #' @export
-signals <- c("star", "force", "both")
+signals <- c("star", "force", "activity")
 
 #' Values of `differs`: the one field that differs when three agree, `none`
 #' when all four agree and otherwise `several`.
@@ -89,6 +95,41 @@ force_pairs <- function(force_path) {
     agg(pl$col(id)$n_unique()$cast(pl$Int32)$alias("force_reports"))
 }
 
+# Pairs of UIDs with the same first name, last name and birth year on one
+# alias each, of which one, the late side, has its first activity (a shift
+# `date` or an event `dt`) before its own earliest appointment date and on or
+# after that of the other, with the days from that first activity to the late
+# side's earliest appointment date. Only one UID of a pair can be the late
+# side, and a UID without an appointment date is neither.
+activity_pairs <- function(officer_path, shift_path, event_paths) {
+  day <- function(column) column$cast(pl$Int32)
+  aliases <- pl$scan_parquet(officer_path)$filter(pl$col("uid")$is_not_null())
+  appointed <- aliases$group_by("uid")$
+    agg(day(pl$col("appointed"))$min()$alias("appointed"))$
+    filter(pl$col("appointed")$is_not_null())
+  dated <- c(list(pl$scan_parquet(shift_path)$select("uid", day(pl$col("date"))$alias("day"))),
+             lapply(event_paths, function(path) {
+               pl$scan_parquet(path)$select("uid", day(pl$col("dt")$cast(pl$Date))$alias("day"))
+             }))
+  first <- pl$concat(!!!dated, how = "vertical")$
+    filter(pl$col("uid")$is_not_null())$
+    group_by("uid")$
+    agg(pl$col("day")$min()$alias("first"))
+  late <- appointed$join(first, on = "uid")$filter(pl$col("first")$lt(pl$col("appointed")))
+  name <- c("first_name", "last_name", "yob")
+  named <- aliases$drop_nulls(!!!name)$select("uid", !!!name)$unique()
+  uid <- pl$col("uid")
+  other <- pl$col("other")
+  late$join(named, on = "uid")$
+    join(named$rename(uid = "other"), on = name)$
+    filter(uid$ne(other))$
+    join(appointed$rename(uid = "other", appointed = "appointed_other"), on = "other")$
+    filter(pl$col("appointed_other")$le(pl$col("first")))$
+    group_by(pl$when(uid$lt(other))$then(uid)$otherwise(other)$alias("uid_a"),
+             pl$when(uid$lt(other))$then(other)$otherwise(uid)$alias("uid_b"))$
+    agg((pl$col("appointed") - pl$col("first"))$max()$cast(pl$Int32)$alias("activity_lead_days"))
+}
+
 # Whether the sets of each field's values over the lookup aliases of the two
 # UIDs of a pair intersect, in `same_<field>`.
 agreement <- function(pairs, officer_path) {
@@ -111,38 +152,50 @@ agreement <- function(pairs, officer_path) {
 }
 
 #' Candidate pairs of UIDs that may be one officer, from the officer lookup,
-#' the badge history and the force table. One row per unordered pair of
-#' distinct UIDs (`uid_a` before `uid_b`), sorted by them:
-#' - `signal`: `star`, `force` or `both`.
+#' the badge history, the force table, the shift stage and the event stages
+#' (`event_paths`). One row per unordered pair of distinct UIDs (`uid_a`
+#' before `uid_b`), sorted by them:
+#' - `signal`: the `signals` that found the pair, in their order, joined with
+#'   `|`.
 #' - `stars`: the distinct stars that both hold on overlapping intervals,
 #'   an interval ending at `dt_end` or else `as_of`, and `star_overlap_days`
 #'   the largest inclusive overlap in days.
 #' - `force_reports`: the reports on which both are the officer.
+#' - `activity_lead_days`: for the activity signal, the days from the late
+#'   side's first activity, its first shift `date` or event `dt`, to its
+#'   earliest appointment date, and otherwise 0.
 #' - `same_first_name`, `same_last_name`, `same_appointed` and `same_yob`:
 #'   whether the sets of the field's values over the two UIDs' lookup aliases
 #'   intersect, nulls never matching. `fields_agree` counts them and
 #'   `differs` is one of `differences`.
-#' A pair is a candidate when it shares a force report, or a star and at
-#' least three fields.
+#' A pair is a candidate when it shares a force report, a star and at least
+#' three fields, or the first name, last name and birth year of one alias each
+#' while the first activity of one UID falls before its own earliest
+#' appointment date and on or after that of the other.
 #' @export
-candidates <- function(officer_path, badge_path, force_path) {
-  counts <- c("stars", "star_overlap_days", "force_reports")
+candidates <- function(officer_path, badge_path, force_path, shift_path, event_paths) {
+  counts <- c("stars", "star_overlap_days", "force_reports", "activity_lead_days")
   same <- paste0("same_", fields)
+  on <- c("uid_a", "uid_b")
   pairs <- star_pairs(badge_path)$
-    join(force_pairs(force_path), on = c("uid_a", "uid_b"), how = "full", coalesce = TRUE)$
+    join(force_pairs(force_path), on = on, how = "full", coalesce = TRUE)$
+    join(activity_pairs(officer_path, shift_path, event_paths), on = on, how = "full", coalesce = TRUE)$
     with_columns(pl$col(counts)$fill_null(0L))
   agreed <- agreement(pairs, officer_path)$
     with_columns(Reduce(`+`, lapply(same, function(s) pl$col(s)$cast(pl$Int32)))$alias("fields_agree"))
-  star <- pl$col("stars")$gt(0L) & pl$col("fields_agree")$ge(3L)
-  force <- pl$col("force_reports")$gt(0L)
+  found_by <- list(
+    star = pl$col("stars")$gt(0L) & pl$col("fields_agree")$ge(3L),
+    force = pl$col("force_reports")$gt(0L),
+    activity = pl$col("activity_lead_days")$gt(0L)
+  )[signals]
   differs <- pl$when(pl$col("fields_agree")$eq(4L))$then(pl$lit("none"))$
     when(pl$col("fields_agree")$lt(3L))$then(pl$lit("several"))
   for (field in fields) differs <- differs$when(!pl$col(paste0("same_", field)))$then(pl$lit(field))
   found <- agreed$
-    filter(star | force)$
+    filter(Reduce(`|`, found_by))$
     with_columns(
-      pl$when(star & force)$then(pl$lit("both"))$when(star)$then(pl$lit("star"))$
-        otherwise(pl$lit("force"))$alias("signal"),
+      pl$concat_str(!!!lapply(signals, function(s) pl$when(found_by[[s]])$then(pl$lit(s))),
+                    separator = "|", ignore_nulls = TRUE)$alias("signal"),
       differs$otherwise(pl$lit(NA_character_))$alias("differs")
     )$
     select(!!!c("uid_a", "uid_b", "signal", counts, same, "fields_agree", "differs"))$
@@ -151,11 +204,14 @@ candidates <- function(officer_path, badge_path, force_path) {
 }
 
 #' Candidate pairs by differing field (rows, in the order of `differences`)
-#' and signal (columns, in the order of `signals`), with totals, in `pairs`,
-#' and the number of distinct UIDs in them, in `uids`.
+#' and signal (columns): one column for each of `signals`, in their order,
+#' with the pairs that it alone found, then `combined` with the pairs found
+#' by more than one. With totals, in `pairs`, and the number of distinct UIDs
+#' in them, in `uids`.
 #' @export
 tally <- function(found) {
-  pairs <- unclass(table(factor(found$differs, differences), factor(found$signal, signals)))
+  signal <- ifelse(found$signal %in% signals, found$signal, "combined")
+  pairs <- unclass(table(factor(found$differs, differences), factor(signal, c(signals, "combined"))))
   pairs <- cbind(pairs, total = rowSums(pairs))
   list(pairs = rbind(pairs, total = colSums(pairs)), uids = length(unique(c(found$uid_a, found$uid_b))))
 }
@@ -168,8 +224,9 @@ tally <- function(found) {
 sides <- c("first_name", "last_name", "appointed", "yob", "middle_initials", "sources", "clear",
            "shifts", "events", "first_seen", "last_seen", "aliases")
 side_columns <- as.vector(rbind(paste0(sides, "_a"), paste0(sides, "_b")))
-evidence_columns <- c("signal", "stars", "star_overlap_days", "force_reports", paste0("same_", fields),
-                      "fields_agree", "differs", side_columns, "shared_shift_days", "clear_differs")
+evidence_columns <- c("signal", "stars", "star_overlap_days", "force_reports", "activity_lead_days",
+                      paste0("same_", fields), "fields_agree", "differs", side_columns, "shared_shift_days",
+                      "events_a_in_shifts_b", "events_b_in_shifts_a", "clear_differs")
 sheet_columns <- c("uid_a", "uid_b", "decision", "keep", "note", "applied", evidence_columns)
 decisions <- c("", "merge", "distinct")
 
@@ -206,16 +263,25 @@ lookup <- function(root) {
     collect())
 }
 
+# The shift stage under `root` and the event stages, which hold the recorded
+# activity of an officer.
+stage_files <- function(root) {
+  sources <- spec$sources()
+  shift <- Filter(function(s) isTRUE(s$shift), sources)[[1L]]
+  list(shift = file.path(root, spec$stage_path(shift, "shift")),
+       events = vapply(Filter(function(s) isTRUE(s$event), sources),
+                       function(s) file.path(root, spec$stage_path(s, "event")), character(1)))
+}
+
 # Shifts and event rows of the UIDs in `uids`: their number and the dates of
 # the first and last, from the shift stage's `date` and the events' `dt`.
 activity <- function(uids, root) {
-  sources <- spec$sources()
-  shift <- Filter(function(s) isTRUE(s$shift), sources)[[1L]]
-  shifts <- pl$scan_parquet(file.path(root, spec$stage_path(shift, "shift")))$
+  stages <- stage_files(root)
+  shifts <- pl$scan_parquet(stages$shift)$
     filter(among("uid", uids))$
     select("uid", "date")
-  events <- pl$concat(!!!lapply(Filter(function(s) isTRUE(s$event), sources), function(s) {
-    pl$scan_parquet(file.path(root, spec$stage_path(s, "event")))$
+  events <- pl$concat(!!!lapply(stages$events, function(path) {
+    pl$scan_parquet(path)$
       filter(among("uid", uids))$
       select("uid", pl$col("dt")$cast(pl$Date)$alias("date"))
   }), how = "vertical")
@@ -236,8 +302,7 @@ activity <- function(uids, root) {
 
 # The number of dates on which both UIDs of each pair have a shift.
 shared_days <- function(found, uids, root) {
-  shift <- Filter(function(s) isTRUE(s$shift), spec$sources())[[1L]]
-  days <- pl$scan_parquet(file.path(root, spec$stage_path(shift, "shift")))$
+  days <- pl$scan_parquet(stage_files(root)$shift)$
     filter(among("uid", uids))$
     select(pl$col("uid")$alias("uid_a"), "date")$
     unique()
@@ -249,6 +314,42 @@ shared_days <- function(found, uids, root) {
     collect())
   n <- shared$n[match(paste(found$uid_a, found$uid_b), paste(shared$uid_a, shared$uid_b))]
   ifelse(is.na(n), 0L, n)
+}
+
+# For each pair, the event rows of `uid_a` whose `dt` lies within a shift of
+# `uid_b`, from its `dt_start` to its `dt_end`, in `a_in_b`, and those of
+# `uid_b` within a shift of `uid_a` in `b_in_a`.
+events_in_shifts <- function(found, uids, root) {
+  stages <- stage_files(root)
+  # Per UID and shift start, the latest end of its shifts that start then or
+  # earlier. An instant lies within a shift of the UID when this reach at the
+  # last start on or before it is on or after it.
+  reach <- pl$scan_parquet(stages$shift)$
+    filter(among("uid", uids) & pl$col("dt_start")$is_not_null() & pl$col("dt_end")$is_not_null())$
+    group_by("uid", "dt_start")$
+    agg(pl$col("dt_end")$max())$
+    sort("uid", "dt_start")$
+    with_columns(pl$col("dt_end")$cum_max()$over("uid")$alias("reach"))$
+    select(pl$col("uid")$alias("shift_uid"), "dt_start", "reach")$
+    sort("dt_start")
+  events <- pl$concat(!!!lapply(stages$events, function(path) {
+    pl$scan_parquet(path)$
+      filter(among("uid", uids) & pl$col("dt")$is_not_null())$
+      select(pl$col("uid")$alias("event_uid"), "dt")
+  }), how = "vertical")
+  directed <- pl$DataFrame(event_uid = c(found$uid_a, found$uid_b), shift_uid = c(found$uid_b, found$uid_a))
+  inside <- as.data.frame(directed$lazy()$
+    join(events, on = "event_uid")$
+    sort("dt")$
+    join_asof(reach, left_on = "dt", right_on = "dt_start", by = "shift_uid", check_sortedness = FALSE)$
+    group_by("event_uid", "shift_uid")$
+    agg(pl$col("reach")$ge(pl$col("dt"))$fill_null(FALSE)$sum()$cast(pl$Int32)$alias("n"))$
+    collect())
+  count <- function(event_uid, shift_uid) {
+    n <- inside$n[match(paste(event_uid, shift_uid), paste(inside$event_uid, inside$shift_uid))]
+    ifelse(is.na(n), 0L, n)
+  }
+  list(a_in_b = count(found$uid_a, found$uid_b), b_in_a = count(found$uid_b, found$uid_a))
 }
 
 # The evidence of each candidate pair for the sheet, and the suggested `keep`:
@@ -276,6 +377,9 @@ describe <- function(found, current, root) {
   b <- pick(found$uid_b, "_b")
   out <- cbind(found, a, b)
   out$shared_shift_days <- shared_days(found, uids, root)
+  inside <- events_in_shifts(found, uids, root)
+  out$events_a_in_shifts_b <- inside$a_in_b
+  out$events_b_in_shifts_a <- inside$b_in_a
   out$clear_differs <- a$clear_a & b$clear_b
   out$keep <- ifelse(b$shifts_b > a$shifts_a | (b$shifts_b == a$shifts_a & b$events_b > a$events_a), "b", "a")
   out
@@ -418,7 +522,9 @@ write_private <- function(rows, path) {
 #'   rows, the first and last date of either, and its aliases (`aliases`,
 #'   each as its key columns joined with `/`). Several values are joined with
 #'   `|`.
-#' - `shared_shift_days`, the dates on which both have a shift, and
+#' - `shared_shift_days`, the dates on which both have a shift,
+#'   `events_a_in_shifts_b`, the event rows of `uid_a` whose `dt` lies within
+#'   a shift of `uid_b`, `events_b_in_shifts_a` the reverse, and
 #'   `clear_differs`, true when both sides rest on a CLEAR employee number.
 #' A refresh keeps the typed columns of every row, refreshes the evidence of
 #' the rows whose pair is still a candidate, keeps that of the others as it
@@ -428,19 +534,21 @@ write_private <- function(rows, path) {
 review <- function(root = ".") {
   path <- file.path(root, files$sheet)
   old <- read_sheet(path)
+  stages <- stage_files(root)
   found <- candidates(file.path(root, files$officer), file.path(root, spec$badge_path()),
-                      file.path(root, spec$stage_path(spec$get("force"), "event")))
+                      file.path(root, spec$stage_path(spec$get("force"), "event")), stages$shift,
+                      stages$events)
   current <- lookup(root)
   rows <- refresh(old, describe(found, current, root))
   rows$applied <- ifelse(applied(rows, current), "TRUE", "FALSE")
   wrote <- write_private(rows, path)
   n <- function(x) format(sum(x), big.mark = ",")
   pair <- paste(rows$uid_a, rows$uid_b)
-  cat(sprintf(paste("identity-review: %s candidate pairs (%s star, %s force, %s both). The sheet has",
-                    "%s rows: %s new, %s no longer candidates, %s merge decisions (%s applied) and %s",
-                    "distinct. %s\n"),
+  cat(sprintf(paste("identity-review: %s candidate pairs (%s star, %s force, %s activity, %s combined).",
+                    "The sheet has %s rows: %s new, %s no longer candidates, %s merge decisions (%s",
+                    "applied) and %s distinct. %s\n"),
               n(rep(1L, nrow(found))), n(found$signal == "star"), n(found$signal == "force"),
-              n(found$signal == "both"), n(rep(1L, nrow(rows))),
+              n(found$signal == "activity"), n(!found$signal %in% signals), n(rep(1L, nrow(rows))),
               n(!pair %in% paste(old$uid_a, old$uid_b)), n(!pair %in% paste(found$uid_a, found$uid_b)),
               n(rows$decision == "merge"), n(rows$applied == "TRUE"), n(rows$decision == "distinct"),
               if (wrote) paste0("Wrote ", path, ".") else paste(path, "is unchanged.")))

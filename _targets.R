@@ -442,8 +442,9 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 # With badge consumers, it also runs the star + date rule on each consumer's
 # name-resolved rows, from its raw stage, the officer lookup and the badge
 # history. With a badge history and a force table, it counts the probable
-# split identities of proc/identity.R from them and the officer lookup. The
-# review sheet of `./make.sh identity-review` is not an input.
+# split identities of proc/identity.R from them, the officer lookup, the
+# shift-level assignment table and the event tables, which it already
+# depends on. The review sheet of `./make.sh identity-review` is not an input.
 consumers <- as.call(c(list(quote(list)), stats::setNames(
   lapply(consumer_specs, function(s) {
     substitute(list(raw = IN, on = ON, dates = DATES, floor = FLOOR),
@@ -453,7 +454,11 @@ consumers <- as.call(c(list(quote(list)), stats::setNames(
   vapply(consumer_specs, function(s) s$name, character(1))
 )))
 identity_files <- if (length(roster_specs) && "force" %in% event_names) {
-  quote(list(officer_path = officer_parquet, badge_path = badge_parquet, force_path = event_force))
+  substitute(
+    list(officer_path = officer_parquet, badge_path = badge_parquet, force_path = event_force,
+         shift_path = shift_assignment, event_paths = EVT),
+    list(EVT = as.call(c(list(quote(c)), event_syms)))
+  )
 }
 diagnostics_target <- tar_target_raw(
   "diagnostics_md",
