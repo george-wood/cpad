@@ -8,10 +8,10 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 |---|---:|---:|---:|---:|---:|---:|
 | arrest | 3,629,088 | 70.6% | 88.1% | 1.0% | 7.5% | 3.2% |
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 8.0% | 3.3% |
-| force | 647,454 | 33.6% | 89.3% | 1.0% | 6.0% | 3.5% |
+| force | 647,454 | 33.6% | 89.4% | 1.0% | 6.0% | 3.5% |
 | stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
 
-_Tied candidates (`db/tie.parquet`): 13,855 rows for 6,901 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 13,857 rows for 6,902 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
 
 ## Probable split identities
 
@@ -21,10 +21,10 @@ A candidate is a pair of UIDs that are the officer of one use-of-force report (f
 |---|---:|---:|---:|---:|---:|---:|
 | `first_name` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `last_name` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `appointed` | 0 | 0 | 0 | 73 | 0 | 73 |
+| `appointed` | 0 | 0 | 0 | 67 | 0 | 67 |
 | `yob` | 0 | 0 | 0 | 0 | 0 | 0 |
 | none | 0 | 0 | 0 | 1 | 0 | 1 |
 | several | 0 | 3 | 0 | 0 | 0 | 3 |
-| total | 0 | 3 | 0 | 74 | 0 | 77 |
+| total | 0 | 3 | 0 | 68 | 0 | 71 |
 
-_UIDs in a candidate pair: 154._
+_UIDs in a candidate pair: 142._
