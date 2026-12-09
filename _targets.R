@@ -282,7 +282,6 @@ stage_targets <- unlist(lapply(specs, function(s) {
 # observed badge evidence. Badge consumers' UID joins read it.
 roster_specs <- Filter(spec$badge_roster, specs)
 observed_specs <- Filter(function(s) identical(s$badge_evidence$kind, "observed"), specs)
-consumer_specs <- Filter(function(s) !is.null(s$badge_consumer), specs)
 badge_targets <- lapply(roster_specs, function(s) {
   evidence <- call_of("list", stats::setNames(
     lapply(observed_specs, function(e) {
@@ -345,17 +344,15 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 
 # Pipeline-health report. `diagnostics$build()` reads the files that
 # proc/spec.R lays out: the event tables, the shift-level assignment table
-# (for the coverage bounds) and the tied candidates; for the star + date rule
-# on each badge consumer's name-resolved rows, its raw stage, the officer
-# lookup and the badge history; and for the probable split identities of
-# proc/identity.R, the officer lookup, the badge history and the event and
-# shift tables. The block lists their targets, so the report re-renders only
-# when one of them changes. Runs last in the DAG. The review sheet of
-# `./make.sh identity-review` is not an input.
+# (for the coverage bounds) and the tied candidates; and for the probable
+# split identities of proc/identity.R, the officer lookup, the badge history
+# and the event and shift tables. The block lists their targets, so the
+# report re-renders only when one of them changes. Runs last in the DAG. The
+# review sheet of `./make.sh identity-review` is not an input.
 diagnostics_inputs <- call_of("c", c(
   unname(targets_of(event_specs, "event")), shift_sym,
   if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),
-  quote(officer_parquet), unname(targets_of(consumer_specs, "raw"))
+  quote(officer_parquet)
 ))
 diagnostics_target <- tar_target_raw(
   "diagnostics_md",

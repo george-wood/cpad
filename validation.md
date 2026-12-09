@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 215 checks pass.
+All 236 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -38,6 +38,11 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/arrest.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 1,339,214 | 0 |
 | db/arrest.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,033,151 | 0 |
 | db/arrest.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 3,588 | 0 |
+| db/arrest.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 3,629,088 | 0 |
+| db/arrest.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 2,285,522 | 0 |
+| db/arrest.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 3,629,088 | 0 |
+| db/arrest.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 3,629,088 | 0 |
+| db/arrest.parquet | the linked shift is an eligible shift in db/assignment.parquet | 2,285,522 | 0 |
 | db/arrest.parquet | identifier `arrest_id` is never null | 3,629,088 | 0 |
 | db/arrest.parquet | unique key (arrest_id, role, uid) holds among the rows with a non-null `uid` | 3,628,324 | 0 |
 | db/arrest.parquet | no row with a non-null `uid` repeats another row in every column | 3,628,324 | 0 |
@@ -67,6 +72,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/assignment.parquet | `aid` is unique among non-null rows | 30,119,809 | 0 |
 | assignment stages | row count is equal at the raw and keyed stages | 30,142,817 | 0 |
 | assignment stages | the shift stage has one row per distinct keyed `aid` plus the keyed rows without one | 30,119,853 | 0 |
+| assignment stages | the keyed stage has as many source references in `assignment_source_rows` as the raw stage | 30,219,280 | 0 |
 | db/stages/raw/award.parquet | identifier `award_id` is never null | 114,027 | 0 |
 | db/stages/raw/award.parquet | unique key award_id holds | 114,027 | 0 |
 | db/award.parquet | `uid` is null or 16 lowercase hex characters | 114,027 | 0 |
@@ -103,6 +109,11 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/contact.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 2,316,314 | 0 |
 | db/contact.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 1,975,381 | 0 |
 | db/contact.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 2,171 | 0 |
+| db/contact.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 4,235,178 | 0 |
+| db/contact.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 1,910,350 | 0 |
+| db/contact.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 4,235,178 | 0 |
+| db/contact.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 4,235,178 | 0 |
+| db/contact.parquet | the linked shift is an eligible shift in db/assignment.parquet | 1,910,350 | 0 |
 | db/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/contact.parquet | no row with a non-null `uid` repeats another row in every column | 4,228,835 | 0 |
@@ -133,6 +144,11 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 448,285 | 0 |
 | db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 374,712 | 0 |
 | db/force.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 470 | 0 |
+| db/force.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 647,454 | 0 |
+| db/force.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 196,416 | 0 |
+| db/force.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 647,454 | 0 |
+| db/force.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 647,454 | 0 |
+| db/force.parquet | the linked shift is an eligible shift in db/assignment.parquet | 196,416 | 0 |
 | db/force.parquet | identifier `force_id` is never null | 647,454 | 0 |
 | db/force.parquet | no row with a non-null `uid` repeats another row in every column | 645,171 | 0 |
 | db/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 645,171 | 0 |
@@ -177,6 +193,11 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 208,327 | 0 |
 | db/stop.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 145,078 | 0 |
 | db/stop.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 3,036 | 0 |
+| db/stop.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 1,725,729 | 0 |
+| db/stop.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 1,514,339 | 0 |
+| db/stop.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 1,725,729 | 0 |
+| db/stop.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 1,725,729 | 0 |
+| db/stop.parquet | the linked shift is an eligible shift in db/assignment.parquet | 1,514,339 | 0 |
 | db/stop.parquet | identifier `stop_id` is never null | 1,725,729 | 0 |
 | db/stop.parquet | unique key (stop_id, role) holds | 1,725,729 | 0 |
 | db/stop.parquet | no row with a non-null `uid` repeats another row in every column | 1,725,702 | 0 |
@@ -194,7 +215,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/warrant.parquet | unique key (warrant_id, role, uid) holds among the rows with a non-null `uid` | 290,267 | 0 |
 | db/warrant.parquet | no row with a non-null `uid` repeats another row in every column | 290,267 | 0 |
 | db/warrant.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason`, `star`, `unit` and `beat_assignment` | 290,267 | 0 |
-| warrant stages | the raw stage has the importer's rows less the exact repeats removed | 312,178 | 0 |
+| warrant stages | the raw stage has the importer's rows less the exact repeats removed | 312,181 | 0 |
 | warrant stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 312,178 | 0 |
 | db/tie.parquet | `uid` is null or 16 lowercase hex characters | 13,855 | 0 |
 | db/tie.parquet | `aid` is null or 24 lowercase hex characters | 13,855 | 0 |
@@ -267,7 +288,7 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
 | db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | 0 |
 | db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,390 | 0 | — | — |
-| db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | 0 | — |
+| db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | 3 | — |
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
 | db/tie.parquet | 13,855 | — | 0 | 0 | 0 | — | — |
 | db/badge.parquet | 83,296 | — | 17 | — | 0 | — | — |

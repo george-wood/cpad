@@ -19,6 +19,16 @@ sources <- list(
 )
 removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0, keyed_variants = 0))
 
+# `frame` with `n[i]` source references in `assignment_source_rows` on row
+# `i`, numbered from `first`, as the raw and keyed assignment stages list them.
+with_references <- function(frame, n, first = 1L) {
+  references <- pl$DataFrame(.row = rep(seq_along(n), n), source_file = "raw/assignment/a.csv",
+                             source_row = first - 1L + seq_len(sum(n)))$
+    group_by(".row")$agg(pl$struct("source_file", "source_row")$alias("assignment_source_rows"))$
+    sort(".row")
+  frame$with_columns(references$get_column("assignment_source_rows"))
+}
+
 tables <- function() {
   shift_start <- at(c("2020-01-01 08:00:00", "2020-01-01 08:00:00", "2020-01-01 20:00:00", "2020-01-01 08:00:00"))
   shift_end <- at(c("2020-01-01 16:00:00", "2020-01-01 16:00:00", "2020-01-02 04:00:00", "2020-01-01 16:00:00"))
@@ -32,6 +42,8 @@ tables <- function() {
     aid = c(id24(1), id24(1), id24(2), NA),
     present_for_duty = c(TRUE, TRUE, TRUE, TRUE)
   ), c("dt_start", "dt_end"))
+  # The second record was released twice.
+  references <- c(1L, 2L, 1L, 1L)
   event_times <- at(c("2020-01-01 09:00:00", "2020-01-02 06:30:00", "2020-01-01 10:00:00", "2020-03-01 12:00:00"))
   raw_contact <- naive(pl$DataFrame(
     contact_id = c("c1", "c1", "c2", "c3"), role = c("a", "b", "a", "a"),
@@ -56,17 +68,18 @@ tables <- function() {
       sources = list(c("assignment", "contact"), "contact", "derived", "assignment"),
       uid_sources = list(c("assignment", "contact"), "contact", character(), "assignment")
     ),
-    "db/stages/raw/assignment.parquet" = naive(pl$DataFrame(
+    "db/stages/raw/assignment.parquet" = with_references(naive(pl$DataFrame(
       assignment_row_id = id24(101:104), last_name = c("ONE", "ONE", "TWO", "NONE"),
       star = c("1", "2", "3", "4"), dt_start = shift_start, dt_end = shift_end
-    ), c("dt_start", "dt_end")),
-    "db/stages/keyed/assignment.parquet" = keyed_assignment,
+    ), c("dt_start", "dt_end")), references),
+    "db/stages/keyed/assignment.parquet" = with_references(keyed_assignment, references),
     "db/assignment.parquet" = keyed_assignment$slice(1L, 3L)$drop("assignment_row_id"),
     "db/stages/raw/contact.parquet" = raw_contact,
     "db/stages/keyed/contact.parquet" = keyed_contact,
     "db/contact.parquet" = keyed_contact$with_columns(
       pl$Series("aid", c(id24(1), id24(2), NA, NA)),
       pl$Series("aid_candidate_count", c(1, 1, 0, 0)),
+      pl$Series("strict", c(TRUE, FALSE, NA, NA)),
       pl$Series("aid_match_status", c("matched_strict", "matched_loose", "unresolved_uid",
                                       "no_eligible_assignment"))
     ),
@@ -239,6 +252,16 @@ test_that("events at the window and strict edges link; one microsecond beyond do
                    unname(statuses[c("strict", "no_shift", "strict", "loose", "loose", "no_shift")]))
 })
 
+strict_check <- paste("db/contact.parquet: `strict` is true exactly on the matched_strict rows, false",
+                      "exactly on the matched_loose rows and null on the others")
+window_check <- paste("db/contact.parquet: `strict` is true exactly when the event time is inside the",
+                      "strict window of the linked shift (1 h before the shift start to 1 h after its end)")
+one_check <- "db/contact.parquet: `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null"
+tied_check <- "db/contact.parquet: `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows"
+eligible_check <- "db/contact.parquet: the linked shift is an eligible shift in db/assignment.parquet"
+references_check <- paste("assignment stages: the keyed stage has as many source references in",
+                          "`assignment_source_rows` as the raw stage")
+
 records_check <- paste(
   "db/contact.parquet: `aid_match_status` is no_assignment_records exactly on the rows with a `uid`",
   "that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records",
@@ -269,15 +292,16 @@ test_that("no_assignment_records marks exactly the events of officers without an
   expect_failures(setNames(list(function(frame) no_records(unresolved(frame))), path), records_check)
 
   # A shift without a duty status, or that does not end after it starts, is
-  # not eligible: officer 1 then has no eligible shift.
+  # not eligible: officer 1 then has no eligible shift, and the first event
+  # links to an ineligible shift.
   shifts <- "db/assignment.parquet"
   expect_failures(setNames(list(set_value("present_for_duty", 1L, NA)), shifts),
-                  c(records_check, nearby_check))
+                  c(records_check, nearby_check, eligible_check))
   instant <- function(frame) {
     first <- pl$int_range(pl$len())$eq(0L)
     frame$with_columns(pl$when(first)$then(pl$col("dt_start"))$otherwise(pl$col("dt_end"))$alias("dt_end"))
   }
-  expect_failures(setNames(list(instant), shifts), c(records_check, nearby_check))
+  expect_failures(setNames(list(instant), shifts), c(records_check, nearby_check, eligible_check))
 })
 
 test_that("a malformed uid fails its format check", {
@@ -306,7 +330,8 @@ test_that("a repeated AID in the shift stage fails uniqueness and the row count"
 test_that("an event AID without a shift fails the event link", {
   expect_failures(
     list("db/contact.parquet" = function(frame) {
-      set_value("aid_match_status", 4L, "matched_strict")(set_value("aid", 4L, id24(9))(frame))
+      matched <- set_value("aid_candidate_count", 4L, 1)(set_value("strict", 4L, TRUE)(frame))
+      set_value("aid_match_status", 4L, "matched_strict")(set_value("aid", 4L, id24(9))(matched))
     }),
     "db/contact.parquet: every non-null `aid` is a shift in db/assignment.parquet"
   )
@@ -332,8 +357,65 @@ test_that("an event outside the linkage window fails", {
           otherwise(pl$col("dt"))$alias("dt")
       )
     }),
-    paste0("db/contact.parquet: ", inside)
+    c(paste0("db/contact.parquet: ", inside), window_check)
   )
+})
+
+test_that("strict agrees with the matched statuses and with the strict window of the linked shift", {
+  path <- "db/contact.parquet"
+  # A loose match with a strict status, and a strict flag on an unlinked row.
+  expect_failures(setNames(list(set_value("aid_match_status", 2L, "matched_strict")), path), strict_check)
+  expect_failures(setNames(list(set_value("strict", 3L, TRUE)), path), strict_check)
+  # The second event, 2.5 h after its shift ends, marked strict, and the
+  # first, inside its shift, marked loose.
+  late <- function(frame) set_value("strict", 2L, TRUE)(set_value("aid_match_status", 2L, "matched_strict")(frame))
+  early <- function(frame) set_value("strict", 1L, FALSE)(set_value("aid_match_status", 1L, "matched_loose")(frame))
+  expect_failures(setNames(list(late), path), window_check)
+  expect_failures(setNames(list(early), path), window_check)
+  # A strict match at the end of the strict window passes; one second later
+  # it fails.
+  at_time <- function(time) function(frame) {
+    frame$with_columns(
+      pl$when(pl$int_range(pl$len())$eq(0L))$then(pl$lit(time)$dt$replace_time_zone(NULL))$
+        otherwise(pl$col("dt"))$alias("dt")
+    )
+  }
+  edge <- at("2020-01-01 16:00:00") + window[["strict"]] / 1e6
+  root <- fixture(setNames(list(at_time(edge)), path))
+  on.exit(unlink(root, recursive = TRUE))
+  expect_identical(failures(run(root)), character())
+  expect_failures(setNames(list(at_time(edge + 1)), path), window_check)
+})
+
+test_that("aid_candidate_count is 1 exactly on the linked rows and above 1 exactly on the tied rows", {
+  path <- "db/contact.parquet"
+  expect_failures(setNames(list(set_value("aid_candidate_count", 3L, 1)), path), one_check)
+  expect_failures(setNames(list(set_value("aid_candidate_count", 3L, NA)), path), one_check)
+  expect_failures(setNames(list(set_value("aid_candidate_count", 4L, 2)), path), tied_check)
+  expect_failures(setNames(list(set_value("aid_candidate_count", 1L, 2)), path), c(one_check, tied_check))
+})
+
+test_that("an event linked to a shift that is not eligible fails", {
+  # The second shift, without a duty status: its officer has no other event.
+  expect_failures(list("db/assignment.parquet" = set_value("present_for_duty", 2L, NA)), eligible_check)
+  # Without `strict`, every linkage check fails as a missing column.
+  root <- fixture(list("db/contact.parquet" = function(frame) frame$drop("strict")))
+  on.exit(unlink(root, recursive = TRUE))
+  bad <- failures(run(root))
+  expect_equal(length(bad), 5L)
+  expect_true(all(grepl("(column `strict` is missing)", bad, fixed = TRUE)))
+})
+
+test_that("a keyed assignment stage that loses a source reference fails", {
+  first <- function(frame) frame$with_columns(pl$col("assignment_source_rows")$list$head(1L))
+  expect_failures(list("db/stages/keyed/assignment.parquet" = first), references_check)
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  checks <- run(root)$checks
+  expect_equal(checks$checked[paste(checks$table, checks$check, sep = ": ") == references_check], 5)
+  missing <- fixture(list("db/stages/raw/assignment.parquet" = function(frame) frame$drop("assignment_source_rows")))
+  on.exit(unlink(missing, recursive = TRUE), add = TRUE)
+  expect_identical(failures(run(missing)), paste(references_check, "(column `assignment_source_rows` is missing)"))
 })
 
 test_that("a repeated declared key fails, with nulls comparing equal", {
@@ -482,12 +564,12 @@ test_that("the manifest lists raw inputs and outputs sorted by path with digests
 # `tie` sets the candidates.
 march <- function(time) at(paste("2020-03-01", time))
 tied_shifts <- function() {
-  naive(pl$DataFrame(
+  with_references(naive(pl$DataFrame(
     assignment_row_id = id24(105:106), star = c("5", "6"),
     dt_start = march("08:00:00"), dt_end = march("16:00:00"),
     uid = id16(1), uid_status = "resolved", uid_reason = "officer_profile",
     aid = id24(3:4), present_for_duty = TRUE
-  ), c("dt_start", "dt_end"))
+  ), c("dt_start", "dt_end")), c(1L, 1L), first = 6L)
 }
 candidates <- function(aids, uids = id16(1), dt = march("12:00:00")) {
   function(frame) naive(pl$DataFrame(uid = uids, dt = dt, aid = aids), "dt")

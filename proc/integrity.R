@@ -7,9 +7,13 @@
 #' sources that drop exact repeats come from `proc/spec.R`.
 #' The remaining checks follow the columns that carry the shared keys:
 #' `uid`, `uid_status`, `uid_reason`, `aid`, `assignment_row_id` and
-#' `aid_match_status`. The event linkage window, the match statuses and the
-#' eligible shifts are the constants and the shift filter that
-#' `aid$join_asof` uses, imported from `proc/aid.R`.
+#' `aid_match_status`. The event linkage window, the strict window, the match
+#' statuses and the eligible shifts are the constants and the shift filter
+#' that `aid$join_asof` uses, imported from `proc/aid.R`. Each event table's
+#' `strict` and `aid_candidate_count` must agree with its statuses and links,
+#' and each link must be to an eligible shift, in `linkage_checks()`. The
+#' keyed stage of a source with a shift stage must list as many source
+#' references as its raw stage, in `check_references()`.
 #'
 #' The rows that a distinct source drops as exact repeats or collapses as
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
@@ -60,6 +64,10 @@ formats <- c(uid = 16L, aid = 24L, assignment_row_id = 24L)
 # follows from it.
 linkage_columns <- c("uid", "uid_status", "uid_reason", "aid", "aid_candidate_count", "strict",
                      "aid_match_status")
+
+# The column of a shift source's raw and keyed stages that lists the source
+# rows of each released record.
+source_references <- "assignment_source_rows"
 
 # ---------------------------------------------------------------------------
 # Checks.
@@ -121,18 +129,19 @@ missing_checks <- function(table, check, needed, columns) {
   checks_of(table, sprintf("%s (column `%s` is missing)", check, absent[[1L]]))
 }
 
-# The linkage window of `aid$join_asof()`, as text.
-window_text <- function() {
-  sprintf("%s before the shift start to %s after its end", duration(window_us[["before"]]),
-          duration(window_us[["after"]]))
+# A window of `aid$join_asof()` from `before` the shift start to `after` its
+# end, in microseconds, as text. By default the linkage window.
+window_text <- function(before = window_us[["before"]], after = window_us[["after"]]) {
+  sprintf("%s before the shift start to %s after its end", duration(before), duration(after))
 }
 
-# Whether the time `dt` is outside the linkage window of the shift from
-# `.shift_start` to `.shift_end`, null when a time is null.
-outside_window <- function() {
+# Whether the time `dt` is outside the window from `before` the start
+# `.shift_start` to `after` the end `.shift_end` of the shift, in
+# microseconds, null when a time is null. By default the linkage window.
+outside_window <- function(before = window_us[["before"]], after = window_us[["after"]]) {
   dt <- pl$col("dt")$dt$epoch("us")
-  dt$lt(pl$col(".shift_start")$dt$epoch("us")$sub(pl$lit(window_us[["before"]])$cast(pl$Int64))) |
-    dt$gt(pl$col(".shift_end")$dt$epoch("us")$add(pl$lit(window_us[["after"]])$cast(pl$Int64)))
+  dt$lt(pl$col(".shift_start")$dt$epoch("us")$sub(pl$lit(before)$cast(pl$Int64))) |
+    dt$gt(pl$col(".shift_end")$dt$epoch("us")$add(pl$lit(after)$cast(pl$Int64)))
 }
 
 # The counts that the checks of a table share, as expressions of its one
@@ -268,6 +277,55 @@ event_checks <- function(t, n, ctx) {
     out <- rbind(out, tie)
   }
   out
+}
+
+# The linkage checks of an event table, in report order: `strict` against
+# `aid_match_status` and, on the rows with an `aid`, against the strict window
+# of the linked shift in `ctx$shifts`; `aid_candidate_count` against `aid` and
+# the `ambiguous_assignment` rows; and the linked shift against the eligible
+# shifts. A row whose `aid` is no shift breaks only the link checks of
+# `event_checks()`. `n` holds the counts of `table_counts()`.
+linkage_checks <- function(t, n, ctx) {
+  if (!t$event) return(NULL)
+  path <- t$entry$path
+  shifts <- ctx$shifts
+  strict <- matched_statuses[["strict"]]
+  loose <- matched_statuses[["loose"]]
+  ambiguous <- match_statuses[["ambiguous"]]
+  strict_us <- window_us[["strict"]]
+  checks <- c(
+    sprintf(paste("`strict` is true exactly on the %s rows, false exactly on the %s rows and null on",
+                  "the others"), strict, loose),
+    sprintf(paste("`strict` is true exactly when the event time is inside the strict window of the",
+                  "linked shift (%s)"), window_text(strict_us, strict_us)),
+    "`aid_candidate_count` is never null, and 1 exactly when `aid` is non-null",
+    sprintf("`aid_candidate_count` is above 1 exactly on the %s rows", ambiguous),
+    sprintf("the linked shift is an eligible shift in %s", shifts$path)
+  )
+  needed <- c("aid", "dt", "strict", "aid_candidate_count", "aid_match_status")
+  missing <- missing_checks(path, checks, needed, t$columns)
+  if (!is.null(missing)) return(missing)
+  status <- pl$col("aid_match_status")
+  count <- pl$col("aid_candidate_count")
+  expected <- pl$when(status$eq(strict))$then(pl$lit(TRUE))$when(status$eq(loose))$then(pl$lit(FALSE))
+  rows <- collect_list(t$frame$select(
+    pl$col("strict")$ne_missing(expected)$sum()$alias("strict"),
+    (count$is_null() | pl$col("aid")$is_not_null()$ne(count$eq(1L)$fill_null(FALSE)))$sum()$alias("one"),
+    count$gt(1L)$fill_null(FALSE)$ne(status$eq(ambiguous)$fill_null(FALSE))$sum()$alias("tied")
+  ))
+  found <- pl$col(".shift_found")$is_not_null()
+  inside <- !outside_window(strict_us, strict_us)
+  linked <- collect_list(
+    t$frame$filter(pl$col("aid")$is_not_null())$select("aid", "dt", "strict")$
+      join(shifts$frame, on = "aid", how = "left")$
+      join(shifts$eligible, on = "aid", how = "left")$
+      select(
+        (found & pl$col("strict")$ne(inside)$fill_null(TRUE))$sum()$alias("window"),
+        (found & pl$col(".shift_eligible")$is_null())$sum()$alias("eligible")
+      )
+  )
+  checks_of(path, checks, c(n$rows, n$aid_present, n$rows, n$rows, n$aid_present),
+            c(rows$strict, linked$window, rows$one, rows$tied, linked$eligible))
 }
 
 # The key checks of a table, in report order: one row per non-null `aid` in
@@ -406,9 +464,10 @@ check_table <- function(entry, ctx) {
     full_duplicates(frame)
   }
 
-  # The shift and event checks never both apply, so the event checks can
-  # precede the key checks, which begin with the shift stage's.
-  checks <- rbind(column, event_checks(t, n, ctx), keys$checks, distinct_checks(t, n, keys, duplicates))
+  # The shift and event checks never both apply, so the event and linkage
+  # checks can precede the key checks, which begin with the shift stage's.
+  checks <- rbind(column, event_checks(t, n, ctx), linkage_checks(t, n, ctx), keys$checks,
+                  distinct_checks(t, n, keys, duplicates))
   facts <- data.frame(
     table = entry$path, rows = n$rows, identifiers = identifiers,
     null_uid = if (t$has("uid")) n$rows - n$uid_present else NA_real_,
@@ -555,6 +614,26 @@ check_rows <- function(s, root, rows, removed = NULL) {
     )
   }
   do.call(rbind, checks)
+}
+
+# The source references of a source with a shift stage: its keyed stage
+# lists as many in `source_references` as its raw stage, which has one row per
+# released record and an entry per occurrence.
+check_references <- function(s, root) {
+  label <- paste(s$name, "stages")
+  check <- sprintf("the keyed stage has as many source references in `%s` as the raw stage",
+                   source_references)
+  frames <- lapply(c(raw = "raw", keyed = "keyed"), function(stage) {
+    pl$scan_parquet(file.path(root, spec$stage_path(s, stage)))
+  })
+  for (frame in frames) {
+    missing <- missing_checks(label, check, source_references, names(frame$collect_schema()))
+    if (!is.null(missing)) return(missing)
+  }
+  n <- vapply(frames, function(frame) {
+    as.numeric(collect_list(frame$select(pl$col(source_references)$list$len()$sum()$alias("n")))$n)
+  }, numeric(1))
+  data.frame(table = label, check = check, checked = n[["raw"]], failed = abs(n[["keyed"]] - n[["raw"]]))
 }
 
 # ---------------------------------------------------------------------------
@@ -918,7 +997,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
 
   # What the checks of every table share: the officer lookup's UIDs, and
   # with an event source the shift stage that event AIDs link to, the UIDs
-  # with an eligible shift in it, and the tied candidates.
+  # with an eligible shift in it, its eligible AIDs, and the tied candidates.
   ctx <- list(
     root = root,
     officer_uids = pl$scan_parquet(file.path(root, officer$path))$select("uid")$drop_nulls()$unique()
@@ -936,7 +1015,9 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
         pl$lit(TRUE)$alias(".shift_found")
       ),
       officers = eligible_shifts(file.path(root, path))$select("uid")$unique()$
-        with_columns(pl$lit(TRUE)$alias(".shift_officer")))
+        with_columns(pl$lit(TRUE)$alias(".shift_officer")),
+      eligible = eligible_shifts(file.path(root, path))$select("aid")$
+        with_columns(pl$lit(TRUE)$alias(".shift_eligible")))
     tie <- of_table("tie")[[1L]]
     ctx$ties <- list(path = tie$path, frame = pl$scan_parquet(file.path(root, tie$path)))
   }
@@ -964,6 +1045,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
       rows[entry$path] <- result$facts$rows
     }
     checks[[length(checks) + 1L]] <- check_rows(s, root, rows, removed[[s$name]])
+    if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
   }
   if (!is.null(tie)) {
     tied <- check_tie(tie, ctx, vapply(event_sources, function(s) spec$stage_path(s, "event"), ""))

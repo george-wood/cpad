@@ -4,8 +4,8 @@ box::use(
   testthat[expect_equal, expect_false, expect_true, skip_if, test_that]
 )
 
-# The release diff of `tests/verify-builds.py` runs on small builds laid out
-# by `proc/spec.R`. It needs Python with DuckDB: `CPAD_PYTHON`, or `python3`
+# The release diff of `tests/verify-builds.py` and its comparison of two
+# builds run on small builds laid out by `proc/spec.R`. It needs Python with DuckDB: `CPAD_PYTHON`, or `python3`
 # on PATH. The script reads the spec through Rscript, so the key names it
 # reports must be the ones `proc/spec.R` declares.
 script <- file.path(getOption("box.path"), "tests", "verify-builds.py")
@@ -136,15 +136,22 @@ build <- function(frames, edit = function(frame, path) frame) {
   write_tree(frames, tempfile("cpad-diff-"), edit)
 }
 
-release_diff <- function(old, new, ...) {
+run_script <- function(...) {
   err <- tempfile()
-  lines <- suppressWarnings(system2(
-    python, c("-I", shQuote(script), "diff", shQuote(old), shQuote(new), ...),
-    stdout = TRUE, stderr = err
-  ))
+  lines <- suppressWarnings(system2(python, c("-I", shQuote(script), ...), stdout = TRUE, stderr = err))
   status <- attr(lines, "status")
   list(status = if (is.null(status)) 0L else status, lines = lines,
        stderr = paste(readLines(err), collapse = "\n"))
+}
+release_diff <- function(old, new, ...) run_script("diff", shQuote(old), shQuote(new), ...)
+compare_builds <- function(first, second, ...) run_script(shQuote(first), shQuote(second), ...)
+
+# The build records of `root`, synthetic text, each passed through
+# `edit(name, text)` first. Returns the root.
+records <- c("diagnostics.md", "validation.md", "manifest.tsv")
+with_records <- function(root, edit = function(name, text) text) {
+  for (name in records) writeLines(edit(name, paste("synthetic", name)), file.path(root, name))
+  root
 }
 
 # The lines of one section, from its heading to the next numbered heading.
@@ -178,6 +185,46 @@ test_that("identical builds and the same build report no difference", {
     expect_true(has(section(result, 2), "^  none$"))
     expect_true(has(result$lines, "issued uid changed: 0$"))
   }
+})
+
+test_that("two builds compare with nothing allowed to differ and the same build records", {
+  skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
+  first <- with_records(build(tables()))
+  second <- with_records(build(tables()))
+  changed <- with_records(build(tables(change = TRUE)))
+  reworded <- with_records(build(tables()), function(name, text) if (name == "validation.md") "other" else text)
+  partial <- with_records(build(tables()))
+  unlink(file.path(partial, "manifest.tsv"))
+  on.exit(unlink(c(first, second, changed, reworded, partial), recursive = TRUE))
+
+  result <- compare_builds(first, second)
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_true(has(result$lines, "^Allowed to differ: nothing$"))
+  for (name in records) {
+    expect_true(has(result$lines, sprintf("^PASS  %s is byte-identical in both builds$", quote_re(name))))
+  }
+  expect_true(has(result$lines, "^VERDICT: PASS$"))
+
+  # A table that differs fails, as no table may differ, and so does a lost UID.
+  result <- compare_builds(first, changed)
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(result$lines, "^FAIL  content is identical outside the allowed set \\(5 other files differ\\)$"))
+  expect_true(has(result$lines, "^FAIL  no alias in both builds lost or changed its issued uid "))
+  expect_true(has(result$lines, "^VERDICT: FAIL \\(2 expectations failed\\)$"))
+  for (secret in secrets) expect_false(any(grepl(secret, result$lines, fixed = TRUE)), info = secret)
+
+  # A build record with other bytes, or one missing, fails.
+  result <- compare_builds(first, reworded)
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(result$lines, "^FAIL  validation\\.md is byte-identical in both builds \\(bytes differ\\)$"))
+  expect_true(has(result$lines, "^VERDICT: FAIL \\(1 expectation failed\\)$"))
+  result <- compare_builds(partial, first)
+  expect_equal(result$status, 1L, info = result$stderr)
+  expect_true(has(result$lines, "^FAIL  manifest\\.tsv is byte-identical in both builds \\(missing in OLD\\)$"))
+
+  # One build twice, and the options of the release diff, are refused.
+  expect_equal(compare_builds(first, first)$status, 2L)
+  expect_equal(compare_builds(first, second, "--allow", contact$name)$status, 2L)
 })
 
 test_that("the release diff counts row, key, officer and linkage changes", {

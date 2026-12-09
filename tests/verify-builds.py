@@ -1,8 +1,9 @@
 """Compare two CPAD builds.
 
-  python tests/verify-builds.py BUILD1 BUILD2
-      Exact multiset comparison and integrity summaries. Stops at the first
-      difference.
+  python tests/verify-builds.py BUILD1 BUILD2 [options]
+      Reproducibility check: the release diff of BUILD1 (OLD) and BUILD2 (NEW)
+      with nothing allowed to differ, and a byte comparison of their
+      diagnostics.md, validation.md and manifest.tsv. Exit status as for diff.
 
   python tests/verify-builds.py diff OLD NEW [options]
       Release diff: what changed from OLD to NEW, in counts only, and whether
@@ -30,7 +31,8 @@ repo = Path(__file__).resolve().parents[1]
 officer_path = "private/officer.parquet"
 linkage_cols = ("uid", "uid_status", "uid_reason", "aid", "aid_match_status",
                 "aid_candidate_count", "strict")
-keyed_assignment = Path("db/stages/keyed/assignment.parquet")
+# The build records that the reproducibility check compares byte for byte.
+reports = ("diagnostics.md", "validation.md", "manifest.tsv")
 
 
 # ---------------------------------------------------------------------------
@@ -63,9 +65,6 @@ class Spec(NamedTuple):
 
     def stage(self, source, stage):
         return next(f.path for f in self.files.values() if (f.source, f.stage) == (source, stage))
-
-    def event_sources(self):
-        return tuple(f.source for f in self.files.values() if f.stage == "event")
 
     def officer_unique(self):
         return self.files[officer_path].unique
@@ -132,174 +131,6 @@ def val(db, sql):
 
 def columns(db, path):
     return query(db, f"DESCRIBE SELECT * FROM {parquet(path)}")
-
-
-def schema(db, path):
-    return query(db, f"SELECT * EXCLUDE(file_name) FROM parquet_schema({literal(path)})")
-
-
-# ---------------------------------------------------------------------------
-# Exact comparison (the default mode).
-# ---------------------------------------------------------------------------
-
-def multiset_differences(db, left, right, cols):
-    # Signed multiplicities cancel only for exactly equal complete tuples.
-    # SQL grouping treats matching nulls as equal and includes nested values.
-    identifiers = ", ".join(ident(c) for c in cols)
-    return val(db, f"""
-        SELECT count(*) FROM (
-            SELECT {identifiers}
-            FROM (
-                SELECT {identifiers}, 1 AS audit_delta FROM {parquet(left)}
-                UNION ALL
-                SELECT {identifiers}, -1 AS audit_delta FROM {parquet(right)}
-            )
-            GROUP BY ALL
-            HAVING sum(audit_delta) <> 0
-        )
-    """)
-
-
-def assignment_differences(db, left, right):
-    # Compares keyed assignment stages. The independently checked non-null
-    # unique row ID makes this a 1:1 comparison. DuckDB's struct comparison
-    # is null-safe, including lists.
-    return val(db, f"""
-        SELECT count(*) FROM {parquet(left)} AS l
-        FULL OUTER JOIN {parquet(right)} AS r USING (assignment_row_id)
-        WHERE l IS DISTINCT FROM r
-    """)
-
-
-def check_and_summarize(db, root, spec):
-    assignment = parquet(root / "db/assignment.parquet")
-    keyed = parquet(root / keyed_assignment)
-    officer = parquet(root / officer_path)
-    staged = parquet(root / "db/stages/raw/assignment.parquet")
-    n, unique_rows, occurrences, distinct_aid, unresolved, multi, badges = query(db, f"""
-        SELECT count(*), count(DISTINCT assignment_row_id),
-               sum(len(assignment_source_rows)), count(DISTINCT aid),
-               count(*) FILTER (WHERE aid IS NULL),
-               count(DISTINCT aid) FILTER (WHERE aid_variant_count > 1),
-               count(DISTINCT aid) FILTER (WHERE aid_badge_ambiguous)
-        FROM {keyed}
-    """)[0]
-    assert n == unique_rows, f"{root.name}: duplicate or null assignment row IDs"
-    assert distinct_aid + unresolved == val(db, f"SELECT count(*) FROM {assignment}"), \
-        f"{root.name}: final assignment is not one row per AID plus unresolved rows"
-    assert (n, occurrences) == query(db, f"""
-        SELECT count(*), sum(len(assignment_source_rows)) FROM {staged}
-    """)[0], f"{root.name}: assignment rows or source occurrences were lost"
-    assert 0 == val(db, f"""
-        SELECT count(*) FROM {staged} AS raw
-        FULL OUTER JOIN {keyed} AS keyed USING (assignment_row_id)
-        WHERE raw.assignment_row_id IS NULL OR keyed.assignment_row_id IS NULL
-           OR list_transform(raw.assignment_source_rows, lambda ref : struct_pack(
-                  source_file := ref.source_file, source_row := ref.source_row
-              )) IS DISTINCT FROM keyed.assignment_source_rows
-    """), f"{root.name}: assignment source references differ from the raw stage"
-    print(f"{root.name}: assignment_rows={n} source_occurrences={occurrences} "
-          f"distinct_aids={distinct_aid} "
-          f"rows_without_aid={unresolved} multi_variant_aids={multi} "
-          f"badge_ambiguous_aids={badges}", flush=True)
-
-    aliases, people, unresolved_aliases = query(db, f"""
-        SELECT count(*), count(DISTINCT uid), count(*) FILTER (WHERE uid IS NULL)
-        FROM {officer}
-    """)[0]
-    assert aliases == val(db, f"SELECT count(*) FROM (SELECT DISTINCT "
-                          f"{', '.join(map(ident, spec.officer_unique()))} FROM {officer})")
-    assert 0 == val(db, f"""
-        SELECT count(*) FROM {officer}
-        WHERE uid_status IS NULL OR (uid_status = 'resolved') <> (uid IS NOT NULL)
-    """)
-    print(f"{root.name}: officer_aliases={aliases} distinct_uids={people} "
-          f"unresolved_aliases={unresolved_aliases}", flush=True)
-    events = spec.event_sources()
-    linked = " UNION ALL ".join(
-        f"SELECT uid, aid, dt, strict FROM {parquet(root / spec.final(name))} "
-        "WHERE aid IS NOT NULL" for name in events
-    )
-    assert 0 == val(db, f"""
-        SELECT count(*) FROM ({linked}) AS event
-        ANTI JOIN (
-            SELECT uid, aid, dt_start, dt_end
-            FROM {assignment}
-            WHERE aid IS NOT NULL AND present_for_duty IS NOT NULL AND dt_start < dt_end
-        ) AS shift
-        ON event.uid = shift.uid AND event.aid = shift.aid
-        AND event.dt BETWEEN shift.dt_start - INTERVAL 1 HOUR
-                         AND shift.dt_end + INTERVAL 3 HOUR
-        AND event.strict IS NOT DISTINCT FROM (event.dt <= shift.dt_end + INTERVAL 1 HOUR)
-    """), f"{root.name}: orphan event AID or inconsistent shift window"
-
-    for name in spec.sources:
-        source_path = root / spec.final(name)
-        source = parquet(source_path)
-        cols = [col[0] for col in columns(db, source_path)]
-        if "uid" in cols:
-            assert 0 == val(db, f"""
-                SELECT count(*) FROM {source} AS events
-                ANTI JOIN (SELECT DISTINCT uid FROM {officer}) AS officers USING (uid)
-                WHERE events.uid IS NOT NULL
-            """), name
-        if name not in events:
-            continue
-        assert 0 == val(db, f"""
-            SELECT count(*) FROM {source}
-            WHERE aid_match_status IS NULL OR aid_candidate_count IS NULL
-                OR (aid IS NULL) <> (strict IS NULL)
-                OR (aid IS NOT NULL) <> (aid_candidate_count = 1)
-                OR (aid_candidate_count > 1) <> (aid_match_status = 'ambiguous_assignment')
-                OR (aid_match_status = 'matched_strict') <> coalesce(strict, false)
-                OR (aid_match_status = 'matched_loose') <> coalesce(NOT strict, false)
-        """), name
-        # The event stage keeps the keyed rows. The keyed stage can have fewer
-        # rows than the raw stage because it drops exact repeats.
-        keyed_path = root / spec.stage(name, "keyed")
-        assert val(db, f"SELECT count(*) FROM {source}") == val(db, f"SELECT count(*) FROM {parquet(keyed_path)}")
-        statuses = query(db, f"SELECT aid_match_status, count(*) FROM {source} GROUP BY 1 ORDER BY 1")
-        print(f"{root.name}: {name} " + " ".join(f"{status}={n}" for status, n in statuses), flush=True)
-
-
-def verify(db, first, second, spec):
-    for root in (first, second):
-        finals = (Path(spec.final(source)) for source in spec.sources)
-        expected = {path.name for path in finals if path.parent == Path("db")}
-        actual = {path.name for path in (root / "db").glob("*.parquet")}
-        assert expected == actual, f"{root.name}: wrong final Parquet inventory"
-        check_and_summarize(db, root, spec)
-
-    events = spec.event_sources()
-    for name in (*spec.sources, "officer"):
-        rel = Path(officer_path) if name == "officer" else Path(spec.final(name))
-        left, right = first / rel, second / rel
-        assert schema(db, left) == schema(db, right), f"{name}: schema mismatch"
-
-        names = [c[0] for c in columns(db, left)]
-        differences = multiset_differences(db, left, right, names)
-        print(f"{name}: full row differences={differences}", flush=True)
-        assert differences == 0, name
-        if name == "assignment":
-            differences = assignment_differences(db, first / keyed_assignment,
-                                                 second / keyed_assignment)
-            print(f"{name}: keyed row differences={differences}", flush=True)
-            assert differences == 0, name
-
-        if name in events or name == "officer":
-            # Event tables: the leading sort key (time, identifier and role)
-            # with the linkage columns. Officer lookup: the alias key with
-            # the UID columns.
-            keys = (*spec.files[spec.final(name)].order, *linkage_cols) if name in events else (
-                *spec.officer_unique(), "uid", "uid_status", "uid_reason"
-            )
-            differences = multiset_differences(db, left, right, keys)
-            print(f"{name}: key/linkage multiset differences={differences}", flush=True)
-            assert differences == 0, name
-
-    assert (first / "diagnostics.md").read_bytes() == (second / "diagnostics.md").read_bytes()
-    print(f"Verified all {len(spec.sources)} final tables, officer aliases, event links, "
-          "and diagnostics.")
 
 
 # ---------------------------------------------------------------------------
@@ -957,7 +788,20 @@ def report(diff, args, allowed):
     return out
 
 
-def verdict(diff, args, allowed):
+def compare_reports(old, new):
+    """Each file of `reports`: None when it has the same bytes in both builds,
+    or else why not."""
+    out = {}
+    for name in reports:
+        missing = [side for side, root in (("OLD", old), ("NEW", new)) if not (root / name).is_file()]
+        if missing:
+            out[name] = f"missing in {' and '.join(missing)}"
+        else:
+            out[name] = None if same_bytes(old / name, new / name) else "bytes differ"
+    return out
+
+
+def verdict(diff, args, allowed, records=None):
     lines, failed = [], 0
 
     def check(ok, text, details=()):
@@ -986,6 +830,8 @@ def verdict(diff, args, allowed):
             lines.append(("NOTE  " if broken else "PASS  ") + text + " [allowed]")
         else:
             check(broken == 0, text)
+    for name, why in (records or {}).items():
+        check(why is None, f"{name} is byte-identical in both builds" + (f" ({why})" if why else ""))
 
     notes = []
     changed = [f.rel for f in diff.files if not f.content_equal]
@@ -1017,25 +863,40 @@ def connect(spill, args):
     })
 
 
-def diff_main(argv):
-    parser = argparse.ArgumentParser(
-        prog="verify-builds.py diff",
-        description="Report what changed from the OLD build to the NEW build, in counts only, "
-                    "and check expectations. Exit status: 0 when every expectation holds, 1 when "
-                    "one fails, 2 when the builds cannot be compared.")
-    parser.add_argument("old", type=Path, metavar="OLD", help="build root before the change")
-    parser.add_argument("new", type=Path, metavar="NEW", help="build root after the change")
-    parser.add_argument("--allow", action="append", default=[], metavar="NAME[,NAME...]",
-                        help="tables (a source name, which covers its stages, or 'officer') or "
-                             "files (a path such as db/stages/raw/stop.parquet) whose content may "
-                             "differ; every other file must have identical content (repeatable)")
-    parser.add_argument("--allow-uid-changes", action="store_true",
-                        help="do not fail when an alias in both builds loses or changes its "
-                             "issued uid")
-    parser.add_argument("--rename", action="append", default=[], type=parse_rename,
-                        metavar="[TABLE:]OLD=NEW",
-                        help="compare OLD's column OLD as NEW's column NEW, in TABLE (a source "
-                             "name or 'officer') or in every table (repeatable)")
+def diff_main(argv, builds=False):
+    """The release diff, or with `builds` the reproducibility check of two
+    builds: the diff with nothing allowed to differ and a byte comparison of
+    the `reports`."""
+    if builds:
+        parser = argparse.ArgumentParser(
+            prog="verify-builds.py",
+            description="Check that two builds are the same: the release diff with nothing "
+                        "allowed to differ, and the same bytes in diagnostics.md, validation.md "
+                        "and manifest.tsv. Exit status: 0 when they are, 1 when they are not, 2 "
+                        "when the builds cannot be compared.")
+        parser.add_argument("old", type=Path, metavar="BUILD1", help="build root")
+        parser.add_argument("new", type=Path, metavar="BUILD2", help="build root")
+        parser.set_defaults(allow=[], allow_uid_changes=False, rename=[])
+    else:
+        parser = argparse.ArgumentParser(
+            prog="verify-builds.py diff",
+            description="Report what changed from the OLD build to the NEW build, in counts only, "
+                        "and check expectations. Exit status: 0 when every expectation holds, 1 "
+                        "when one fails, 2 when the builds cannot be compared.")
+        parser.add_argument("old", type=Path, metavar="OLD", help="build root before the change")
+        parser.add_argument("new", type=Path, metavar="NEW", help="build root after the change")
+        parser.add_argument("--allow", action="append", default=[], metavar="NAME[,NAME...]",
+                            help="tables (a source name, which covers its stages, or 'officer') or "
+                                 "files (a path such as db/stages/raw/stop.parquet) whose content "
+                                 "may differ; every other file must have identical content "
+                                 "(repeatable)")
+        parser.add_argument("--allow-uid-changes", action="store_true",
+                            help="do not fail when an alias in both builds loses or changes its "
+                                 "issued uid")
+        parser.add_argument("--rename", action="append", default=[], type=parse_rename,
+                            metavar="[TABLE:]OLD=NEW",
+                            help="compare OLD's column OLD as NEW's column NEW, in TABLE (a "
+                                 "source name or 'officer') or in every table (repeatable)")
     parser.add_argument("--memory-limit", default="8GB",
                         help="DuckDB memory limit (default: %(default)s)")
     parser.add_argument("--threads", type=int, default=4, help="DuckDB threads (default: %(default)s)")
@@ -1048,6 +909,8 @@ def diff_main(argv):
     for side, root in (("OLD", old), ("NEW", new)):
         if not (root / "db").is_dir():
             parser.error(f"{side} has no db/ directory")
+    if builds and old == new:
+        parser.error("provide two independent build directories")
     try:
         spec = read_spec()
     except SpecError as error:
@@ -1071,7 +934,7 @@ def diff_main(argv):
         print(f"error: {type(error).__name__}: {redact(error)}", file=sys.stderr)
         return 2
     lines = report(diff, args, names)
-    tail, failed = verdict(diff, args, names)
+    tail, failed = verdict(diff, args, names, compare_reports(old, new) if builds else None)
     print("\n".join(lines + tail))
     return 1 if failed else 0
 
@@ -1079,24 +942,7 @@ def diff_main(argv):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "diff":
         sys.exit(diff_main(sys.argv[2:]))
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("first_build", type=Path)
-    parser.add_argument("second_build", type=Path)
-    args = parser.parse_args()
-    if not __debug__:
-        parser.error("run the verifier without Python optimization")
-    if args.first_build.resolve() == args.second_build.resolve():
-        parser.error("provide two independent build directories")
-    spec = read_spec()
-    with TemporaryDirectory(prefix="cpad-verify-") as spill:
-        with duckdb.connect(config={
-            "threads": 2,
-            "memory_limit": "3GB",
-            "temp_directory": spill,
-            "preserve_insertion_order": False,
-        }) as db:
-            verify(db, args.first_build.resolve(), args.second_build.resolve(), spec)
+    sys.exit(diff_main(sys.argv[1:], builds=True))
 
 
 if __name__ == "__main__":

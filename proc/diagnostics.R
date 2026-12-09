@@ -3,9 +3,9 @@
 #' Per-event-source match coverage report.
 #'
 #' Builds a small table of match rates across event sources and writes
-#' it to a markdown file. Also prints a fixed-width version to stdout
-#' so the numbers are visible in the {targets} log when the diagnostic
-#' target runs.
+#' it to a markdown file. Also prints the markdown to stdout so the
+#' numbers are visible in the {targets} log when the diagnostic target
+#' runs.
 #'
 #' Columns:
 #'   rows          row count
@@ -32,17 +32,7 @@
 #' rows, their officer-time pairs, and the share of the pairs whose candidate
 #' shifts all have the same start and end.
 #'
-#' With badge consumers, a second table checks the star + date fallback
-#' (`proc/badge.R`) on each consumer's own rows that the name key resolves
-#' and that have a star and a date, as if the name were not known:
-#'   rows          those rows
-#'   one officer   rows where the rule returns exactly one officer
-#'   coverage      one officer / rows
-#'   agrees        rows where that officer is the name-key uid
-#'   precision     agrees / one officer
-#'   floor         the least precision declared in proc/spec.R
-#'
-#' With a badge history and a force table, a third table counts the probable
+#' With a badge history and a force table, a second table counts the probable
 #' split identities of `proc/identity.R`: the candidate pairs of UIDs by
 #' differing field and signal, those found by several signals as combined,
 #' and the UIDs in them.
@@ -53,10 +43,8 @@
 box::use(
   polars[pl],
   proc/aid[match_statuses],
-  proc/badge,
   proc/identity,
-  proc/spec,
-  proc/uid
+  proc/spec
 )
 
 # The earliest shift start (`lo`) and the latest shift end (`hi`) of the
@@ -128,64 +116,6 @@ fmt_window <- function(bounds) {
   sprintf("%s to %s", dates$lo_date, dates$hi_date)
 }
 
-print_text <- function(bounds, rows) {
-  cat(sprintf("Assignment window: %s\n\n", fmt_window(bounds)))
-
-  cols <- c("source", "rows", "in timeframe", "strict match", "loose match",
-            "no assignment records", "no shift near event")
-  widths <- pmax(
-    nchar(cols),
-    vapply(seq_along(cols), function(i) {
-      max(nchar(vapply(rows, `[[`, character(1), i)))
-    }, integer(1))
-  )
-
-  pad <- function(x, w) format(x, width = w)
-  cat(paste(mapply(pad, cols, widths), collapse = "  "), "\n", sep = "")
-  cat(paste(strrep("-", widths), collapse = "  "), "\n", sep = "")
-  for (r in rows) {
-    cat(paste(mapply(pad, unname(r), widths), collapse = "  "), "\n", sep = "")
-  }
-}
-
-# The badge self-check of each badge consumer of `consumers`, from its raw
-# stage, the badge history and the officer lookup under `root`.
-self_check <- function(consumers, root) {
-  pct <- function(part, whole) if (whole == 0) "—" else sprintf("%.2f%%", 100 * part / whole)
-  lapply(consumers, function(s) {
-    n <- badge$tally(uid$badge_outcomes(file.path(root, spec$stage_path(s, "raw")), s$on,
-                                        s$badge_consumer$dates, file.path(root, spec$badge_path()),
-                                        file.path(root, spec$officer_path())))
-    c(
-      consumer  = s$name,
-      rows      = format(n[["named"]], big.mark = ","),
-      one       = format(n[["one"]], big.mark = ","),
-      coverage  = pct(n[["one"]], n[["named"]]),
-      agrees    = format(n[["agree"]], big.mark = ","),
-      precision = pct(n[["agree"]], n[["one"]]),
-      floor     = sprintf("%.2f%%", 100 * s$badge_consumer$floor)
-    )
-  })
-}
-
-badge_lines <- function(checked) {
-  if (is.null(checked)) return(character())
-  c(
-    "",
-    "## Badge fallback self-check",
-    "",
-    paste("The star + date rule of `proc/badge.R` runs on each badge consumer's rows that the name",
-          "key resolves and that have a star and a date, as if the name were not known. _One",
-          "officer_ counts the rows where it returns exactly one officer and _agrees_ those where",
-          "that officer is the name-key `uid`. Validation fails when precision is below the floor."),
-    "",
-    "| consumer | rows | one officer | coverage | agrees | precision | floor |",
-    "|---|---:|---:|---:|---:|---:|---:|",
-    vapply(checked, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
-                                                    as.list(unname(r)))), character(1))
-  )
-}
-
 # The candidate pairs of `identity$candidates()` for the files of
 # `identity$inputs()`, by differing field and signal, and the UIDs in them.
 identity_lines <- function(files) {
@@ -245,8 +175,8 @@ tie_line <- function(ties) {
   )
 }
 
-write_markdown <- function(path, bounds, rows, checked = NULL, identities = character(),
-                           ties = NULL) {
+# Write the report's lines to `path` and print them.
+write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -263,18 +193,16 @@ write_markdown <- function(path, bounds, rows, checked = NULL, identities = char
     vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
                                                  as.list(unname(r)))), character(1)),
     tie_line(ties),
-    badge_lines(checked),
     identities
   )
+  writeLines(lines)
   writeLines(lines, path)
 }
 
 #' Build the diagnostics report from the files that `sources` lay out under
 #' `root`: the event tables, one row each in the order of the event sources,
-#' the shift stage (for the coverage bounds) and the tied candidates; for the
-#' badge self-check, each badge consumer's raw stage, the badge history and
-#' the officer lookup; and for the probable split identities, the files of
-#' `identity$inputs()`.
+#' the shift stage (for the coverage bounds) and the tied candidates; and for
+#' the probable split identities, the files of `identity$inputs()`.
 #'
 #' @param out_path Where to write the markdown file.
 #' @param sources The sources, as `spec$sources()` declares them.
@@ -295,14 +223,7 @@ build <- function(out_path, sources = spec$sources(), root = ".") {
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
   ties <- if (length(events)) tie_counts(file.path(root, spec$tie_path()), assignment_path)
-  consumers <- Filter(function(s) !is.null(s$badge_consumer), sources)
-  checked <- if (length(consumers)) self_check(consumers, root)
   identities <- identity_lines(identity$inputs(root, sources))
-
-  print_text(bounds, rows)
-  if (!is.null(ties)) cat(tie_line(ties)[-1L], "\n", sep = "")
-  if (!is.null(checked)) cat("\n", paste(badge_lines(checked)[-1L], collapse = "\n"), "\n", sep = "")
-  if (length(identities)) cat("\n", paste(identities[-1L], collapse = "\n"), "\n", sep = "")
-  write_markdown(out_path, bounds, rows, checked, identities, ties)
+  write_markdown(out_path, bounds, rows, identities, ties)
   out_path
 }

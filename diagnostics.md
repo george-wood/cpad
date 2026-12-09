@@ -13,14 +13,6 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 
 _Tied candidates (`db/tie.parquet`): 13,855 rows for 6,901 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
 
-## Badge fallback self-check
-
-The star + date rule of `proc/badge.R` runs on each badge consumer's rows that the name key resolves and that have a star and a date, as if the name were not known. _One officer_ counts the rows where it returns exactly one officer and _agrees_ those where that officer is the name-key `uid`. Validation fails when precision is below the floor.
-
-| consumer | rows | one officer | coverage | agrees | precision | floor |
-|---|---:|---:|---:|---:|---:|---:|
-| warrant | 290,976 | 247,979 | 85.22% | 247,979 | 100.00% | 99.50% |
-
 ## Probable split identities
 
 A candidate is a pair of UIDs that are the officer of one use-of-force report (force), that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star), or that share a first name, last name and birth year on one alias each while the first shift or event of one falls before its earliest appointment date and on or after that of the other (activity). A pair found by more than one signal counts as combined. See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.

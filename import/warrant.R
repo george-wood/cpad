@@ -67,6 +67,5 @@ build <- function(files = path()) {
           format = "%d-%b-%y",
           strict = FALSE
         )
-    )$
-    unique()
+    )
 }

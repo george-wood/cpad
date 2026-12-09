@@ -228,9 +228,7 @@ test_that("diagnostics count the candidates by differing field and signal", {
   out <- file.path(root, "diagnostics.md")
   write_at(naive(pl$DataFrame(uid = character(), dt = at(character()), aid = character()), "dt"),
            root, spec$tie_path())
-  # Without the badge consumers, whose files the project lacks.
-  sources <- Filter(function(s) is.null(s$badge_consumer), spec$sources())
-  utils::capture.output(diagnostics$build(out, sources, root))
+  utils::capture.output(diagnostics$build(out, root = root))
   lines <- readLines(out)
   start <- which(lines == "## Probable split identities")
   expect_equal(length(start), 1L)
