@@ -257,6 +257,15 @@ resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash
     anchored <- known(clear$anchor_uid[clear$employee == employee])
     if (length(anchored)) anchored else hash("profile", anchor)
   }
+  # The UID that the profile has or would have: its registry UID, else that of
+  # its employee number, else the hash of the profile.
+  profile_uid <- function() {
+    if (length(registered)) registered else if (length(employees)) {
+      employee_uid(employees)
+    } else {
+      hash("profile", anchor)
+    }
+  }
 
   middle_tokens <- known(aliases$middle_initial)
   employee_middles <- known(clear$middle_initial)
@@ -265,11 +274,7 @@ resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash
   single_verified <- length(employees) == 1L && all(middle_tokens %in% employee_middles)
   if (!disputed && length(employees) < 2L && length(registered) < 2L &&
       (length(middle_tokens) < 2L || single_reviewed || single_verified)) {
-    uid <- if (length(registered)) registered else if (length(employees)) {
-      employee_uid(employees)
-    } else {
-      hash("profile", anchor)
-    }
+    uid <- profile_uid()
     reason <- if (length(registered)) "registered_alias" else if (length(employees)) {
       "clear_employee"
     } else {
@@ -310,14 +315,10 @@ resolve_profile <- function(aliases, clear, supplemental, registry, anchor, hash
   # Without evidence of two people, the remaining aliases are middle-initial
   # variants and take the UID the profile has or would have.
   if (identical(reason, "conflicting_middle_initial")) {
-    profile_uid <- if (length(registered)) registered else if (length(employees)) {
-      employee_uid(employees)
-    } else {
-      hash("profile", anchor)
-    }
-    if (length(profile_uid) == 1L && all(known(uid) == profile_uid)) {
+    own <- profile_uid()
+    if (length(own) == 1L && all(known(uid) == own)) {
       variant <- is.na(uid)
-      uid[variant] <- profile_uid
+      uid[variant] <- own
       reasons[variant] <- "middle_initial_variant"
     }
   }
@@ -415,22 +416,13 @@ resolve_no_year <- function(rows, candidates, registry) {
   output
 }
 
-#' Generate a private officer lookup from staged aliases and explicit evidence.
-#' The key file must remain fixed across builds. The registry is a read-only
-#' input that can preserve an issued UID for a reviewed corrected alias.
-#'
-#' `paths` are the raw stages of the sources, named by source, and each has
-#' every column of `key()`. `sources` lists the sources in which each alias
-#' occurs, sorted. An alias that occurs in no source has the `labels()` of
-#' its origin there instead.
-#' `uid_sources` lists the sources that support the alias's officer, sorted:
-#' the source names in `sources`, without labels, over the aliases that share
-#' its UID, or in the alias's own `sources` without a UID. It is empty for an
-#' officer that no source supports.
-#' @export
-generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
-                         uid_key_path = "private/officer-uid.key", registry_path = NULL) {
-  hash <- uid_hasher(uid_key_path)
+# The aliases of the sources at `paths` and the evidence. `observed` holds
+# the distinct aliases, `incomplete` marks those without a complete name and
+# appointment date, and `active` holds the others with the registry aliases.
+# The CLEAR and supplemental rows keep the complete profiles with an employee
+# number or a supplemental UID, and CLEAR only the names and appointment
+# dates of active aliases.
+gather_evidence <- function(paths, clear_path, supplemental_path, registry_path) {
   occurrences <- collect_key(paths)
   observed <- unique(occurrences[key()])
   incomplete <- !stats::complete.cases(observed[name_date])
@@ -441,10 +433,23 @@ generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
   registry <- registry_evidence(registry_path)
   active <- unique(rbind(observed[!incomplete, ], registry[key()]))
   clear <- clear[tuple(clear, name_date) %in% tuple(active, name_date), , drop = FALSE]
-  dated <- with_missing_middle(unique(rbind(complete_profiles(active), clear[key()])))
+  list(occurrences = occurrences, observed = observed, incomplete = incomplete, clear = clear,
+       supplemental = supplemental, registry = registry, active = active)
+}
+
+# The dated aliases, from the active aliases with a complete profile and the
+# CLEAR aliases, each also without its middle initial. A profile with at most
+# one middle initial and without a registry row, a supplemental collision or a
+# CLEAR anchor takes the hash of the profile, in one vectorized step for all
+# such profiles: the first branch of `resolve_profile()`, which resolves the
+# others one profile at a time. Returns the resolved aliases (`matched`) and
+# the CLEAR rows with their anchors (`anchor_clear()`).
+resolve_dated <- function(evidence, hash) {
+  supplemental <- evidence$supplemental
+  dated <- with_missing_middle(unique(rbind(complete_profiles(evidence$active), evidence$clear[key()])))
   dated_keys <- tuple(dated, profile)
-  dated_registry <- complete_profiles(registry)
-  clear <- anchor_clear(clear, dated_registry, hash)
+  dated_registry <- complete_profiles(evidence$registry)
+  clear <- anchor_clear(evidence$clear, dated_registry, hash)
   clear_keys <- tuple(clear, profile)
   supplemental_keys <- tuple(unique(supplemental[c(profile, "supplemental")]), profile)
   registry_keys <- tuple(dated_registry, profile)
@@ -475,13 +480,21 @@ generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
       names(groups)[i], hash
     )
   })
-  matched <- do.call(rbind, c(list(matched), parts))
-  unresolved <- status(observed[incomplete, ], NA_character_, "incomplete_officer_key")
-  undated <- active[is.na(active$yob), ]
+  list(matched = do.call(rbind, c(list(matched), parts)), clear = clear)
+}
+
+# The observed aliases without a complete name and appointment date,
+# unresolved, then the undated active aliases of each name and appointment
+# date, resolved through the dated aliases `matched` (`resolve_no_year()`),
+# as a list of frames.
+resolve_undated <- function(evidence, matched) {
+  registry <- evidence$registry
+  unresolved <- status(evidence$observed[evidence$incomplete, ], NA_character_, "incomplete_officer_key")
+  undated <- evidence$active[is.na(evidence$active$yob), ]
   undated_groups <- group_rows(undated, name_date)
-  candidates <- lookup_groups(group_rows(matched, name_date), names(undated_groups))
-  reviews <- lookup_groups(group_rows(registry[is.na(registry$yob), , drop = FALSE], name_date), names(undated_groups))
   undated_registry <- registry[is.na(registry$yob), , drop = FALSE]
+  candidates <- lookup_groups(group_rows(matched, name_date), names(undated_groups))
+  reviews <- lookup_groups(group_rows(undated_registry, name_date), names(undated_groups))
   fallback <- lapply(seq_along(undated_groups), function(i) {
     resolve_no_year(
       undated[undated_groups[[i]], , drop = FALSE],
@@ -489,16 +502,45 @@ generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
       undated_registry[reviews[[i]], , drop = FALSE]
     )
   })
-  result <- do.call(rbind, c(list(matched, unresolved), fallback))
-  sources <- alias_sources(result, occurrences, clear, registry)
+  c(list(unresolved), fallback)
+}
+
+# The lookup of the resolved aliases `rows`, with `appointed_year`, the
+# sources of each alias (`alias_sources()`) and those of its officer
+# (`uid_sources()`), sorted by `key()`.
+assemble_lookup <- function(rows, occurrences, clear, registry) {
+  sources <- alias_sources(rows, occurrences, clear, registry)
   pl$DataFrame(
-    !!!as.list(result), .schema_overrides = list(uid_status = pl$String)
+    !!!as.list(rows), .schema_overrides = list(uid_status = pl$String)
   )$
     lazy()$
     with_columns(
       pl$col("appointed")$dt$year()$cast(pl$Int32)$alias("appointed_year"),
       pl$Series("sources", sources)$cast(pl$List(pl$String)),
-      pl$Series("uid_sources", uid_sources(result$uid, sources))$cast(pl$List(pl$String))
+      pl$Series("uid_sources", uid_sources(rows$uid, sources))$cast(pl$List(pl$String))
     )$
     sort(key())
+}
+
+#' Generate a private officer lookup from staged aliases and explicit evidence.
+#' The key file must remain fixed across builds. The registry is a read-only
+#' input that can preserve an issued UID for a reviewed corrected alias.
+#'
+#' `paths` are the raw stages of the sources, named by source, and each has
+#' every column of `key()`. `sources` lists the sources in which each alias
+#' occurs, sorted. An alias that occurs in no source has the `labels()` of
+#' its origin there instead.
+#' `uid_sources` lists the sources that support the alias's officer, sorted:
+#' the source names in `sources`, without labels, over the aliases that share
+#' its UID, or in the alias's own `sources` without a UID. It is empty for an
+#' officer that no source supports.
+#' @export
+generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
+                         uid_key_path = "private/officer-uid.key", registry_path = NULL) {
+  hash <- uid_hasher(uid_key_path)
+  evidence <- gather_evidence(paths, clear_path, supplemental_path, registry_path)
+  dated <- resolve_dated(evidence, hash)
+  undated <- resolve_undated(evidence, dated$matched)
+  assemble_lookup(do.call(rbind, c(list(dated$matched), undated)), evidence$occurrences, dated$clear,
+                  evidence$registry)
 }

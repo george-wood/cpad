@@ -46,6 +46,7 @@ columns <- function() {
 }
 
 #' Columns that are not text
+#' @export
 types <- function() {
   list(yob = pl$Int32)
 }

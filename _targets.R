@@ -335,7 +335,6 @@ repeats_targets <- unlist(lapply(distinct_specs, function(s) {
 # shift-level assignment table, with the ranking of the event links.
 event_specs <- spec$event_sources(specs)
 events <- call_of("c", unname(targets_of(event_specs, "event")))
-event_names <- vapply(event_specs, function(s) s$name, character(1))
 tie_targets <- if (length(event_specs)) list(tar_target_raw(
   "tie_parquet",
   substitute(
@@ -344,82 +343,53 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
   )
 ))
 
-# Pipeline-health report. Depends on every event_* target plus the
-# assignment file (for the coverage bounds) and the tied candidates, so it
-# re-renders only when the underlying parquets change. Runs last in the DAG.
-# With badge consumers, it also runs the star + date rule on each consumer's
-# name-resolved rows, from its raw stage, the officer lookup and the badge
-# history. With a badge history and a force table, it counts the probable
-# split identities of proc/identity.R from them, the officer lookup, the
-# shift-level assignment table and the event tables, which it already
-# depends on. The review sheet of `./make.sh identity-review` is not an input.
-consumers <- call_of("list", stats::setNames(
-  lapply(consumer_specs, function(s) {
-    substitute(list(raw = IN, on = ON, dates = DATES, floor = FLOOR),
-               list(IN = target_sym("raw", s), ON = s$on,
-                    DATES = s$badge_consumer$dates, FLOOR = s$badge_consumer$floor))
-  }),
-  vapply(consumer_specs, function(s) s$name, character(1))
+# Pipeline-health report. `diagnostics$build()` reads the files that
+# proc/spec.R lays out: the event tables, the shift-level assignment table
+# (for the coverage bounds) and the tied candidates; for the star + date rule
+# on each badge consumer's name-resolved rows, its raw stage, the officer
+# lookup and the badge history; and for the probable split identities of
+# proc/identity.R, the officer lookup, the badge history and the event and
+# shift tables. The block lists their targets, so the report re-renders only
+# when one of them changes. Runs last in the DAG. The review sheet of
+# `./make.sh identity-review` is not an input.
+diagnostics_inputs <- call_of("c", c(
+  unname(targets_of(event_specs, "event")), shift_sym,
+  if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),
+  quote(officer_parquet), unname(targets_of(consumer_specs, "raw"))
 ))
-force_spec <- spec$force_source(specs)
-identity_files <- if (length(roster_specs) && !is.null(force_spec)) {
-  substitute(
-    list(officer_path = officer_parquet, badge_path = badge_parquet, force_path = FORCE,
-         shift_path = SHIFT, event_paths = EVT),
-    list(FORCE = target_sym("event", force_spec), SHIFT = shift_sym, EVT = events)
-  )
-}
 diagnostics_target <- tar_target_raw(
   "diagnostics_md",
-  if (length(consumer_specs)) {
-    substitute(
-      diagnostics$build(stats::setNames(EVT, NMS), SHIFT, "diagnostics.md",
-                        badge = list(path = badge_parquet, officer_path = officer_parquet,
-                                     consumers = CONSUMERS),
-                        identity = IDENTITY, tie_path = tie_parquet),
-      list(EVT = events, NMS = event_names, SHIFT = shift_sym, CONSUMERS = consumers,
-           IDENTITY = identity_files)
-    )
-  } else {
-    substitute(
-      diagnostics$build(stats::setNames(EVT, NMS), SHIFT, "diagnostics.md",
-                        identity = IDENTITY, tie_path = tie_parquet),
-      list(EVT = events, NMS = event_names, SHIFT = shift_sym, IDENTITY = identity_files)
-    )
-  }
+  substitute(
+    {
+      IN
+      diagnostics$build("diagnostics.md")
+    },
+    list(IN = diagnostics_inputs)
+  )
 )
 
 # Integrity checks of every db/ output and the officer lookup. Writes
 # validation.md and fails the build if any check fails. The rows removed
 # from distinct sources reconcile their row counts. The badge checks rerun
-# the star + date rule on each consumer's raw stage.
-output_syms <- c(unlist(lapply(specs, function(s) {
-  lapply(spec$stages(s), function(stage) target_sym(stage, s))
-})), if (length(roster_specs)) quote(badge_parquet), if (length(event_specs)) quote(tie_parquet))
-tie_path <- if (length(event_specs)) quote(tie_parquet) else spec$tie_path()
-outputs <- call_of("c", output_syms)
+# the star + date rule on each consumer's raw stage. `integrity$check()`
+# reads the files of `spec$files()`; the block lists their targets, so the
+# checks rerun when one of them changes.
+file_target <- function(f) {
+  if (f$stage %in% c("badge", "tie", "officer")) as.symbol(paste0(f$stage, "_parquet"))
+  else as.symbol(paste0(f$stage, "_", f$table))
+}
+output_files <- spec$files(specs)
+outputs <- call_of("c", lapply(Filter(function(f) f$stage != "officer", output_files), file_target))
 removed <- call_of("list", targets_of(distinct_specs, "removed"))
 validation_target <- tar_target_raw(
   "validation_md",
-  if (length(roster_specs)) {
-    substitute(
-      {
-        OUT
-        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED,
-                           badge_path = badge_parquet, tie_path = TIE)
-      },
-      list(OUT = outputs, REMOVED = removed, TIE = tie_path)
-    )
-  } else {
-    substitute(
-      {
-        OUT
-        integrity$validate("validation.md", officer_path = officer_parquet, removed = REMOVED,
-                           tie_path = TIE)
-      },
-      list(OUT = outputs, REMOVED = removed, TIE = tie_path)
-    )
-  }
+  substitute(
+    {
+      IN
+      integrity$validate("validation.md", removed = REMOVED)
+    },
+    list(IN = call_of("c", lapply(output_files, file_target)), REMOVED = removed)
+  )
 )
 
 # Digests of the raw inputs rerun only when an input target's files change.

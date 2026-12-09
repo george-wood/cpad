@@ -8,7 +8,6 @@ box::use(
 # Officers: u3 and u4 are namesakes who share an appointment year and birth
 # year, so a source keyed on the appointment year cannot tell them apart. u6
 # and u7 share a last name with u3 and u1, and the last alias has no UID.
-id16 <- function(i) sprintf("%016x", i)
 day <- function(x) as.Date(x)
 officers <- function() {
   pl$DataFrame(
@@ -28,28 +27,11 @@ officers <- function() {
                  pl$col(c("sources", "uid_sources"))$cast(pl$List(pl$String)))
 }
 
-write <- function(frame, root, path) {
-  dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
-  frame$write_parquet(file.path(root, path))
-  file.path(root, path)
-}
-
 on <- c("first_name", "middle_initial", "last_name", "appointed_year", "yob")
 
 # Badge rows written directly, for the rule.
-history <- function(rows) {
-  frame <- do.call(rbind, lapply(rows, function(r) {
-    data.frame(star = r[[1]], uid = r[[2]], dt_start = day(r[[3]]), dt_end = day(r[[4]]),
-               as_of = day(if (length(r) > 4L) r[[5]] else "2020-01-01"))
-  }))
-  as_polars_df(frame)$with_columns(
-    pl$lit("p596580_star")$alias("badge_source"), pl$lit(NA_character_)$alias("star_type"),
-    pl$lit(NA_integer_)$cast(pl$Int32)$alias("days"), pl$lit(FALSE)$alias("overlap")
-  )$select(!!!badge$columns)
-}
-
 rule_history <- function() {
-  history(list(
+  badge_rows(list(
     list("100", id16(1), "2010-01-01", "2010-12-31"),
     list("300", id16(3), "2010-01-01", "2010-12-31"), list("300", id16(4), "2010-06-01", "2011-06-30"),
     list("400", id16(1), "2010-01-01", "2010-12-31"), list("400", NA, "2010-03-01", "2010-04-01"),
@@ -99,9 +81,9 @@ consumer_rows <- function() {
 
 rule_root <- function() {
   root <- tempfile("cpad-badge-")
-  write(officers(), root, "private/officer.parquet")
-  write(rule_history(), root, "db/badge.parquet")
-  write(consumer_rows(), root, "raw/consumer.parquet")
+  write_at(officers(), root, "private/officer.parquet")
+  write_at(rule_history(), root, "db/badge.parquet")
+  write_at(consumer_rows(), root, "raw/consumer.parquet")
   root
 }
 
@@ -182,9 +164,9 @@ precedence <- c("p596580_star", "p540798", "p596580_title")
 built <- function(roster, evidence = list()) {
   root <- tempfile("cpad-badge-")
   on.exit(unlink(root, recursive = TRUE))
-  path <- write(roster, root, "keyed_star.parquet")
+  path <- write_at(roster, root, "keyed_star.parquet")
   paths <- lapply(names(evidence), function(name) {
-    list(path = write(evidence[[name]], root, paste0(name, ".parquet")), date = "date")
+    list(path = write_at(evidence[[name]], root, paste0(name, ".parquet")), date = "date")
   })
   names(paths) <- names(evidence)
   as.data.frame(badge$build(path, precedence, paths)$
@@ -345,7 +327,7 @@ alias <- function(i) {
 # The database of `check_sources`, built with `uid$join` and `badge$build`.
 badge_db <- function() {
   root <- tempfile("cpad-badge-db-")
-  officer <- write(officers(), root, "private/officer.parquet")
+  officer <- write_at(officers(), root, "private/officer.parquet")
   star_spec <- check_sources[[3L]]
   seen_spec <- check_sources[[2L]]
   consumer_spec <- check_sources[[1L]]
@@ -361,34 +343,32 @@ badge_db <- function() {
   )
   as_of <- c(p596580_star = "2020-10-07", p540798 = "2019-12-05")
   raw_star <- cbind(alias(intervals$who), intervals[-1L], as_of = day(as_of[intervals$badge_source]))
-  write(as_polars_df(raw_star), root, spec$stage_path(star_spec, "raw"))
-  write(uid$join(file.path(root, spec$stage_path(star_spec, "raw")), star_spec$on,
+  write_at(as_polars_df(raw_star), root, spec$stage_path(star_spec, "raw"))
+  write_at(uid$join(file.path(root, spec$stage_path(star_spec, "raw")), star_spec$on,
                  officer_path = officer)$collect(), root, spec$stage_path(star_spec, "keyed"))
   raw_seen <- cbind(alias(c(1, 1, 2)), star = c("100", "100", "200"),
                     date = day(c("2010-02-01", "2010-02-03", "2010-02-01")))
   raw_seen <- rbind(raw_seen, data.frame(first_name = "Z", middle_initial = NA, last_name = "ONE",
                                          appointed = day("2000-01-01"), yob = 1970L, star = "300",
                                          date = day("2010-02-01")))
-  write(as_polars_df(raw_seen), root, spec$stage_path(seen_spec, "raw"))
-  write(uid$join(file.path(root, spec$stage_path(seen_spec, "raw")), seen_spec$on,
+  write_at(as_polars_df(raw_seen), root, spec$stage_path(seen_spec, "raw"))
+  write_at(uid$join(file.path(root, spec$stage_path(seen_spec, "raw")), seen_spec$on,
                  officer_path = officer)$collect(), root, spec$stage_path(seen_spec, "keyed"))
   badge_path <- file.path(root, spec$badge_path())
-  write(badge$build(file.path(root, spec$stage_path(star_spec, "keyed")), precedence,
+  write_at(badge$build(file.path(root, spec$stage_path(star_spec, "keyed")), precedence,
                     list(seen = list(path = file.path(root, spec$stage_path(seen_spec, "keyed")),
                                      date = "date")))$collect(), root, spec$badge_path())
   ids <- c("r01", "r03", "r05", "r07", "r12", "r13", "r15", "r16")
   rows <- consumer_rows()$filter(pl$col("consumer_id")$is_in(pl$lit(as_polars_series(ids))$implode()))
-  write(rows, root, spec$stage_path(consumer_spec, "raw"))
-  write(uid$join(file.path(root, spec$stage_path(consumer_spec, "raw")), consumer_spec$on,
+  write_at(rows, root, spec$stage_path(consumer_spec, "raw"))
+  write_at(uid$join(file.path(root, spec$stage_path(consumer_spec, "raw")), consumer_spec$on,
                  officer_path = officer, badge_path = badge_path, badge_dates = "date")$collect(),
         root, spec$stage_path(consumer_spec, "keyed"))
   root
 }
 
 badge_failures <- function(root, sources = check_sources) {
-  checks <- integrity$check(sources, root = root)$checks
-  bad <- is.na(checks$failed) | checks$failed != 0
-  paste(checks$table[bad], checks$check[bad], sep = ": ")
+  failures(integrity$check(sources, root = root))
 }
 
 edit <- function(root, path, f) {
@@ -472,7 +452,7 @@ merged_db <- function(f) {
   raw <- file.path(root, spec$stage_path(consumer, "raw"))
   join <- uid$join(raw, consumer$on, officer_path = file.path(root, "private/officer.parquet"),
                    badge_path = file.path(root, spec$badge_path()), badge_dates = "date")
-  write(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root,
+  write_at(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root,
         spec$stage_path(consumer, "keyed"))
   list(root = root,
        removed = list(consumer = c(repeats$tally(pl$scan_parquet(raw)),
@@ -480,9 +460,7 @@ merged_db <- function(f) {
 }
 
 merged_failures <- function(db) {
-  checks <- integrity$check(merging, root = db$root, removed = db$removed)$checks
-  bad <- is.na(checks$failed) | checks$failed != 0
-  paste(checks$table[bad], checks$check[bad], sep = ": ")
+  failures(integrity$check(merging, root = db$root, removed = db$removed))
 }
 
 test_that("a row the rule resolves keeps badge_date through a keyed merge unless a named row joins it", {

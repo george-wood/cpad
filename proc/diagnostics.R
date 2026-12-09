@@ -28,9 +28,9 @@
 #'                 shifts, none of which is within the linkage window of
 #'                 the event (`no_eligible_assignment`).
 #'
-#' With `tie_path`, a line below the table counts the tied candidates
-#' (`aid$ties()`): their rows, their officer-time pairs, and the share of the
-#' pairs whose candidate shifts all have the same start and end.
+#' A line below the table counts the tied candidates (`aid$ties()`): their
+#' rows, their officer-time pairs, and the share of the pairs whose candidate
+#' shifts all have the same start and end.
 #'
 #' With badge consumers, a second table checks the star + date fallback
 #' (`proc/badge.R`) on each consumer's own rows that the name key resolves
@@ -42,9 +42,13 @@
 #'   precision     agrees / one officer
 #'   floor         the least precision declared in proc/spec.R
 #'
-#' With `identity`, a third table counts the probable split identities of
-#' `proc/identity.R`: the candidate pairs of UIDs by differing field and
-#' signal, those found by several signals as combined, and the UIDs in them.
+#' With a badge history and a force table, a third table counts the probable
+#' split identities of `proc/identity.R`: the candidate pairs of UIDs by
+#' differing field and signal, those found by several signals as combined,
+#' and the UIDs in them.
+#'
+#' The files are those that `proc/spec.R` lays out, as for
+#' `integrity$check()`.
 
 box::use(
   polars[pl],
@@ -144,23 +148,22 @@ print_text <- function(bounds, rows) {
   }
 }
 
-# The badge self-check of each consumer in `settings$consumers`, a list
-# named by source of `list(raw, on, dates, floor)`, with the badge history at
-# `settings$path` and the officer lookup at `settings$officer_path`.
-self_check <- function(settings) {
+# The badge self-check of each badge consumer of `consumers`, from its raw
+# stage, the badge history and the officer lookup under `root`.
+self_check <- function(consumers, root) {
   pct <- function(part, whole) if (whole == 0) "—" else sprintf("%.2f%%", 100 * part / whole)
-  lapply(names(settings$consumers), function(name) {
-    consumer <- settings$consumers[[name]]
-    n <- badge$tally(uid$badge_outcomes(consumer$raw, consumer$on, consumer$dates, settings$path,
-                                        settings$officer_path))
+  lapply(consumers, function(s) {
+    n <- badge$tally(uid$badge_outcomes(file.path(root, spec$stage_path(s, "raw")), s$on,
+                                        s$badge_consumer$dates, file.path(root, spec$badge_path()),
+                                        file.path(root, spec$officer_path())))
     c(
-      consumer  = name,
+      consumer  = s$name,
       rows      = format(n[["named"]], big.mark = ","),
       one       = format(n[["one"]], big.mark = ","),
       coverage  = pct(n[["one"]], n[["named"]]),
       agrees    = format(n[["agree"]], big.mark = ","),
       precision = pct(n[["agree"]], n[["one"]]),
-      floor     = sprintf("%.2f%%", 100 * consumer$floor)
+      floor     = sprintf("%.2f%%", 100 * s$badge_consumer$floor)
     )
   })
 }
@@ -183,14 +186,11 @@ badge_lines <- function(checked) {
   )
 }
 
-# The candidate pairs of `identity$candidates()` for the files in `settings`
-# (`officer_path`, `badge_path`, `force_path`, `shift_path` and
-# `event_paths`), by differing field and signal, and the UIDs in them.
-identity_lines <- function(settings) {
-  if (is.null(settings)) return(character())
-  n <- identity$tally(identity$candidates(settings$officer_path, settings$badge_path,
-                                          settings$force_path, settings$shift_path,
-                                          settings$event_paths))
+# The candidate pairs of `identity$candidates()` for the files of
+# `identity$inputs()`, by differing field and signal, and the UIDs in them.
+identity_lines <- function(files) {
+  if (is.null(files)) return(character())
+  n <- identity$tally(do.call(identity$candidates, files))
   label <- ifelse(rownames(n$pairs) %in% c("none", "several", "total"), rownames(n$pairs),
                   sprintf("`%s`", rownames(n$pairs)))
   cells <- apply(n$pairs, 1L, function(r) paste(format(r, big.mark = ",", trim = TRUE), collapse = " | "))
@@ -269,35 +269,35 @@ write_markdown <- function(path, bounds, rows, checked = NULL, identities = char
   writeLines(lines, path)
 }
 
-#' Build the diagnostics report.
+#' Build the diagnostics report from the files that `sources` lay out under
+#' `root`: the event tables, one row each in the order of the event sources,
+#' the shift stage (for the coverage bounds) and the tied candidates; for the
+#' badge self-check, each badge consumer's raw stage, the badge history and
+#' the officer lookup; and for the probable split identities, the files of
+#' `identity$inputs()`.
 #'
-#' @param event_paths Named character vector: names are source labels
-#'   (used as table row labels), values are paths to event parquets.
-#' @param assignment_path Path to assignment.parquet (for the coverage
-#'   bounds).
 #' @param out_path Where to write the markdown file.
-#' @param badge Optional. For the badge self-check: `path`, the badge
-#'   history; `officer_path`, the officer lookup; and `consumers`, a list
-#'   named by source of `list(raw, on, dates, floor)`: the raw stage, the UID
-#'   join key, the date columns and the floor of each badge consumer.
-#' @param identity Optional. For the probable split identities: the officer
-#'   lookup (`officer_path`), the badge history (`badge_path`), the force
-#'   table (`force_path`), the shift-level assignment table (`shift_path`)
-#'   and the event tables (`event_paths`).
-#' @param tie_path Optional. The tied candidates, counted below the match
-#'   rates.
+#' @param sources The sources, as `spec$sources()` declares them.
+#' @param root The directory that the paths of `proc/spec.R` are relative to.
 #' @return out_path (so callers — including the {targets} target — can
 #'   chain on it for `format = "file"` tracking).
 #' @export
-build <- function(event_paths, assignment_path, out_path, badge = NULL, identity = NULL,
-                  tie_path = NULL) {
+build <- function(out_path, sources = spec$sources(), root = ".") {
+  sources <- spec$check_sources(sources)
+  events <- spec$event_sources(sources)
+  event_paths <- stats::setNames(
+    vapply(events, function(s) file.path(root, spec$stage_path(s, "event")), character(1)),
+    vapply(events, function(s) s$name, character(1))
+  )
+  assignment_path <- file.path(root, spec$stage_path(spec$shift_source(sources), "shift"))
   bounds <- assignment_bounds(assignment_path)
   results <- vapply(event_paths, \(p) rates(p, bounds), numeric(6))
   colnames(results) <- names(event_paths)
   rows <- build_rows(event_paths, results)
-  ties <- if (!is.null(tie_path)) tie_counts(tie_path, assignment_path)
-  checked <- if (!is.null(badge) && length(badge$consumers)) self_check(badge)
-  identities <- identity_lines(identity)
+  ties <- if (length(events)) tie_counts(file.path(root, spec$tie_path()), assignment_path)
+  consumers <- Filter(function(s) !is.null(s$badge_consumer), sources)
+  checked <- if (length(consumers)) self_check(consumers, root)
+  identities <- identity_lines(identity$inputs(root, sources))
 
   print_text(bounds, rows)
   if (!is.null(ties)) cat(tie_line(ties)[-1L], "\n", sep = "")

@@ -97,6 +97,7 @@ columns <- function() {
 }
 
 #' Columns that are not text
+#' @export
 types <- function() {
   list(
     first.age = pl$Int32,

@@ -6,6 +6,8 @@ Ingest and process data obtained via public records requests from the Chicago Po
 
 The preprocessing pipeline is in development, and its input data is unavailable in a public repository. Place input CSVs under `raw/` at the project root, using the source-specific paths in `import/`. Git ignores `raw/`, `db/`, `csv/`, `private/`, and the `targets` store `_targets/`.
 
+Each source in `proc/spec.R` has an importer, `import/<name>.R`. Its `path()` lists the CSV files it reads, `columns()` names the raw columns of those files with the names they take, `types()`, where declared, gives the type of each such name that is not text, and `build(files = path())` reads only `files`, a list shaped like `path()`. `tests/test-importers.R` builds each importer from header-only CSVs of its `columns()`. It fails when the result lacks a column that the source's spec entry promises, or when `types()` gives a name that no column takes.
+
 ### Set up R and restore packages
 
 Use R 4.6.1 from the repository root. With `rig`, run `rig add 4.6.1` if the version is missing, then select it in a shell for this project or make it the default with `rig default 4.6.1`.
@@ -221,7 +223,7 @@ A UID comes from an officer's profile or CLEAR employee number (see [Identifier 
 
 A field agrees when the values of the two UIDs' aliases in the officer lookup have one in common. Nulls never match. A pair with any signal is a candidate. `diagnostics.md` counts the candidates by signal and by the field that differs, with the pairs found by more than one signal as combined, and the UIDs in them. The candidates depend only on the built files, so a pair disappears once it is merged.
 
-Nothing is merged without a reviewed `merge` decision. Two commands, which are not targets, keep a private review sheet and turn its decisions into rows of the UID registry. Nothing in the build reads the sheet.
+Nothing is merged without a reviewed `merge` decision. Two commands of `proc/identity_review.R`, which are not targets, keep a private review sheet and turn its decisions into rows of the UID registry. Nothing in the build reads the sheet.
 
 ```sh
 ./make.sh identity-review

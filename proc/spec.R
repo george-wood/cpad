@@ -400,6 +400,47 @@ unique_key <- function(s, stage) {
   else s$unique
 }
 
+#' One entry per output file: each of the `stages()` of each source, in the
+#' order of `specs`, then the badge history when a source is the badge roster,
+#' the tied candidates when a source is an event source, and the officer
+#' lookup. Each entry has
+#'   path     the file, relative to the project root.
+#'   table    the source's name, or "badge", "tie" or "officer".
+#'   stage    the source's stage, or "badge", "tie" or "officer".
+#'   id       the source's `id`, or NULL. A shift stage has none.
+#'   unique   the unique key (`unique_key()`), or NULL.
+#'   resolved whether the unique key holds only among the rows with a
+#'            non-null `uid`: a source's key with `uid` (`resolved_key()`).
+#'            The keys of the badge history, the tied candidates and the
+#'            officer lookup hold on every row.
+#'   order    the leading sort key (`sort_key()`).
+#' `proc/integrity.R` checks these files, `_targets.R` lists their targets,
+#' and `tests/verify-builds.py` compares them.
+#' @export
+files <- function(specs = sources()) {
+  entry <- function(path, table, stage, id, unique, order, resolved = FALSE) {
+    list(path = path, table = table, stage = stage, id = id, unique = unique, resolved = resolved,
+         order = order)
+  }
+  staged <- unlist(lapply(specs, function(s) {
+    lapply(stages(s), function(stage) {
+      key <- unique_key(s, stage)
+      entry(stage_path(s, stage), s$name, stage, if (stage != "shift") s$id, key, sort_key(s, stage),
+            length(key) > 0L && resolved_key(key))
+    })
+  }), recursive = FALSE)
+  c(
+    staged,
+    if (any(vapply(specs, badge_roster, logical(1)))) {
+      list(entry(badge_path(), "badge", "badge", NULL, badge_unique(), badge_order()))
+    },
+    if (length(event_sources(specs))) {
+      list(entry(tie_path(), "tie", "tie", NULL, tie_unique(), tie_order()))
+    },
+    list(entry(officer_path(), "officer", "officer", NULL, officer_unique(), officer_order()))
+  )
+}
+
 #' Look up a single source spec by name. Errors if unknown.
 #' @export
 get <- function(name) {

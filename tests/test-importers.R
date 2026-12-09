@@ -15,7 +15,8 @@ box::use(
 # writes a header-only CSV for each table, calls `build()` on them in an empty
 # working directory, so that an importer that reads its own `path()` fails,
 # and checks that the result has every column the source's spec entry
-# promises.
+# promises. Each name in an importer's `types()` must be a name that one of
+# its columns takes.
 
 importer <- function(name) {
   env <- new.env()
@@ -93,6 +94,22 @@ for (s in spec$sources()) {
     }
   })
 }
+
+# A name in `types()` that no column takes is ignored when the files are
+# scanned (`column_types()`), so a misspelled name would read its column as
+# text.
+testthat::test_that("every name in an importer's types() is a name that one of its columns takes", {
+  for (s in spec$sources()) {
+    mod <- importer(s$name)
+    if (!"types" %in% names(mod)) next
+    unused <- setdiff(names(mod$types()), unlist(mod$columns(), use.names = FALSE))
+    testthat::expect(
+      length(unused) == 0L,
+      sprintf("import/%s.R: types() names %s, which no column of columns() takes.", s$name,
+              paste0("`", unused, "`", collapse = ", "))
+    )
+  }
+})
 
 testthat::test_that("scan types are text unless the name a column takes has a type", {
   types <- column_types(c(A = "a", B = "yob", C = "c"), list(yob = pl$Int32, other = pl$Float64))

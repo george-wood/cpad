@@ -83,6 +83,7 @@ columns <- function() {
 }
 
 #' Columns that are not text
+#' @export
 types <- function() {
   list(
     weapons_discharged = pl$Int32,

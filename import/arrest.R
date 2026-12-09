@@ -47,6 +47,7 @@ columns <- function() {
 }
 
 #' Columns that are not text
+#' @export
 types <- function() {
   list(civilian_age = pl$Float64, yob = pl$Int32)
 }

@@ -71,33 +71,18 @@ class Spec(NamedTuple):
         return self.files[officer_path].unique
 
 
-# One tab-separated line per output file: path, source, stage, identifier,
-# unique key, sort key and whether the key holds among the rows with a uid,
-# as proc/integrity.R applies them. Identifier and unique key hold in the
-# stages that keep the source's rows, not in a shift stage, which has one row
-# per non-null `aid`, and a key with `uid` from the keyed stage on. The badge
-# history, when a source declares the badge roster, is the table "badge", and
-# the tied candidates, when a source is an event source, the table "tie".
+# One tab-separated line per output file of `spec$files()`, as
+# proc/integrity.R checks them: path, table (the source, or "badge", "tie" or
+# "officer"), stage, identifier, unique key, sort key and whether the key
+# holds among the rows with a uid.
 spec_r = r"""
 options(box.path = getwd())
 box::use(proc/spec)
-line <- function(...) writeLines(paste(c("cpad-spec", ...), collapse = "\t"))
 joined <- function(x) paste(x, collapse = ",")
-for (s in spec$sources()) for (stage in spec$stages(s)) {
-  key <- spec$unique_key(s, stage)
-  line(spec$stage_path(s, stage), s$name, stage, joined(if (stage != "shift") s$id),
-       joined(key), joined(spec$sort_key(s, stage)),
-       if (length(key) && spec$resolved_key(key)) "uid" else "")
+for (f in spec$files()) {
+  writeLines(paste(c("cpad-spec", f$path, f$table, f$stage, joined(f$id), joined(f$unique),
+                     joined(f$order), if (f$resolved) "uid" else ""), collapse = "\t"))
 }
-if (any(vapply(spec$sources(), spec$badge_roster, logical(1)))) {
-  line(spec$badge_path(), "badge", "badge", "", joined(spec$badge_unique()),
-       joined(spec$badge_order()), "")
-}
-if (any(vapply(spec$sources(), function(s) isTRUE(s$event), logical(1)))) {
-  line(spec$tie_path(), "tie", "tie", "", joined(spec$tie_unique()), joined(spec$tie_order()), "")
-}
-line("private/officer.parquet", "officer", "officer", "", joined(spec$officer_unique()),
-     joined(spec$officer_order()), "")
 """
 
 

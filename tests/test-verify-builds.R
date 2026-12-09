@@ -30,13 +30,10 @@ award <- spec$get("award")      # unique key, no event stage
 assignment <- spec$get("assignment")
 beat <- spec$get("beat")
 
-uid <- function(i) sprintf("%016x", i)
-aid <- function(i) sprintf("%024x", i)
-naive <- function(x) as.POSIXct(x, tz = "UTC")
 frame <- function(columns) {
   times <- names(columns)[vapply(columns, inherits, logical(1), "POSIXct")]
   out <- pl$DataFrame(!!!columns)
-  if (length(times)) out <- out$with_columns(pl$col(times)$dt$replace_time_zone(NULL))
+  if (length(times)) out <- naive(out, times)
   out
 }
 with_id <- function(source, id, columns) frame(c(setNames(list(id), source$id), columns))
@@ -52,7 +49,7 @@ linked <- function(status, uids, aids) {
 # Values that must never appear in the output.
 secrets <- c("ZEBRAFINCH", "QUOKKA", "NARWHAL", "PANGOLIN", "AXOLOTL", "OKAPI", "SEVEN GECKO",
              "CARD-0001", "CARD-0006", "REPORT-0001", "ARREST-0001", "AWARD-0001", "district-x1", "district-x2",
-             "STAR-0001", "STAR-0002", uid(1:9), uid(41), aid(1:6))
+             "STAR-0001", "STAR-0002", id16(1:9), id16(41), id24(1:6))
 
 # OLD: every table below. NEW: the same, with `change = TRUE`:
 # - contact: one row loses its AID, one gains a UID and an AID, one changes
@@ -66,21 +63,21 @@ secrets <- c("ZEBRAFINCH", "QUOKKA", "NARWHAL", "PANGOLIN", "AXOLOTL", "OKAPI", 
 tables <- function(change = FALSE) {
   status <- c("matched_strict", "matched_loose", "unresolved_uid", "no_eligible_assignment",
               "matched_strict", "no_eligible_assignment")
-  uids <- c(uid(1), uid(2), NA, uid(1), uid(3), uid(2))
-  aids <- c(aid(1), aid(2), NA, NA, aid(3), NA)
+  uids <- c(id16(1), id16(2), NA, id16(1), id16(3), id16(2))
+  aids <- c(id24(1), id24(2), NA, NA, id24(3), NA)
   ids <- sprintf("CARD-%04d", 1:6)
   role <- c("a", "b", "a", "a", "a", "a")
   district <- c(rep("district-x1", 6))
   if (change) {
     status[2:3] <- c("no_eligible_assignment", "matched_strict")
-    uids[3] <- uid(4)
-    aids[2:3] <- c(NA, aid(4))
+    uids[3] <- id16(4)
+    aids[2:3] <- c(NA, id24(4))
     district[5] <- "district-x2"
     ids[6] <- "CARD-0007"
     status[6] <- "unresolved_uid"
     uids[6] <- NA
   }
-  times <- naive("2020-01-01 09:00:00") + 3600 * (1:6)
+  times <- at("2020-01-01 09:00:00") + 3600 * (1:6)
   contact_event <- with_id(contact, ids, c(list(role = role, dt = times, district = district),
                                             linked(status, uids, aids)))
   contact_raw <- with_id(contact, sprintf("CARD-%04d", 1:6), list(
@@ -92,16 +89,16 @@ tables <- function(change = FALSE) {
   rows <- if (change) 2:3 else 1:3
   star <- if (change) c(NA, NA, "STAR-0001") else c("STAR-0001", "STAR-0002", "STAR-0001")
   force_event <- with_id(force, c("REPORT-0001", "REPORT-0001", "REPORT-0002")[rows], c(
-    list(role = "r", star = star[rows], dt = naive("2020-02-01 10:00:00") + c(0, 0, 60)[rows]),
-    lapply(linked(rep("matched_strict", 3), rep(uid(1), 3), rep(aid(1), 3)), function(x) x[rows])
+    list(role = "r", star = star[rows], dt = at("2020-02-01 10:00:00") + c(0, 0, 60)[rows]),
+    lapply(linked(rep("matched_strict", 3), rep(id16(1), 3), rep(id24(1), 3)), function(x) x[rows])
   ))
 
-  shift <- frame(list(uid = c(uid(1), uid(2), NA), aid = c(aid(1), aid(2), NA),
-                      dt_start = naive("2020-01-01 08:00:00") + c(0, 0, 86400),
+  shift <- frame(list(uid = c(id16(1), id16(2), NA), aid = c(id24(1), id24(2), NA),
+                      dt_start = at("2020-01-01 08:00:00") + c(0, 0, 86400),
                       unit = if (change) c("001", "003", "004") else c("001", "002", "003")))
 
   award_frame <- with_id(award, c("AWARD-0001", "AWARD-0002"), list(
-    uid = c(uid(1), uid(2)), award_type = c("honorable_mention", "commendation"),
+    uid = c(id16(1), id16(2)), award_type = c("honorable_mention", "commendation"),
     points = if (change) c(1, 2) else c(1L, 2L)
   ))
   if (change) award_frame <- award_frame$with_columns(pl$lit(TRUE)$alias("ceremony"))
@@ -111,7 +108,7 @@ tables <- function(change = FALSE) {
     first_name = first, middle_initial = c(NA, NA, "X", NA, NA, NA),
     last_name = c("ONE", "TWO", "THREE", "FOUR", "FIVE", "SEVEN"),
     appointed = as.Date("2000-01-01") + 0:5, yob = 1970L + 0:5,
-    uid = c(uid(1), uid(2), NA, uid(5), uid(6), NA),
+    uid = c(id16(1), id16(2), NA, id16(5), id16(6), NA),
     uid_reason = c("officer_profile", "officer_profile", "conflicting_middle_initial",
                    "clear_employee", "officer_profile", "SEVEN GECKO"),
     uid_status = c("resolved", "resolved", "ambiguous", "resolved", "resolved", "ambiguous")
@@ -119,7 +116,7 @@ tables <- function(change = FALSE) {
   if (change) {
     officer <- officer$with_columns(
       pl$Series("first_name", replace(first, 5, "OKAPI")),
-      pl$Series("uid", c(uid(1), NA, uid(7), uid(8), uid(9), NA)),
+      pl$Series("uid", c(id16(1), NA, id16(7), id16(8), id16(9), NA)),
       pl$Series("uid_reason", c("officer_profile", "multiple_birth_years", "middle_initial_variant",
                                 "clear_employee", "officer_profile", "SEVEN GECKO")),
       pl$Series("uid_status", c("resolved", "ambiguous", "resolved", "resolved", "resolved",
@@ -136,12 +133,7 @@ tables <- function(change = FALSE) {
 }
 
 build <- function(frames, edit = function(frame, path) frame) {
-  root <- tempfile("cpad-diff-")
-  for (path in names(frames)) {
-    dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
-    edit(frames[[path]], path)$write_parquet(file.path(root, path))
-  }
-  root
+  write_tree(frames, tempfile("cpad-diff-"), edit)
 }
 
 release_diff <- function(old, new, ...) {
@@ -339,7 +331,7 @@ test_that("a lost AID is counted when every changed row lost it", {
   old <- build(tables())
   new <- build(tables(), function(frame, path) {
     if (!identical(path, spec$stage_path(contact, "event"))) return(frame)
-    frame$with_columns(pl$Series("aid", c(NA, aid(2), NA, NA, aid(3), NA)))
+    frame$with_columns(pl$Series("aid", c(NA, id24(2), NA, NA, id24(3), NA)))
   })
   on.exit(unlink(c(old, new), recursive = TRUE))
   result <- release_diff(old, new, "--allow", contact$name)
@@ -407,9 +399,9 @@ test_that("a unique key with uid pairs only the rows with a uid", {
   arrests <- function(change = FALSE) {
     charge <- if (change) c("theft", "fraud", "battery") else c("assault", "assault", "battery")
     frame <- with_id(arrest, c("ARREST-0001", "ARREST-0001", "ARREST-0002"), c(
-      list(role = "r", charge = charge, dt = naive("2020-02-01 10:00:00") + c(0, 0, 60)),
-      linked(c("matched_strict", "unresolved_uid", "matched_strict"), c(uid(1), NA, uid(2)),
-             c(aid(1), NA, aid(2)))
+      list(role = "r", charge = charge, dt = at("2020-02-01 10:00:00") + c(0, 0, 60)),
+      linked(c("matched_strict", "unresolved_uid", "matched_strict"), c(id16(1), NA, id16(2)),
+             c(id24(1), NA, id24(2)))
     ))
     setNames(list(frame), spec$stage_path(arrest, "event"))
   }
@@ -432,7 +424,7 @@ test_that("a table only in NEW differs unless it is allowed", {
   skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
   old <- build(tables())
   added <- tables()
-  added[[spec$badge_path()]] <- frame(list(star = c("1", "2"), uid = c(uid(1), NA),
+  added[[spec$badge_path()]] <- frame(list(star = c("1", "2"), uid = c(id16(1), NA),
                                            dt_start = as.Date(c("2020-01-01", "2020-02-01"))))
   new <- build(added)
   on.exit(unlink(c(old, new), recursive = TRUE))

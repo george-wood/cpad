@@ -54,8 +54,8 @@ case "${1:-make}" in
     ;;
   visnetwork) expr='targets::tar_visnetwork()' ;;
   destroy)    expr='targets::tar_destroy()' ;;
-  identity-review) expr='options(box.path = getwd()); box::use(proc/identity); identity$review()' ;;
-  identity-apply)  expr='options(box.path = getwd()); box::use(proc/identity); identity$apply_merges()' ;;
+  identity-review) expr='options(box.path = getwd()); box::use(proc/identity_review); identity_review$review()' ;;
+  identity-apply)  expr='options(box.path = getwd()); box::use(proc/identity_review); identity_review$apply_merges()' ;;
   *)          expr="targets::$1" ;;
 esac
 

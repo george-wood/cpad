@@ -19,24 +19,17 @@ sources <- list(
 )
 removed <- list(contact = c(source = 4, raw = 0, variants = 0, keyed = 0, keyed_variants = 0))
 
-uid <- function(i) sprintf("%016x", i)
-aid24 <- function(i) sprintf("%024x", i)
-at <- function(x) as.POSIXct(x, tz = "UTC")
-naive <- function(frame, columns) {
-  frame$with_columns(pl$col(columns)$dt$replace_time_zone(NULL))
-}
-
 tables <- function() {
   shift_start <- at(c("2020-01-01 08:00:00", "2020-01-01 08:00:00", "2020-01-01 20:00:00", "2020-01-01 08:00:00"))
   shift_end <- at(c("2020-01-01 16:00:00", "2020-01-01 16:00:00", "2020-01-02 04:00:00", "2020-01-01 16:00:00"))
   keyed_assignment <- naive(pl$DataFrame(
-    assignment_row_id = aid24(101:104),
+    assignment_row_id = id24(101:104),
     star = c("1", "2", "3", "4"),
     dt_start = shift_start, dt_end = shift_end,
-    uid = c(uid(1), uid(1), uid(2), NA),
+    uid = c(id16(1), id16(1), id16(2), NA),
     uid_status = c("resolved", "resolved", "resolved", "unmatched"),
     uid_reason = c("officer_profile", "officer_profile", "officer_profile", "no_officer_candidate"),
-    aid = c(aid24(1), aid24(1), aid24(2), NA),
+    aid = c(id24(1), id24(1), id24(2), NA),
     present_for_duty = c(TRUE, TRUE, TRUE, TRUE)
   ), c("dt_start", "dt_end"))
   event_times <- at(c("2020-01-01 09:00:00", "2020-01-02 06:30:00", "2020-01-01 10:00:00", "2020-03-01 12:00:00"))
@@ -45,7 +38,7 @@ tables <- function() {
     dt = event_times, last_name = c("ONE", "TWO", "NONE", "ONE")
   ), "dt")
   keyed_contact <- raw_contact$drop("last_name")$with_columns(
-    pl$Series("uid", c(uid(1), uid(2), NA, uid(1))),
+    pl$Series("uid", c(id16(1), id16(2), NA, id16(1))),
     pl$Series("uid_status", c("resolved", "resolved", "unmatched", "resolved")),
     pl$Series("uid_reason", c("officer_profile", "officer_profile", "no_officer_candidate", "officer_profile"))
   )
@@ -55,7 +48,7 @@ tables <- function() {
       last_name = c("ONE", "TWO", "THREE", "THREE"),
       appointed = as.Date(c("2000-01-01", "2001-01-01", "2002-01-01", "2002-01-01")),
       yob = c(1970L, 1971L, NA, NA),
-      uid = c(uid(1), uid(2), uid(3), NA),
+      uid = c(id16(1), id16(2), id16(3), NA),
       uid_reason = c("officer_profile", "officer_profile", "officer_profile", "conflicting_middle_initial"),
       uid_status = c("resolved", "resolved", "resolved", "ambiguous"),
       # One officer in assignment and contact, one only in contact, one in no
@@ -64,7 +57,7 @@ tables <- function() {
       uid_sources = list(c("assignment", "contact"), "contact", character(), "assignment")
     ),
     "db/stages/raw/assignment.parquet" = naive(pl$DataFrame(
-      assignment_row_id = aid24(101:104), last_name = c("ONE", "ONE", "TWO", "NONE"),
+      assignment_row_id = id24(101:104), last_name = c("ONE", "ONE", "TWO", "NONE"),
       star = c("1", "2", "3", "4"), dt_start = shift_start, dt_end = shift_end
     ), c("dt_start", "dt_end")),
     "db/stages/keyed/assignment.parquet" = keyed_assignment,
@@ -72,7 +65,7 @@ tables <- function() {
     "db/stages/raw/contact.parquet" = raw_contact,
     "db/stages/keyed/contact.parquet" = keyed_contact,
     "db/contact.parquet" = keyed_contact$with_columns(
-      pl$Series("aid", c(aid24(1), aid24(2), NA, NA)),
+      pl$Series("aid", c(id24(1), id24(2), NA, NA)),
       pl$Series("aid_candidate_count", c(1, 1, 0, 0)),
       pl$Series("aid_match_status", c("matched_strict", "matched_loose", "unresolved_uid",
                                       "no_eligible_assignment"))
@@ -85,25 +78,13 @@ tables <- function() {
 # Write the database under a new root, applying `edits` (functions of a
 # DataFrame, named by path) first. Returns the root.
 fixture <- function(edits = list()) {
-  root <- tempfile("cpad-integrity-")
-  frames <- tables()
-  for (path in names(frames)) {
-    frame <- frames[[path]]
-    if (!is.null(edits[[path]])) frame <- edits[[path]](frame)
-    dir.create(dirname(file.path(root, path)), recursive = TRUE, showWarnings = FALSE)
-    frame$write_parquet(file.path(root, path))
-  }
-  root
+  write_tree(tables(), tempfile("cpad-integrity-"), function(frame, path) {
+    if (is.null(edits[[path]])) frame else edits[[path]](frame)
+  })
 }
 
 run <- function(root, specs = sources, counts = removed) {
   integrity$check(specs, root = root, removed = counts)
-}
-
-failures <- function(result) {
-  checks <- result$checks
-  bad <- is.na(checks$failed) | checks$failed != 0
-  paste(checks$table[bad], checks$check[bad], sep = ": ")
 }
 
 set_value <- function(column, row, value) {
@@ -214,7 +195,7 @@ test_that("uid_sources must be the union of the source names over the aliases of
   # An officer that no source supports has an empty list.
   expect_failures(setNames(list(set_sources(3L, "derived", "contact")), path), union_rule)
   # Two aliases of one officer: the union covers both, without the label.
-  two <- function(frame) set_sources(3L, "derived", character())(set_value("uid", 3L, uid(2))(frame))
+  two <- function(frame) set_sources(3L, "derived", character())(set_value("uid", 3L, id16(2))(frame))
   expect_failures(setNames(list(two), path), union_rule)
   root <- fixture(setNames(list(function(frame) set_sources(3L, "derived", "contact")(two(frame))), path))
   on.exit(unlink(root, recursive = TRUE))
@@ -244,16 +225,16 @@ test_that("events at the window and strict edges link; one microsecond beyond do
   }
   start <- 1577865600 * 1e6
   end <- start + 8 * 3600 * 1e6
-  us(pl$DataFrame(aid = aid24(1), uid = uid(1), dt_start = start, dt_end = end,
+  us(pl$DataFrame(aid = id24(1), uid = id16(1), dt_start = start, dt_end = end,
                   present_for_duty = TRUE), c("dt_start", "dt_end"))$write_parquet(shifts)
   edges <- c(
     start - window[["before"]], start - window[["before"]] - 1,
     end + window[["strict"]], end + window[["strict"]] + 1,
     end + window[["after"]], end + window[["after"]] + 1
   )
-  us(pl$DataFrame(id = seq_along(edges), uid = uid(1), dt = edges), "dt")$write_parquet(events)
+  us(pl$DataFrame(id = seq_along(edges), uid = id16(1), dt = edges), "dt")$write_parquet(events)
   linked <- as.data.frame(aid$join_asof(events, assignment_path = shifts)$sort("id")$collect())
-  expect_identical(linked$aid, aid24(1)[c(1, NA, 1, 1, 1, NA)])
+  expect_identical(linked$aid, id24(1)[c(1, NA, 1, 1, 1, NA)])
   expect_identical(linked$aid_match_status,
                    unname(statuses[c("strict", "no_shift", "strict", "loose", "loose", "no_shift")]))
 })
@@ -272,7 +253,7 @@ test_that("no_assignment_records marks exactly the events of officers without an
   # Officer 1 has an eligible shift, so its event has assignment records.
   expect_failures(setNames(list(no_records), path), records_check)
   # Officer 3 has no shift, so its event is never no_eligible_assignment.
-  officer_3 <- set_value("uid", 4L, uid(3))
+  officer_3 <- set_value("uid", 4L, id16(3))
   expect_failures(setNames(list(officer_3), path), c(records_check, nearby_check))
   root <- fixture(setNames(list(function(frame) no_records(officer_3(frame))), path))
   on.exit(unlink(root, recursive = TRUE))
@@ -309,7 +290,7 @@ test_that("a malformed uid fails its format check", {
 
 test_that("a uid missing from the officer lookup fails the officer link", {
   expect_failures(
-    list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, uid(9))),
+    list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, id16(9))),
     "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup"
   )
 })
@@ -325,7 +306,7 @@ test_that("a repeated AID in the shift stage fails uniqueness and the row count"
 test_that("an event AID without a shift fails the event link", {
   expect_failures(
     list("db/contact.parquet" = function(frame) {
-      set_value("aid_match_status", 4L, "matched_strict")(set_value("aid", 4L, aid24(9))(frame))
+      set_value("aid_match_status", 4L, "matched_strict")(set_value("aid", 4L, id24(9))(frame))
     }),
     "db/contact.parquet: every non-null `aid` is a shift in db/assignment.parquet"
   )
@@ -333,7 +314,7 @@ test_that("an event AID without a shift fails the event link", {
 
 test_that("an event linked to another officer's shift fails", {
   expect_failures(
-    list("db/contact.parquet" = set_value("uid", 2L, uid(1))),
+    list("db/contact.parquet" = set_value("uid", 2L, id16(1))),
     "db/contact.parquet: the linked shift has the event's `uid`"
   )
 })
@@ -502,16 +483,16 @@ test_that("the manifest lists raw inputs and outputs sorted by path with digests
 march <- function(time) at(paste("2020-03-01", time))
 tied_shifts <- function() {
   naive(pl$DataFrame(
-    assignment_row_id = aid24(105:106), star = c("5", "6"),
+    assignment_row_id = id24(105:106), star = c("5", "6"),
     dt_start = march("08:00:00"), dt_end = march("16:00:00"),
-    uid = uid(1), uid_status = "resolved", uid_reason = "officer_profile",
-    aid = aid24(3:4), present_for_duty = TRUE
+    uid = id16(1), uid_status = "resolved", uid_reason = "officer_profile",
+    aid = id24(3:4), present_for_duty = TRUE
   ), c("dt_start", "dt_end"))
 }
-candidates <- function(aids, uids = uid(1), dt = march("12:00:00")) {
+candidates <- function(aids, uids = id16(1), dt = march("12:00:00")) {
   function(frame) naive(pl$DataFrame(uid = uids, dt = dt, aid = aids), "dt")
 }
-tied <- function(tie = candidates(aid24(3:4))) {
+tied <- function(tie = candidates(id24(3:4))) {
   added <- function(extra) function(frame) pl$concat(frame, extra$select(!!!names(frame)))
   list(
     "db/stages/raw/assignment.parquet" = added(tied_shifts()$with_columns(pl$lit("ONE")$alias("last_name"))),
@@ -541,21 +522,21 @@ test_that("the tied candidates of each tied event pass, and each tie check fails
   expect_equal(result$facts$rows[result$facts$table == "db/tie.parquet"], 2)
 
   # A missing candidate, or a candidate count that the table does not match.
-  expect_failures(tied(candidates(aid24(3))), tie_count)
+  expect_failures(tied(candidates(id24(3))), tie_count)
   wrong <- tied()
   wrong[["db/contact.parquet"]] <- function(frame) set_value("aid_candidate_count", 4L, 3)(tied()[["db/contact.parquet"]](frame))
   expect_failures(wrong, tie_count)
   # A pair whose events are not tied: the second contact row links to its shift.
-  expect_failures(tied(candidates(aid24(c(3, 4, 2)), uid(c(1, 1, 2)),
+  expect_failures(tied(candidates(id24(c(3, 4, 2)), id16(c(1, 1, 2)),
                                   c(march("12:00:00"), march("12:00:00"), at("2020-01-02 06:30:00")))),
                   tie_pair)
   # Another officer's shift, and a shift of the officer far from the event.
-  expect_failures(tied(candidates(aid24(c(3, 2)))), tie_shift)
-  expect_failures(tied(candidates(aid24(c(3, 1)))), tie_shift)
+  expect_failures(tied(candidates(id24(c(3, 2)))), tie_shift)
+  expect_failures(tied(candidates(id24(c(3, 1)))), tie_shift)
   # A repeated candidate, and a null one.
-  expect_failures(tied(candidates(aid24(c(3, 4, 4)))),
+  expect_failures(tied(candidates(id24(c(3, 4, 4)))),
                   c("db/tie.parquet: unique key (uid, dt, aid) holds", tie_count))
-  expect_failures(tied(candidates(c(aid24(3), NA))),
+  expect_failures(tied(candidates(c(id24(3), NA))),
                   c("db/tie.parquet: `uid`, `dt` and `aid` are never null",
                     "db/tie.parquet: `aid` is null exactly when `uid` is null", tie_shift))
 })
