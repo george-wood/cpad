@@ -14,6 +14,19 @@ key <- function() {
 name_date <- c("first_name", "last_name", "appointed")
 profile <- c(name_date, "yob")
 
+# Names that a source prints in place of an officer's name, as `normalize()`
+# leaves them, one per line. An alias with one identifies no officer, so it
+# gets no UID (`placeholder_name`).
+placeholders <- list(
+  c(first_name = "POLICE", last_name = "OFFICER") # roster p058155
+)
+
+# Whether each normalized alias of `rows` has a placeholder name.
+has_placeholder_name <- function(rows) {
+  declared <- as.data.frame(do.call(rbind, placeholders))
+  tuple(rows, names(declared)) %in% tuple(declared, names(declared))
+}
+
 normalize_text <- function(column, middle = FALSE) {
   value <- column$cast(pl$String)$str$strip_chars()$str$to_uppercase()
   if (middle) value <- value$str$strip_chars_end(".")$str$strip_chars()
@@ -177,6 +190,15 @@ registry_evidence <- function(path) {
       any(!grepl(paste0("^[0-9a-f]{", uid_chars, "}$"), rows$uid))) {
     stop("The officer UID registry requires names, a full appointment date and a valid UID.")
   }
+  # A placeholder identifies no officer, so binding it to a UID is meaningless.
+  placeholder <- has_placeholder_name(rows)
+  if (any(placeholder)) {
+    stop(sprintf(paste("The officer UID registry binds the placeholder name %s, which identifies no",
+                       "officer, to a UID. Remove its rows."),
+                 paste(unique(paste(rows$first_name[placeholder], rows$last_name[placeholder])),
+                       collapse = ", ")),
+         call. = FALSE)
+  }
   rows
 }
 
@@ -215,7 +237,8 @@ status <- function(rows, uid, reason) {
   rows$uid_reason <- rep_len(reason, nrow(rows))
   rows$uid_status <- ifelse(
     !is.na(rows$uid), "resolved",
-    ifelse(rows$uid_reason %in% c("missing_birth_year", "incomplete_officer_key"), "unmatched", "ambiguous")
+    ifelse(rows$uid_reason %in% c("missing_birth_year", "incomplete_officer_key", "placeholder_name"),
+           "unmatched", "ambiguous")
   )
   rows
 }
@@ -418,7 +441,8 @@ resolve_no_year <- function(rows, candidates, registry) {
 
 # The aliases of the sources at `paths` and the evidence. `observed` holds
 # the distinct aliases, `incomplete` marks those without a complete name and
-# appointment date, and `active` holds the others with the registry aliases.
+# appointment date, `placeholder` those with a placeholder name, and `active`
+# holds the others with the registry aliases.
 # The CLEAR and supplemental rows keep the complete profiles with an employee
 # number or a supplemental UID, and CLEAR only the names and appointment
 # dates of active aliases.
@@ -426,14 +450,16 @@ gather_evidence <- function(paths, clear_path, supplemental_path, registry_path)
   occurrences <- collect_key(paths)
   observed <- unique(occurrences[key()])
   incomplete <- !stats::complete.cases(observed[name_date])
+  placeholder <- has_placeholder_name(observed)
   clear <- clear_evidence(clear_path)
   clear <- complete_profiles(clear[!is.na(clear$employee), , drop = FALSE])
   supplemental <- supplemental_evidence(supplemental_path)
   supplemental <- complete_profiles(supplemental[!is.na(supplemental$supplemental), , drop = FALSE])
   registry <- registry_evidence(registry_path)
-  active <- unique(rbind(observed[!incomplete, ], registry[key()]))
+  active <- unique(rbind(observed[!incomplete & !placeholder, ], registry[key()]))
   clear <- clear[tuple(clear, name_date) %in% tuple(active, name_date), , drop = FALSE]
-  list(occurrences = occurrences, observed = observed, incomplete = incomplete, clear = clear,
+  list(occurrences = occurrences, observed = observed, incomplete = incomplete,
+       placeholder = placeholder, clear = clear,
        supplemental = supplemental, registry = registry, active = active)
 }
 
@@ -483,13 +509,17 @@ resolve_dated <- function(evidence, hash) {
   list(matched = do.call(rbind, c(list(matched), parts)), clear = clear)
 }
 
-# The observed aliases without a complete name and appointment date,
-# unresolved, then the undated active aliases of each name and appointment
-# date, resolved through the dated aliases `matched` (`resolve_no_year()`),
-# as a list of frames.
+# The observed aliases with a placeholder name or without a complete name and
+# appointment date, unresolved, then the undated active aliases of each name
+# and appointment date, resolved through the dated aliases `matched`
+# (`resolve_no_year()`), as a list of frames. A placeholder name takes
+# precedence over an incomplete key.
 resolve_undated <- function(evidence, matched) {
   registry <- evidence$registry
-  unresolved <- status(evidence$observed[evidence$incomplete, ], NA_character_, "incomplete_officer_key")
+  excluded <- evidence$incomplete | evidence$placeholder
+  reason <- rep("incomplete_officer_key", sum(excluded))
+  reason[evidence$placeholder[excluded]] <- "placeholder_name"
+  unresolved <- status(evidence$observed[excluded, ], NA_character_, reason)
   undated <- evidence$active[is.na(evidence$active$yob), ]
   undated_groups <- group_rows(undated, name_date)
   undated_registry <- registry[is.na(registry$yob), , drop = FALSE]
@@ -525,6 +555,8 @@ assemble_lookup <- function(rows, occurrences, clear, registry) {
 #' Generate a private officer lookup from staged aliases and explicit evidence.
 #' The key file must remain fixed across builds. The registry is a read-only
 #' input that can preserve an issued UID for a reviewed corrected alias.
+#' An alias with a placeholder name (`placeholders`) has no UID, with reason
+#' `placeholder_name`, and a registry row with one stops the lookup.
 #'
 #' `paths` are the raw stages of the sources, named by source, and each has
 #' every column of `key()`. `sources` lists the sources in which each alias

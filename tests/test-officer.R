@@ -355,3 +355,88 @@ test_that("the lookup with its source lists is written identically from any path
   expect_identical(lapply(written$uid_sources, as.character),
                    rep(list(c("arrest", "stop")), 4))
 })
+
+# Aliases with the placeholder name of roster p058155, before normalizing.
+placeholder <- function(middle, birth, date = "2000-06-01") {
+  transform(officers("Police", middle, birth, date), last_name = " officer ")
+}
+
+test_that("an alias with a placeholder name gets no UID and changes no other alias", {
+  f <- fixture()
+  # CLEAR has an observed placeholder alias and another one.
+  utils::write.csv(data.frame(
+    FIRST_NAME = "Police", MIDDLE_NAME = c("A", "Z"), LAST_NAME = "Officer",
+    APPOINTED_DATE = "2000-06-01", BIRTH_YEAR = 1960, EMPLOYEE_NO = c("9", "10")
+  ), f$clear, row.names = FALSE)
+  real <- officers("REAL", c("C", NA), c(1960, NA))
+  write_officer_parquet(real, f$stage)
+  alone <- collect_lookup(f, c(roster = f$stage), clear_path = f$clear)
+  # Two placeholder aliases share the real officer's appointment date and
+  # birth year but have different middle initials. An undated one would
+  # otherwise join them, and one has no appointment date.
+  staged <- rbind(real, placeholder(c("A", "B", "A"), c(1960, 1960, NA)), placeholder(NA, 1960, NA))
+  write_officer_parquet(staged, f$stage)
+  map <- collect_lookup(f, c(roster = f$stage), clear_path = f$clear)
+
+  # The CLEAR rows add no alias.
+  named <- map$first_name == "POLICE" & map$last_name == "OFFICER"
+  expect_equal(sum(named), 4L)
+  stand_in <- map[named, ]
+  expect_true(all(is.na(stand_in$uid)))
+  expect_true(all(stand_in$uid_status == "unmatched" & stand_in$uid_reason == "placeholder_name"))
+  # Each alias is its own row, and none is derived without a middle initial.
+  expect_equal(sum(!is.na(stand_in$yob) & !is.na(stand_in$appointed)), 2L)
+  expect_true(all(!is.na(stand_in$middle_initial) | is.na(stand_in$appointed)))
+  expect_identical(lapply(stand_in$sources, as.character), rep(list("roster"), 4))
+  expect_identical(lapply(stand_in$uid_sources, as.character), rep(list("roster"), 4))
+  # A placeholder name takes precedence over an incomplete key.
+  expect_equal(stand_in$uid_reason[is.na(stand_in$appointed)], "placeholder_name")
+
+  # The real officer's aliases are those of a lookup without the placeholders.
+  kept <- map[!named, ]
+  row.names(kept) <- row.names(alone) <- NULL
+  expect_equal(kept, alone)
+})
+
+test_that("a registry row with a placeholder name stops the lookup", {
+  f <- fixture()
+  write_officer_parquet(rbind(officers("REAL", "C", 1960), placeholder("A", 1960)), f$stage)
+  utils::write.csv(transform(placeholder("A", 1960), uid = "00000000000000aa"), f$registry,
+                   row.names = FALSE)
+  expect_error(collect_lookup(f, registry_path = f$registry),
+               "registry binds the placeholder name POLICE OFFICER")
+})
+
+test_that("an event row keyed on a placeholder alias is unmatched, and its star and date can resolve it", {
+  f <- fixture()
+  # A real officer whose last name is the placeholder's, so the star + date
+  # rule can keep it as a holder, and one with another last name.
+  staged <- rbind(
+    placeholder(c("A", "B"), 1960), transform(officers("ALEX", "D", 1970), last_name = "OFFICER"),
+    officers("REAL", "C", 1960)
+  )
+  write_officer_parquet(staged, f$stage)
+  officer$generate_key(c(roster = f$stage), uid_key_path = f$key)$collect()$write_parquet(f$lookup)
+  map <- as.data.frame(pl$read_parquet(f$lookup))
+  holder <- map$uid[map$first_name %in% "ALEX" & map$middle_initial %in% "D"]
+  other <- map$uid[map$first_name %in% "REAL" & map$middle_initial %in% "C"]
+  history <- file.path(dirname(f$lookup), "badge.parquet")
+  badge_rows(list(list("500", holder, "2010-01-01", "2010-12-31"),
+                  list("600", other, "2010-01-01", "2010-12-31")))$write_parquet(history)
+
+  # Rows keyed on one placeholder alias: without a star, with the holder's
+  # star, and with a star held by an officer of another last name.
+  events <- transform(placeholder(rep("a.", 3), 1960), row = 1:3, star = c(NA, "500", "600"),
+                      date = as.Date("2010-05-01"))
+  write_officer_parquet(events, f$other)
+  plain <- as.data.frame(uid$join(f$other, officer_path = f$lookup)$sort("row")$collect())
+  expect_true(all(is.na(plain$uid)))
+  expect_equal(plain$uid_status, rep("unmatched", 3))
+  expect_equal(plain$uid_reason, rep("placeholder_name", 3))
+
+  badged <- as.data.frame(uid$join(f$other, officer_path = f$lookup, badge_path = history,
+                                   badge_dates = "date")$sort("row")$collect())
+  expect_equal(badged$uid, c(NA, holder, NA))
+  expect_equal(badged$uid_status, c("unmatched", "resolved", "unmatched"))
+  expect_equal(badged$uid_reason, c("placeholder_name", "badge_date", "placeholder_name"))
+})

@@ -240,15 +240,15 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/badge.parquet | observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows resolved by name with a star and a date | 31,646 | 0 |
 | db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 311,313 | 0 |
 | db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,979 | 0 |
-| private/officer.parquet | `uid` is null or 16 lowercase hex characters | 77,953 | 0 |
-| private/officer.parquet | `uid_status` is never null | 77,953 | 0 |
-| private/officer.parquet | `uid_reason` is never null | 77,953 | 0 |
-| private/officer.parquet | `uid` is non-null exactly when `uid_status` is resolved | 77,953 | 0 |
-| private/officer.parquet | unique key (first_name, middle_initial, last_name, appointed, yob) holds | 77,953 | 0 |
-| private/officer.parquet | `sources` lists at least one source, or else only labels | 77,953 | 0 |
-| private/officer.parquet | `sources` names only sources in `proc/spec.R` and the labels `clear`, `derived` and `registry`, sorted and each once | 77,953 | 0 |
-| private/officer.parquet | `uid_sources` names only sources in `proc/spec.R`, sorted and each once | 77,953 | 0 |
-| private/officer.parquet | `uid_sources` is the union of the source names in `sources` over the aliases with the row's `uid`, or in the row's `sources` when `uid` is null | 77,953 | 0 |
+| private/officer.parquet | `uid` is null or 16 lowercase hex characters | 77,946 | 0 |
+| private/officer.parquet | `uid_status` is never null | 77,946 | 0 |
+| private/officer.parquet | `uid_reason` is never null | 77,946 | 0 |
+| private/officer.parquet | `uid` is non-null exactly when `uid_status` is resolved | 77,946 | 0 |
+| private/officer.parquet | unique key (first_name, middle_initial, last_name, appointed, yob) holds | 77,946 | 0 |
+| private/officer.parquet | `sources` lists at least one source, or else only labels | 77,946 | 0 |
+| private/officer.parquet | `sources` names only sources in `proc/spec.R` and the labels `clear`, `derived` and `registry`, sorted and each once | 77,946 | 0 |
+| private/officer.parquet | `uid_sources` names only sources in `proc/spec.R`, sorted and each once | 77,946 | 0 |
+| private/officer.parquet | `uid_sources` is the union of the source names in `sources` over the aliases with the row's `uid`, or in the row's `sources` when `uid` is null | 77,946 | 0 |
 
 ## Tables
 
@@ -292,7 +292,7 @@ the copies agree and is `officer_aliases` where they differ.
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
 | db/tie.parquet | 13,855 | — | 0 | 0 | 0 | — | — |
 | db/badge.parquet | 83,296 | — | 17 | — | 0 | — | — |
-| private/officer.parquet | 77,953 | — | 159 | — | 0 | — | — |
+| private/officer.parquet | 77,946 | — | 691 | — | 0 | — | — |
 
 ## Officer sources
 
@@ -305,20 +305,20 @@ distinct `uid` values, and their supporting sources are the sources in `uid_sour
 
 | fact | count |
 |---|---:|
-| officers (distinct `uid`) | 36,446 |
+| officers (distinct `uid`) | 35,920 |
 | officers with 0 supporting sources | 1 |
-| officers with 1 supporting source | 17,552 |
+| officers with 1 supporting source | 17,026 |
 | officers with 2 supporting sources | 1,879 |
 | officers with 3 supporting sources | 1,848 |
 | officers with 4 supporting sources | 3,331 |
 | officers with 5 supporting sources | 4,724 |
 | officers with 6 supporting sources | 6,938 |
 | officers with 7 supporting sources | 173 |
-| officers in `assignment` or `roster` | 35,510 |
+| officers in `assignment` or `roster` | 34,984 |
 | officers in neither `assignment` nor `roster`, only in other sources | 935 |
-| aliases | 77,953 |
+| aliases | 77,946 |
 | aliases in no source, labelled `clear` | 66 |
-| aliases in no source, labelled `derived` | 29,118 |
+| aliases in no source, labelled `derived` | 29,111 |
 | aliases in no source, labelled `registry` | 1 |
 
 ## Several rows per event
