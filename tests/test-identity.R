@@ -63,7 +63,8 @@ force_rows <- function(...) {
 # over on one day; u7/u8 differ in first name and share a force report;
 # u9/u10 agree on nothing and share two; u11/u12 differ in birth year and
 # share a star and a report; u13/u14 agree on everything; u15/u16 lack a birth
-# year, which never matches. A holder without a UID overlaps u1.
+# year, which never matches. A holder without a UID overlaps u1. u3/u4 and
+# u13/u14 also share a name and birth year on one alias each.
 officers <- function() {
   rbind(
     alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1), "Q"), alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1)),
@@ -116,7 +117,7 @@ test_that("candidates come from shared stars of officers who agree on three fiel
   found <- found_in(project())
   expect_equal(found$uid_a, id16(c(1, 3, 7, 9, 11, 13)))
   expect_equal(found$uid_b, id16(c(2, 4, 8, 10, 12, 14)))
-  expect_equal(found$signal, c("star", "star", "force", "force", "star|force", "star"))
+  expect_equal(found$signal, c("star", "star|name", "force", "force", "star|force", "star|name"))
   expect_equal(found$differs, c("last_name", "appointed", "first_name", "several", "yob", "none"))
   expect_equal(found$fields_agree, c(3L, 3L, 3L, 0L, 3L, 4L))
   # Two stars; the longest overlap runs from 2010-06-01 to 2010-12-31.
@@ -136,11 +137,11 @@ test_that("candidates come from shared stars of officers who agree on three fiel
 
   n <- identity$tally(found)
   expect_equal(n$uids, 12L)
-  expect_equal(unname(n$pairs["total", ]), c(3, 2, 0, 1, 6))
-  expect_equal(unname(n$pairs["last_name", ]), c(1, 0, 0, 0, 1))
-  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 1, 1))
+  expect_equal(unname(n$pairs["total", ]), c(1, 2, 0, 0, 3, 6))
+  expect_equal(unname(n$pairs["last_name", ]), c(1, 0, 0, 0, 0, 1))
+  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 0, 1, 1))
   expect_equal(rownames(n$pairs), c(identity$differences, "total"))
-  expect_equal(colnames(n$pairs), c("star", "force", "activity", "combined", "total"))
+  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "combined", "total"))
 
   # A merged pair disappears: u2's aliases and stars now belong to u1.
   lookup <- officers()
@@ -202,25 +203,77 @@ late_project <- function() {
 
 test_that("the activity signal pairs a UID active before its appointment with one appointed by then", {
   found <- found_in(late_project())
-  expect_equal(found$uid_a, id16(c(21, 27, 33)))
-  expect_equal(found$uid_b, id16(c(22, 28, 34)))
+  expect_equal(found$uid_a, id16(c(21, 23, 25, 27, 29, 33)))
+  expect_equal(found$uid_b, id16(c(22, 24, 26, 28, 30, 34)))
   # u27 and u28 agree on each name field across two aliases, which is no
-  # activity signal, so only their report finds them.
-  expect_equal(found$signal, c("activity", "force", "force|activity"))
-  expect_equal(found$fields_agree, c(3L, 3L, 3L))
-  expect_equal(found$differs, rep("appointed", 3))
+  # activity or name signal, so only their report finds them. u23 was
+  # appointed after u24's first event, u26 starts on its appointment date,
+  # and u29 has no appointment date, so the activity signal finds none of
+  # them, and their names and birth years find them by name.
+  expect_equal(found$signal, c("activity", "name", "name", "force", "name", "force|activity"))
+  expect_equal(found$fields_agree, rep(3L, 6))
+  expect_equal(found$differs, rep("appointed", 6))
   # From u22's first shift on 2006-02-28 to its earliest appointment date,
   # 2010-01-01, and from u34's event on 2006-03-01.
-  expect_equal(found$activity_lead_days, c(1403L, 0L, 1402L))
-  expect_equal(found$force_reports, c(0L, 1L, 1L))
-  # u23 was appointed after u24's first event, u26 starts on its appointment
-  # date, and u29 has no appointment date.
-  expect_false(any(id16(c(23:26, 29:30)) %in% c(found$uid_a, found$uid_b)))
+  expect_equal(found$activity_lead_days, c(1403L, 0L, 0L, 0L, 0L, 1402L))
+  expect_equal(found$force_reports, c(0L, 0L, 0L, 1L, 0L, 1L))
 
   n <- identity$tally(found)
-  expect_equal(unname(n$pairs["appointed", ]), c(0, 1, 1, 1, 3))
-  expect_equal(unname(n$pairs["total", ]), c(0, 1, 1, 1, 3))
+  expect_equal(unname(n$pairs["appointed", ]), c(0, 1, 1, 3, 1, 6))
+  expect_equal(unname(n$pairs["total", ]), c(0, 1, 1, 3, 1, 6))
+  expect_equal(n$uids, 12L)
+})
+
+# Name: u41 and u42 share a name and birth year and differ in appointment
+# date, and u42 works only from after its own appointment. u43 and u44 agree
+# on first name, last name and birth year, but only across two aliases of
+# u44. u45 and u46 share a name, a birth year and a force report, and u47 and
+# u48 only a report.
+namesake_officers <- function() {
+  rbind(
+    alias("UNIFORM", "ALIKE", "2001-01-01", 1990, id16(41)),
+    alias("UNIFORM", "ALIKE", "2004-01-01", 1990, id16(42)),
+    alias("VICTOR", "CROSS", "2001-01-01", 1991, id16(43)),
+    alias("VICTOR", "APART", "2003-01-01", 1991, id16(44)),
+    alias("WHISKEY", "CROSS", "2003-01-01", 1991, id16(44)),
+    alias("XRAY", "SHARED", "2005-01-01", 1992, id16(45)), alias("XRAY", "SHARED", "2006-01-01", 1992, id16(46)),
+    alias("YANKEE", "NORTH", "2007-01-01", 1993, id16(47)), alias("ZULU", "SOUTH", "2007-01-01", 1993, id16(48))
+  )
+}
+
+namesake_project <- function(shifts = data.frame(uid = id16(c(41, 42)), date = c("2001-06-01", "2004-06-01"))) {
+  project(namesake_officers(), list(list("800", id16(41), "2001-01-01", "2001-12-31")),
+          force_rows(list("H1", id16(45)), list("H1", id16(46)), list("H2", id16(47)), list("H2", id16(48))),
+          shifts, data.frame(uid = character(), dt = character()))
+}
+
+test_that("the name signal finds the pairs of one name and birth year that the activity signal does not", {
+  found <- found_in(namesake_project())
+  expect_equal(found$uid_a, id16(c(41, 45, 47)))
+  expect_equal(found$uid_b, id16(c(42, 46, 48)))
+  expect_equal(found$signal, c("name", "force|name", "force"))
+  expect_equal(found$differs, c("appointed", "appointed", "several"))
+  expect_equal(found$fields_agree, c(3L, 3L, 2L))
+  expect_equal(found$activity_lead_days, c(0L, 0L, 0L))
+  expect_equal(found$force_reports, c(0L, 1L, 1L))
+  # u43 and u44 have no alias each with the same first name, last name and
+  # birth year.
+  expect_false(any(id16(c(43, 44)) %in% c(found$uid_a, found$uid_b)))
+
+  n <- identity$tally(found)
+  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "combined", "total"))
+  expect_equal(unname(n$pairs["appointed", ]), c(0, 0, 0, 1, 1, 2))
+  expect_equal(unname(n$pairs["total", ]), c(0, 1, 0, 1, 1, 3))
   expect_equal(n$uids, 6L)
+
+  # A shift of u42 on 2002-06-01, before its own appointment and after that
+  # of u41, is the activity evidence, and the activity signal alone finds the
+  # pair.
+  early <- data.frame(uid = id16(c(41, 42, 42)), date = c("2001-06-01", "2002-06-01", "2004-06-01"))
+  found <- found_in(namesake_project(early))
+  expect_equal(found$uid_a, id16(c(41, 45, 47)))
+  expect_equal(found$signal, c("activity", "force|name", "force"))
+  expect_equal(found$activity_lead_days, c(579L, 0L, 0L))
 })
 
 test_that("diagnostics count the candidates by differing field and signal", {
@@ -232,15 +285,15 @@ test_that("diagnostics count the candidates by differing field and signal", {
   lines <- readLines(out)
   start <- which(lines == "## Probable split identities")
   expect_equal(length(start), 1L)
-  header <- which(lines == "| differing field | star | force | activity | combined | total |")
+  header <- which(lines == "| differing field | star | force | activity | name | combined | total |")
   expect_equal(length(header), 1L)
   table <- lines[header + 1L + seq_along(c(identity$differences, "total"))]
   expect_equal(sub("^\\| ([^|]*) \\|.*", "\\1", table),
                c("`first_name`", "`last_name`", "`appointed`", "`yob`", "none", "several", "total"))
-  expect_true("| `last_name` | 1 | 0 | 0 | 0 | 1 |" %in% lines)
-  expect_true("| `yob` | 0 | 0 | 0 | 1 | 1 |" %in% lines)
-  expect_true("| none | 1 | 0 | 0 | 0 | 1 |" %in% lines)
-  expect_true("| total | 3 | 2 | 0 | 1 | 6 |" %in% lines)
+  expect_true("| `last_name` | 1 | 0 | 0 | 0 | 0 | 1 |" %in% lines)
+  expect_true("| `yob` | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
+  expect_true("| none | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
+  expect_true("| total | 1 | 2 | 0 | 0 | 3 | 6 |" %in% lines)
   expect_true("_UIDs in a candidate pair: 12._" %in% lines)
   # Counts only: no UID or name reaches the report.
   expect_false(any(grepl(paste(c(id16(1:16), "ALPHA", "OTHER"), collapse = "|"), lines)))
@@ -254,17 +307,18 @@ test_that("the review sheet counts the event rows of each side inside the other'
   root <- late_project()
   utils::capture.output(identity_review$review(root))
   rows <- read_csv(file.path(root, identity_review$files$sheet))
-  expect_equal(rows$uid_a, id16(c(21, 27, 33)))
-  expect_equal(rows$activity_lead_days, c("1403", "0", "1402"))
+  expect_equal(rows$uid_a, id16(c(21, 23, 25, 27, 29, 33)))
+  expect_equal(rows$activity_lead_days, c("1403", "0", "0", "0", "0", "1402"))
   # u21: the start of the long shift, inside both, inside the long one only,
   # but not inside u22's rows for days not worked, one with a null
   # `present_for_duty`. u27's report falls outside u28's shift, and u34 has no
-  # shift.
-  expect_equal(rows$events_a_in_shifts_b, c("3", "0", "0"))
+  # shift. u23, u25 and u29 have no event.
+  expect_equal(rows$events_a_in_shifts_b, c("3", "0", "0", "0", "0", "0"))
   # u22: the end of u21's shift, but not inside u21's row for a day not
-  # worked. u27 and u33 have no shift.
-  expect_equal(rows$events_b_in_shifts_a, c("1", "0", "0"))
-  expect_equal(rows$shared_shift_days, c("0", "0", "0"))
+  # worked. u23, u27 and u33 have no shift, and u26 and u30 no event.
+  expect_equal(rows$events_b_in_shifts_a, c("1", "0", "0", "0", "0", "0"))
+  # u29 and u30 both have a shift on 2006-03-01.
+  expect_equal(rows$shared_shift_days, c("0", "0", "0", "0", "1", "0"))
   expect_equal(rows$appointed_b[1], "2010-01-01|2011-01-01")
   columns <- names(rows)
   expect_equal(match(c("activity_lead_days", "events_a_in_shifts_b", "events_b_in_shifts_a"), columns),
@@ -338,10 +392,11 @@ test_that("a sheet written before the activity signal refreshes with the new col
   utils::capture.output(identity_review$review(root))
   fresh <- read_csv(sheet)
   added <- c("activity_lead_days", "events_a_in_shifts_b", "events_b_in_shifts_a")
-  # The sheet as the earlier version wrote it, without the new columns and
-  # with the star and force signals of u11 and u12 as `both`. The reviewer
-  # merges u2 into u1.
+  # The sheet as the earlier version wrote it, without the new columns or the
+  # name signal and with the star and force signals of u11 and u12 as `both`.
+  # The reviewer merges u2 into u1.
   old <- fresh[setdiff(names(fresh), added)]
+  old$signal <- sub("|name", "", old$signal, fixed = TRUE)
   old$signal[old$signal == "star|force"] <- "both"
   old$decision[1] <- "merge"
   old$keep[1] <- "a"
@@ -358,7 +413,7 @@ test_that("a sheet written before the activity signal refreshes with the new col
   utils::capture.output(identity_review$review(root))
   rows <- read_csv(sheet)
   expect_equal(names(rows), names(fresh))
-  expect_equal(rows$uid_a, id16(c(1, 3, 7, 9, 11, 13, 21, 27, 33)))
+  expect_equal(rows$uid_a, id16(c(1, 3, 7, 9, 11, 13, 21, 23, 25, 27, 29, 33)))
   expect_identical(rows[1:6, c("decision", "keep", "note")], old[c("decision", "keep", "note")])
   # The merged row keeps its evidence, is blank in the new columns and is
   # applied.
@@ -367,12 +422,44 @@ test_that("a sheet written before the activity signal refreshes with the new col
   expect_equal(unlist(rows[1, added], use.names = FALSE), rep("", 3))
   expect_equal(rows$applied[1], "TRUE")
   # The rows still candidates take the new evidence, `both` included.
-  expect_equal(rows$signal[2:6], c("star", "force", "force", "star|force", "star"))
+  expect_equal(rows$signal[2:6], c("star|name", "force", "force", "star|force", "star|name"))
   for (column in added) expect_equal(rows[[column]][2:6], rep("0", 5))
   # New candidates follow, undecided.
-  expect_equal(rows$signal[7:9], c("activity", "force", "force|activity"))
-  expect_equal(rows$activity_lead_days[7:9], c("1403", "0", "1402"))
-  expect_equal(rows$decision[7:9], rep("", 3))
+  expect_equal(rows$signal[7:12], c("activity", "name", "name", "force", "name", "force|activity"))
+  expect_equal(rows$activity_lead_days[7:12], c("1403", "0", "0", "0", "0", "1402"))
+  expect_equal(rows$decision[7:12], rep("", 6))
+})
+
+test_that("a sheet written before the name signal keeps its rows and gains the name candidates", {
+  root <- namesake_project()
+  sheet <- file.path(root, identity_review$files$sheet)
+  utils::capture.output(identity_review$review(root))
+  fresh <- read_csv(sheet)
+  expect_equal(fresh$uid_a, id16(c(41, 45, 47)))
+  # The sheet as the earlier version wrote it: without u41 and u42, and with
+  # the report of u45 and u46 as `force`. The reviewer finds both pairs of a
+  # report distinct.
+  old <- fresh[fresh$signal != "name", ]
+  row.names(old) <- NULL
+  old$signal <- sub("|name", "", old$signal, fixed = TRUE)
+  old$decision <- rep("distinct", 2)
+  old$note[2] <- "Two officers"
+  utils::write.csv(old, sheet, row.names = FALSE)
+
+  output <- utils::capture.output(identity_review$review(root))
+  expect_match(output, "3 candidate pairs \\(0 star, 1 force, 0 activity, 1 name, 1 combined\\)")
+  expect_match(output, "The sheet has 3 rows: 1 new, 0 no longer candidates")
+  expect_false(any(grepl(paste(c(id16(41:48), "UNIFORM", "XRAY", "YANKEE"), collapse = "|"), output)))
+  rows <- read_csv(sheet)
+  expect_equal(rows$uid_a, id16(c(45, 47, 41)))
+  # The existing rows keep what was typed. The row of u47 and u48 is as it
+  # was, and the report of u45 and u46 now has the name signal as well.
+  expect_identical(rows[2, ], old[2, ])
+  expect_identical(rows[1, c("decision", "keep", "note")], old[1, c("decision", "keep", "note")])
+  expect_equal(rows$signal[1], "force|name")
+  # The name candidate follows, undecided.
+  expect_equal(unlist(rows[3, c("signal", "differs", "decision", "note", "applied")], use.names = FALSE),
+               c("name", "appointed", "", "", "FALSE"))
 })
 
 test_that("unknown decisions and keep values are rejected by row, without names or UIDs", {

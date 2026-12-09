@@ -351,11 +351,12 @@ review <- function(root = ".") {
   wrote <- write_private(rows, path)
   n <- function(x) format(sum(x), big.mark = ",")
   pair <- paste(rows$uid_a, rows$uid_b)
-  cat(sprintf(paste("identity-review: %s candidate pairs (%s star, %s force, %s activity, %s combined).",
+  by_signal <- vapply(identity$signals, function(s) paste(n(found$signal == s), s), character(1))
+  cat(sprintf(paste("identity-review: %s candidate pairs (%s, %s combined).",
                     "The sheet has %s rows: %s new, %s no longer candidates, %s merge decisions (%s",
                     "applied) and %s distinct. %s\n"),
-              n(rep(1L, nrow(found))), n(found$signal == "star"), n(found$signal == "force"),
-              n(found$signal == "activity"), n(!found$signal %in% identity$signals), n(rep(1L, nrow(rows))),
+              n(rep(1L, nrow(found))), paste(by_signal, collapse = ", "),
+              n(!found$signal %in% identity$signals), n(rep(1L, nrow(rows))),
               n(!pair %in% paste(old$uid_a, old$uid_b)), n(!pair %in% paste(found$uid_a, found$uid_b)),
               n(rows$decision == "merge"), n(rows$applied == "TRUE"), n(rows$decision == "distinct"),
               if (wrote) paste0("Wrote ", path, ".") else paste(path, "is unchanged.")))
