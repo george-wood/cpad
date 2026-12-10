@@ -57,7 +57,7 @@ Rscript tests/run.R
 ./make.sh
 ```
 
-`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The ten final tables, the badge history (`db/badge.parquet`, see [Badge history](#badge-history)), and the tied shift candidates (`db/tie.parquet`, see [Linkage columns](#linkage-columns)) are under `db/`, with match rates and the probable split identities in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs materializes temporary Parquet copies of the assignment stages in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
+`targets` tracks the selected input files, linkage code, evidence, and private key inputs. The thirteen final tables, the badge history (`db/badge.parquet`, see [Badge history](#badge-history)), and the tied shift candidates (`db/tie.parquet`, see [Linkage columns](#linkage-columns)) are under `db/`, with match rates and the probable split identities in `diagnostics.md`. Intermediate stages are under `db/stages/`. Hashing the assignment IDs and `accused_id` materializes temporary Parquet copies of the assignment stages and the accused files, with officer names, in the R session's temporary directory. Clean builds from the same inputs produce byte-identical Parquet files, `diagnostics.md`, `validation.md`, and `manifest.tsv`.
 
 Every Parquet file under `db/`, including the stages, and `private/officer.parquet` uses zstd compression at level 3 and row groups of 262,144 rows. Rows are written in a total order. The leading sort key below comes first. Every remaining column follows in schema order, and nulls sort last. Nested columns, such as `assignment_source_rows` and the officer lookup's `sources`, are not part of the order, so a table with a nested column has a unique ID in its key. Before the UID join, the officer's last name, first name, appointment date, and birth year take the place of `uid`. The keys are declared in `proc/spec.R` and applied in `proc/parquet.R`.
 
@@ -73,6 +73,9 @@ The unique key, where a file has one, holds with nulls comparing equal. A source
 | `db/stages/raw/award.parquet` | `last_name`, `first_name`, `appointed`, `yob`, `incident_start`, `award_id` | `award_id` |
 | `db/badge.parquet` | `star`, `dt_start`, `uid` | `star`, `dt_start`, `uid`, `badge_source`, `dt_end` |
 | `db/beat.parquet` | `beat`, `unit`, `dt_start` | |
+| `db/complaint.parquet` | `complaint_date`, `complaint_id` | `complaint_id` |
+| `db/complaint_accused.parquet` and its stages | `dt`, `complaint_id`, `accused_id` | `accused_id` |
+| `db/complaint_allegation.parquet` | `complaint_id`, `accused_id`, `category_code` | `accused_id`, `category_code`, `category` |
 | `db/contact.parquet` and its stages | `dt`, `contact_id`, `role` | `contact_id`, `role` |
 | `db/force.parquet` and its stages | `dt`, `force_id` | |
 | `db/military.parquet` | `uid` | |
@@ -117,7 +120,7 @@ Every file outside the tables named by `--allow` must have the same columns and 
 
 ### Repeats and variants
 
-The event sources (arrest, contact, force, and stop) and warrant declare `distinct = TRUE` in `proc/spec.R`. `proc/repeats.R` applies one rule to them, in two places.
+The event sources (arrest, complaint_accused, contact, force, and stop), the other complaint tables, and warrant declare `distinct = TRUE` in `proc/spec.R`. `proc/repeats.R` applies one rule to them, in two places.
 
 - A source row that repeats another row in every column, officer names included, is kept once. The raw stage drops these repeats when it is written, so `db/stages/raw/<name>.parquet` has none. In the current data this is stop, where some contact cards are released in more than one CSV record that differ only in one officer's star number. The rows of the card's other officers repeat exactly and are kept once.
 - A source can also declare columns that may vary, in `vary`. Source rows that are identical in every other column, officer names included, become one row in the raw stage. A varying column keeps its value where all copies agree, with null counting as a value, and is null where they disagree. Exact repeats are the case without varying columns. Stop declares `star`, so the officer listed on one card in one role with two star numbers has one row with a null `star`. Neither number can be preferred: in the assignment records, most of these officers worked shifts under both star numbers within 30 days of the stop, and the others under neither. Stop is then unique by `stop_id` and `role`, which `proc/spec.R` declares as its unique key.
@@ -141,6 +144,7 @@ After every table and the officer lookup are built, `./make.sh` checks the files
 - The tied candidates are unique by `uid`, `dt`, and `aid`, with no null. Every `ambiguous_assignment` row of an event table has `aid_candidate_count` rows in `db/tie.parquet` for its `uid` and `dt`, every pair of `uid` and `dt` there is that of an `ambiguous_assignment` row, and every `aid` there is an eligible shift of the row's `uid` whose linkage window contains `dt`.
 - The badge history has a whole-number star, a start date, and an `as_of` date on every row. Each row ends, if at all, on or after its start, and no row starts or ends after its `as_of`. `badge_source` names a declared release or observed source. Observed rows have a `uid` and `days`, and no `star_type`. The unique key holds, `overlap` matches a recomputation, and the rows reconcile with the keyed star stage, less the rows left out, and with the distinct officer and star pairs of each observed source.
 - For each badge consumer, `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves when rerun from the raw stage, with the same `uid`. Where the keyed stage of a distinct consumer merges such rows, the merged row is `badge_date` when every copy is one of them and `officer_aliases` when a copy is resolved by name. On the consumer's rows resolved by name, the rule meets the consumer's `floor` (see [Star + date fallback](#star--date-fallback)).
+- Every value of a column that a source declares in `references` is in the last stage of the source it names, and a null counts as a violation. In the current data, every `complaint_id` of the accused and allegation tables is in `db/complaint.parquet`, and every `accused_id` of the allegation table is in `db/complaint_accused.parquet`.
 - Each source has the same number of rows at its raw, keyed, and event stages, net of the exact repeats that a distinct source drops and the variants it collapses. The raw stage of a distinct source has the importer's rows less the repeats it dropped and the variants it collapsed, and its keyed and event stages have the raw rows less the repeats with a non-null `uid` that the keyed stage dropped and the variants it collapsed. The `removed_<name>` targets count the dropped and collapsed rows, so these checks stay exact. `db/assignment.parquet` has one row per distinct keyed `aid` plus the keyed rows without one, and `db/stages/keyed/assignment.parquet` lists as many source references in `assignment_source_rows` as the raw stage.
 
 `validation.md` also lists, for each table, its rows, distinct identifiers, null `uid` and `aid`, fully duplicate rows, the exact repeats that the stage dropped, and the variants that it collapsed. For force, which declares its action columns (`person`, `resistance_type`, `action`, and `description`) as `actions` in `proc/spec.R`, it counts the reports with more than one `uid` and the reports whose rows disagree in a column other than these and the linkage columns. For the officer lookup, it counts the officers by number of supporting sources, the officers in assignment or roster, those in neither but in other sources, and the aliases in no source by label (see [Officer lookup](#officer-lookup)). For the badge history, it counts the rows by source, the roster rows left out, the rows without a `uid` or with `overlap`, and the star-days that two or more holders share, and for each badge consumer the outcomes of the fallback with its coverage and precision. It holds counts only. After validation passes, `./make.sh` writes `manifest.tsv`. It has one tab-separated line per file, sorted by path, with the columns `role` (`input` for each file under `raw/` that the pipeline reads, `output` for each Parquet file under `db/`), `path`, `bytes`, `rows` (outputs only), and `sha256`. The input digests are recomputed only when the files that an input target tracks change. Neither file depends on the build directory, the date, or the thread count.
@@ -165,6 +169,26 @@ Changed `input` lines mean the raw data differ. Changed `output` lines with unch
 - `db/assignment.parquet` has one row per AID, plus the rows with a null AID, unchanged. It omits `assignment_row_id` and `assignment_source_rows`. The AID fields are the same for every variant of a shift. Each other column keeps its value when all variants agree, with null counting as a value, and is otherwise null. When variants resolve through aliases with different `uid_reason` values, the reason is `officer_aliases`, as in the officer lookup.
 - Event matching examines the resolved officer’s eligible shifts within one hour before the start through three hours after the end. It prefers a present-for-duty shift and then the shortest distance to the shift interval. Equal best scores across distinct AIDs leave the event unresolved, and `db/tie.parquet` lists the tied AIDs: one row per candidate, with `uid`, `dt`, and `aid`, sorted by them. Join it to an event table on `uid` and `dt`. The candidates depend only on the officer and the time, so a pair that several event tables share appears once. A shift in `db/assignment.parquet` is eligible when it has an AID, start and end times, and a duty status, and ends after it starts. `aid_match_status` records the outcome: `unresolved_uid` without a resolved officer, `missing_event_time` without an event time, `no_assignment_records` when the officer has no eligible shift on any date, `no_eligible_assignment` when the officer has eligible shifts but none whose window contains the event, including events outside the assignment window, `ambiguous_assignment` for a tie, and `matched_strict` or `matched_loose` for a link. `aid_candidate_count` counts tied best AIDs, the rows of the tied event in `db/tie.parquet`, and `strict` is true within one hour of either end of the shift, including the shift itself. `diagnostics.md` reports the shares of `no_assignment_records` and `no_eligible_assignment` among the events with a `uid` and a time in the assignment window, and the rows and officer-time pairs of `db/tie.parquet` with the share of pairs whose candidates all have the same start and end.
 - For legacy contact cards, `contact_id` uses the packet-relative CSV path and 1-based record number. Pair it with `role` for the officer row. Replacing or reordering records within a file can change these IDs. Stop rows keep the released `CONTACT_CARD_ID` as `stop_id`, and each officer is taken from the same CSV record as the stop details. Pair it with `role` for the officer row: stop is unique by `stop_id` and `role`. Where the release lists an officer on one card in one role with two star numbers, the row has a null `star` (see [Repeats and variants](#repeats-and-variants)).
+
+### Complaints
+
+The complaint tables come from the case and accused files of two systems, stacked with the column `system`. CLEAR (`raw/complaint/clear/`) has the complaints made from 2000-01-01 to 2019-02-10, and CMS (`raw/complaint/cms/`) those made from 2019-02-11 to 2021-01-28. `proc/complaint_files.R` reads the files for the three importers.
+
+- `db/complaint.parquet` has one row per complaint, by `complaint_id`. The case file can list a complaint on several rows. Rows that disagree in `city`, `state`, `beat`, `location_code`, `complainant_type`, `biased_language`, or `current_status` give one row with that column null (see [Repeats and variants](#repeats-and-variants)). A complaint that only the accused file names has a row with `in_case_file` false and every other column null. In the current data there are 6 such rows, all CLEAR.
+- `db/complaint_accused.parquet` is an event table with one row per accused officer in a complaint, by `accused_id`. The CLEAR accused file has a row per allegation and penalty of each accusation, and its rows become one per `ACCUSATION_ID`, kept as `accusation_id`. The build stops if an accusation ID keeps two sets of officer fields. CMS has no accusation ID. An officer's rows in one complaint become one row, with `race`, `gender`, `unit_at_complaint`, `position_at_complaint`, `on_duty`, or `finding` null where they disagree.
+- `db/complaint_allegation.parquet` has one row per accused officer and allegation category, unique by `accused_id`, `category_code`, and `category`. CMS also gives `recommended_finding`, null where the rows of one category disagree.
+
+`complaint_id` is the released `LOG_NO` as text, trimmed. A CMS log keeps its year prefix, as in `2099-0000001`, so it is never a number. `accused_id` follows the recipe in [Identifier recipes](#identifier-recipes). A CMS officer has no accusation ID, so its `accused_id` rests on the officer's names, birth year, and star in the complaint.
+
+Each system joins its officers on its own key (`partition` in `proc/spec.R`). CLEAR uses the full key: first name, middle initial, last name, appointment date, and birth year. CMS releases no usable appointment date, so it uses first name, middle initial, last name, and birth year. A key without an appointment date or year needs the birth year, on the row and on the alias, so a CMS row never resolves by name alone. A CMS row without a birth year has `uid_reason` `incomplete_officer_key`. Both systems then take the star + date fallback at `incident_start` and `incident_end` (see [Star + date fallback](#star--date-fallback)). An officer whose first and last names are both placeholder words, such as `UNKNOWN OFFICER`, is unnamed: both names are null and `name_placeholder` is true. `proc/complaint_files.R` lists the words. An unnamed officer has no last name, so the fallback cannot resolve it either. Complaints add no aliases to the officer lookup and no evidence to the badge history.
+
+The event time comes from the case file. `incident_start` and `incident_end` are the earliest and latest incident dates of the complaint's rows. `dt` is the earliest known time among its rows on `incident_start`. A CLEAR time of exactly 00:00 is unknown: the date is kept and the time is not. `midnight` is true when `dt` is null only for this reason. CMS times stay as released. A row without `dt` is kept, with `aid_match_status` `missing_event_time`. `diagnostics.md` counts the accused officers by system: unnamed, with a placeholder name, with a `uid`, by star + date, without an event time and of those by the midnight rule, and with an incident date in the assignment window.
+
+The tables leave out the narrative, the days to closure, the TRR, CB, and RD numbers, the penalties, the investigators, the witnesses, and the complainants. From log 1000001, the CLEAR `FINDING_DESC` is a free-text remark, so `finding_stage` keeps it only for earlier logs, where it is a coded stage label.
+
+- Some incident dates are implausible, such as a year centuries before the complaint. They are kept as released.
+- A CMS officer listed with two spellings of a name or two birth years in one complaint has two `accused_id` values.
+- A CLEAR date with a two-digit year that would fall after 2022 moves back a century, as in the roster files.
 
 ### Officer lookup
 
@@ -205,14 +229,14 @@ Nothing is merged across sources, so sources that agree give rows that coincide.
 
 ### Star + date fallback
 
-A source declared `badge_consumer` in `proc/spec.R` (in the current data, warrant, at its `date`) gives a row that the name key leaves unmatched or ambiguous a second chance when the row has a star and a date. The UID join finds the holders of the row's star on any of its dates in the badge history, with no tolerance.
+A source declared `badge_consumer` in `proc/spec.R` (in the current data, warrant, at its `date`, and the accused officers of complaints, at their `incident_start` and `incident_end`) gives a row that the name key leaves unmatched or ambiguous a second chance when the row has a star and a date. The UID join finds the holders of the row's star on any of its dates in the badge history, with no tolerance.
 
 - A holder without a `uid` blocks the match.
 - A holder stays only if the row's normalized last name is the last name of one of the holder's aliases in the officer lookup.
 - On a row that the name key leaves ambiguous, a holder stays only if it is one of the row's name-key candidates.
 - When exactly one holder is left, the row takes its `uid`, `uid_status` is `resolved`, and `uid_reason` is `badge_date`. A source with only the appointment year, such as warrant, also takes the appointment date that the officer's aliases share.
 
-A row with two or more holders left, a holder without a `uid`, no holder, or no holder with its last name keeps its name-key status and reason. `validation.md` counts these outcomes for each consumer. It also reruns the rule on the consumer's rows resolved by name that have a star and a date, as if the name were not known. Where the rule returns one officer, that officer must be the name-key `uid` on at least the share that the consumer declares as `floor` (0.995 for warrant), or the build fails. A source cannot be both badge evidence and a badge consumer, because the fallback would then resolve rows with evidence built from them. `proc/spec.R` stops with an error for such a declaration.
+A row with two or more holders left, a holder without a `uid`, no holder, or no holder with its last name keeps its name-key status and reason. `validation.md` counts these outcomes for each consumer. It also reruns the rule on the consumer's rows resolved by name that have a star and a date, as if the name were not known. Where the rule returns one officer, that officer must be the name-key `uid` on at least the share that the consumer declares as `floor` (0.995 for both), or the build fails. A source cannot be both badge evidence and a badge consumer, because the fallback would then resolve rows with evidence built from them. `proc/spec.R` stops with an error for such a declaration.
 
 ### Split identities
 
@@ -251,7 +275,7 @@ The review sheet and the registry hold officer names and UIDs, so they stay in `
 
 ### Identifier recipes
 
-`aid` and `assignment_row_id` are the first 24 lowercase hexadecimal characters (96 bits) of the SHA-256 digest of a canonical UTF-8 string. The stored value has no prefix. The canonical string is a domain label followed by every payload field in the order below, with no separators.
+`aid`, `assignment_row_id`, and `accused_id` are the first 24 lowercase hexadecimal characters (96 bits) of the SHA-256 digest of a canonical UTF-8 string. The stored value has no prefix. The canonical string is a domain label followed by every payload field in the order below, with no separators.
 
 - A null field is `-:`.
 - Any other field is the UTF-8 byte length of its rendered value in decimal, a colon, and the rendered value.
@@ -261,6 +285,8 @@ The review sheet and the registry hold officer names and UIDs, so they stay in `
 |---|---|---|
 | `aid` | `CPAD AID v2:` | `uid`, `date`, `dt_start`, `dt_end`, `unit`, `watch`, `beat`, `vehicle`, `present_for_duty`, `absence_code` |
 | `assignment_row_id` | `CPAD assignment row v2:` | `date`, `unit`, `watch`, `beat`, `vehicle`, `dt_start`, `dt_end`, `last_name`, `first_name`, `middle_initial`, `rank`, `star`, `gender`, `race`, `yob`, `appointed`, `present_for_duty`, `absence_code`, `absence_description` |
+| `accused_id`, CLEAR | `CPAD complaint accused v1:` | `system`, `complaint_id`, `accusation_id` |
+| `accused_id`, CMS | `CPAD complaint accused v1:` | `system`, `complaint_id`, `first_name`, `middle_initial`, `last_name`, `yob`, `star` |
 
 The field values are those stored in the assignment stages, after the normalization in `import/assignment.R`. For example, a shift for UID `002cce80ec60e210` on 2020-01-01 from 08:00 to 16:00, in unit 1, watch 1, beat 11, and vehicle 5, present for duty and without an absence code, has this canonical string.
 
@@ -275,4 +301,16 @@ printf '%s' 'CPAD AID v2:16:002cce80ec60e21010:2020-01-0119:2020-01-01T08:00:001
   shasum -a 256 | cut -c1-24
 ```
 
-A UID is the first 16 lowercase hexadecimal characters (64 bits) of HMAC-SHA256. The key is the ASCII text of the single 64-character line in `private/officer-uid.key`, without hex decoding. The message is `CPAD officer UID v1:profile:` followed by the normalized `first_name`, `last_name`, `appointed`, and `yob`, each encoded as an ID field above. When CLEAR employee numbers separate namesakes or link aliases, the message is `CPAD officer UID v1:clear:` followed by the normalized employee number. A registry UID must have 16 hexadecimal characters. `tests/test-assignment.R` and `tests/test-officer.R` pin these recipes with fixed vectors.
+The fields of `accused_id` are those of `db/stages/raw/complaint_accused.parquet`: the names and birth year normalized as the UID join compares them, a placeholder name null, and the star as released, trimmed. The UID join then drops the names and birth year. For example, a CLEAR accusation `90000001` in log `1999901` has this canonical string.
+
+```text
+CPAD complaint accused v1:5:clear7:19999018:90000001
+```
+
+Its `accused_id` is `5396422e2fd2bbce96eb58dd`. A CMS officer `ALPHA ONE` with no middle initial, born in 1970, with star `1234`, in log `2099-0000001`, has the canonical string below and the `accused_id` `70c6a26a81f6404859d6c5db`.
+
+```text
+CPAD complaint accused v1:3:cms12:2099-00000015:ALPHA-:3:ONE4:19704:1234
+```
+
+A UID is the first 16 lowercase hexadecimal characters (64 bits) of HMAC-SHA256. The key is the ASCII text of the single 64-character line in `private/officer-uid.key`, without hex decoding. The message is `CPAD officer UID v1:profile:` followed by the normalized `first_name`, `last_name`, `appointed`, and `yob`, each encoded as an ID field above. When CLEAR employee numbers separate namesakes or link aliases, the message is `CPAD officer UID v1:clear:` followed by the normalized employee number. A registry UID must have 16 hexadecimal characters. `tests/test-assignment.R`, `tests/test-complaint.R`, and `tests/test-officer.R` pin these recipes with fixed vectors.

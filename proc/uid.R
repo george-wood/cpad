@@ -58,8 +58,12 @@ ranked <- function(frame, grouping, appointed = FALSE, candidates = FALSE) {
                 if (candidates) ".uid_candidates"))
 }
 
+# A key without an appointment date or year also needs the birth year, so
+# that it never resolves by name alone.
 incomplete_key <- function(columns) {
-  required <- intersect(columns, c("first_name", "last_name", "appointed", "appointed_year"))
+  dated <- any(c("appointed", "appointed_year") %in% columns)
+  required <- intersect(columns, c("first_name", "last_name", "appointed", "appointed_year",
+                                   if (!dated) "yob"))
   if (!length(required)) return(pl$lit(FALSE))
   pl$any_horizontal(!!!lapply(comparison_key(required), function(name) {
     pl$col(name)$is_null()
@@ -75,12 +79,35 @@ finalize <- function(result, original, validate, drop) {
   result
 }
 
+# The rows of the source at `db`, or with `where` those it selects.
+source_rows <- function(db, where = NULL) {
+  frame <- pl$scan_parquet(db)
+  if (is.null(where)) frame else frame$filter(where)
+}
+
+# The keys of `on` for the source at `db`, a list named by the values of its
+# column `partition`, with each key's rows selected in `where`. Stops when a
+# row's value is null or has no key in `on`.
+partitions <- function(db, on, partition) {
+  values <- as.data.frame(pl$scan_parquet(db)$select(pl$col(partition)$unique())$collect())[[1L]]
+  unknown <- setdiff(values, names(on))
+  if (length(unknown)) {
+    stop(sprintf("The UID join has no key for the %s value%s %s.", partition,
+                 if (length(unknown) > 1L) "s" else "",
+                 paste(ifelse(is.na(unknown), "null", sprintf("`%s`", unknown)), collapse = ", ")),
+         call. = FALSE)
+  }
+  lapply(stats::setNames(names(on), names(on)), function(value) {
+    list(on = on[[value]], where = pl$col(partition)$eq(value))
+  })
+}
+
 # The name-key join of `db` before its key columns are dropped: the source
 # columns, the comparison keys, `uid`, `uid_status`, `uid_reason`, the
 # candidates' `appointed` when the source has none and, with `candidates`, the
-# candidate UIDs in `.uid_candidates`.
-name_key <- function(db, on, officer_path, candidates = FALSE) {
-  original <- pl$scan_parquet(db)
+# candidate UIDs in `.uid_candidates`. With `where`, only the rows it selects.
+name_key <- function(db, on, officer_path, candidates = FALSE, where = NULL) {
+  original <- source_rows(db, where)
   keys <- comparison_key(on)
   matched <- ranked(
     lookup(officer_path, on)$filter(!incomplete_key(on)), keys,
@@ -112,18 +139,28 @@ officer_appointed <- function(frame, officer_path) {
 #' Join UID to other data using all equally ranked exact candidates.
 #' An appointment-year key with no birth year needs an existing missing-year
 #' alias in the lookup. It cannot infer a birth year from the coarse date.
-#' With `badge_path`, the badge history, rows that the name key leaves
-#' unresolved take the star + date fallback of `proc/badge.R` at the date
-#' columns `badge_dates`. A source without `appointed` then gives a row the
-#' fallback resolves its officer's appointment date.
+#' A key without an appointment date or year needs the birth year, on the
+#' row and on the alias. With `badge_path`, the badge history, rows that the
+#' name key leaves unresolved take the star + date fallback of
+#' `proc/badge.R` at the date columns `badge_dates`. A source without
+#' `appointed` then gives a row the fallback resolves its officer's
+#' appointment date. With `partition`, a column, `on` is a list of keys named
+#' by its values, and each row joins on the key of its value
+#' (`spec$check_sources()`).
 #' @export
 join <- function(db, on, validate = TRUE,
                  officer_path = spec$officer_path(),
-                 badge_path = NULL, badge_dates = NULL) {
+                 badge_path = NULL, badge_dates = NULL, partition = NULL, where = NULL) {
   if (missing(on)) on <- officer$key()
-  original <- pl$scan_parquet(db)
+  if (!is.null(partition)) {
+    parts <- lapply(partitions(db, on, partition), function(p) {
+      join(db, p$on, validate, officer_path, badge_path, badge_dates, where = p$where)
+    })
+    return(pl$concat(!!!unname(parts), how = "vertical"))
+  }
+  original <- source_rows(db, where)
   keys <- comparison_key(on)
-  result <- name_key(db, on, officer_path, candidates = !is.null(badge_path))
+  result <- name_key(db, on, officer_path, candidates = !is.null(badge_path), where = where)
   if (!is.null(badge_path)) {
     result <- badge$settle(result, keys, badge_dates, badge_path, officer_path)
     if (!"appointed" %in% names(original)) result <- officer_appointed(result, officer_path)
@@ -136,12 +173,21 @@ join <- function(db, on, validate = TRUE,
 
 #' The outcome of the star + date rule on every row of `db` with a star and a
 #' date, beside the name-key `uid` and `uid_status` (see `badge$assess()`),
-#' for the checks and diagnostics of a badge consumer.
+#' for the checks and diagnostics of a badge consumer. With `partition`, as
+#' in `join()`, each row takes the key of its value, and the comparison keys
+#' are left out.
 #' @export
 badge_outcomes <- function(db, on, dates, badge_path,
-                           officer_path = spec$officer_path()) {
-  badge$assess(name_key(db, on, officer_path, candidates = TRUE), comparison_key(on), dates,
-               badge_path, officer_path)
+                           officer_path = spec$officer_path(), partition = NULL) {
+  assess <- function(on, where = NULL) {
+    badge$assess(name_key(db, on, officer_path, candidates = TRUE, where = where), comparison_key(on),
+                 dates, badge_path, officer_path)
+  }
+  if (is.null(partition)) return(assess(on))
+  parts <- lapply(partitions(db, on, partition), function(p) {
+    assess(p$on, p$where)$drop(!!!comparison_key(p$on))
+  })
+  pl$concat(!!!unname(parts), how = "vertical")
 }
 
 #' Join UID at the nearest eligible birth year on or above the source bound.

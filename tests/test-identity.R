@@ -22,7 +22,8 @@ write_lookup <- function(rows, root) {
 write_badge <- function(rows, root) write_at(badge_rows(rows), root, spec$badge_path())
 
 # Event tables with `uid` and `dt`, and the force reports' `force_id`. The
-# other columns are those the diagnostics read.
+# other columns are those the diagnostics read, with the raw stage of the
+# accused officers of complaints.
 write_events <- function(force, root, events = data.frame(uid = character(), dt = character())) {
   as_frame <- function(rows) {
     pl$DataFrame(!!!as.list(rows))$with_columns(
@@ -32,9 +33,20 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
       pl$lit("no_assignment_records")$alias("aid_match_status")
     )
   }
+  accused <- spec$accused_source()
   for (s in Filter(function(s) isTRUE(s$event), spec$sources())) {
     rows <- if (identical(s$name, "force")) force else events
-    write_at(as_frame(rows), root, spec$stage_path(s, "event"))
+    frame <- as_frame(rows)
+    if (identical(s$name, accused$name)) {
+      frame <- frame$with_columns(
+        pl$lit("clear")$alias("system"), pl$lit("officer_profile")$alias("uid_reason"),
+        pl$lit(FALSE)$alias("midnight"), pl$col("dt")$dt$date()$alias("incident_start")
+      )
+      write_at(frame$select("system", pl$lit("ALPHA")$alias("first_name"),
+                            pl$lit("ONE")$alias("last_name"), pl$lit(FALSE)$alias("name_placeholder")),
+               root, spec$stage_path(s, "raw"))
+    }
+    write_at(frame, root, spec$stage_path(s, "event"))
   }
 }
 
@@ -338,7 +350,8 @@ test_that("a refresh keeps typed decisions, refreshes candidates, freezes the ot
   expect_equal(first$shared_shift_days[1], "1")
   expect_equal(first$middle_initials_a[1], "Q")
   expect_equal(first$aliases_a[1], "ALPHA//ONE/2000-01-01/1970|ALPHA/Q/ONE/2000-01-01/1970")
-  expect_equal(first$events_a[3], "4")
+  # u7 has a force report and an event in each other event source.
+  expect_equal(first$events_a[3], as.character(length(spec$event_sources())))
   expect_equal(first$first_seen_a[3], "2012-03-01")
   expect_equal(first$last_seen_a[3], "2013-01-01")
   expect_equal(first$clear_differs, c("FALSE", "TRUE", rep("FALSE", 4)))

@@ -19,6 +19,10 @@
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
 #' in as `removed`. They reconcile the row counts of the source's stages.
 #'
+#' A source that declares `references` refers to the rows of other sources:
+#' every value of each such column in its last stage must be in the last
+#' stage of the source it names, in `check_foreign_keys()`.
+#'
 #' The tied candidates (`spec$tie_path()`) are checked when a source is an
 #' event source, in `check_tie()`: their key, their pairs against the
 #' `ambiguous_assignment` rows of the event tables, and their shifts against
@@ -636,6 +640,29 @@ check_references <- function(s, root) {
   data.frame(table = label, check = check, checked = n[["raw"]], failed = abs(n[["keyed"]] - n[["raw"]]))
 }
 
+# The references of a source to the rows of other sources (`references` in
+# `proc/spec.R`): every value of each column in its last stage, a null
+# counting as a violation, is in the last stage of the source it names.
+check_foreign_keys <- function(s, root, sources) {
+  last <- function(source) spec$stage_path(source, utils::tail(spec$stages(source), 1L))
+  path <- last(s)
+  do.call(rbind, lapply(names(s$references), function(target) {
+    column <- s$references[[target]]
+    referred <- last(Find(function(x) identical(x$name, target), sources))
+    check <- sprintf("every `%s` is in %s", column, referred)
+    frames <- list(pl$scan_parquet(file.path(root, path)), pl$scan_parquet(file.path(root, referred)))
+    for (frame in frames) {
+      missing <- missing_checks(path, check, column, names(frame$collect_schema()))
+      if (!is.null(missing)) return(missing)
+    }
+    values <- frames[[2L]]$select(column)$drop_nulls()$unique()
+    n <- collect_list(frames[[1L]]$select(column)$
+      join(values$with_columns(pl$lit(TRUE)$alias(".referred")), on = column, how = "left")$
+      select(pl$len()$alias("rows"), pl$col(".referred")$is_null()$sum()$alias("orphans")))
+    checks_of(path, check, n$rows, n$orphans)
+  }))
+}
+
 # ---------------------------------------------------------------------------
 # Tied candidates and events with a row per item.
 # ---------------------------------------------------------------------------
@@ -889,7 +916,7 @@ check_consumer <- function(s, root, officer_path, badge_path) {
   keyed_path <- spec$stage_path(s, "keyed")
   raw_path <- file.path(root, spec$stage_path(s, "raw"))
   assessed <- uid$badge_outcomes(raw_path, s$on, dates, file.path(root, badge_path),
-                                 file.path(root, officer_path))
+                                 file.path(root, officer_path), partition = s$partition)
   n <- badge$tally(assessed)
 
   # The rows the rule resolves, by their source columns outside the names
@@ -908,7 +935,8 @@ check_consumer <- function(s, root, officer_path, badge_path) {
     select(!!!shared)
   actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))
   if (merged) {
-    named <- uid$join(raw_path, s$on, validate = FALSE, officer_path = file.path(root, officer_path))$
+    named <- uid$join(raw_path, s$on, validate = FALSE, officer_path = file.path(root, officer_path),
+                      partition = s$partition)$
       filter(pl$col("uid")$is_not_null())$select(!!!shared)$unique()$
       with_columns(pl$lit(TRUE)$alias(".named"))
     ruled <- ruled$unique()
@@ -1046,6 +1074,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
     }
     checks[[length(checks) + 1L]] <- check_rows(s, root, rows, removed[[s$name]])
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
+    if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
   }
   if (!is.null(tie)) {
     tied <- check_tie(tie, ctx, vapply(event_sources, function(s) spec$stage_path(s, "event"), ""))

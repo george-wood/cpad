@@ -5,6 +5,8 @@ uid = "Stable officer identifier of 16 lowercase hexadecimal characters, derived
 assignment_row_id = "Identifier of one distinct normalized released assignment record, 24 lowercase hexadecimal characters (recipe.assignment_row_id). In the raw and keyed assignment stages, with source occurrences recorded in assignment_source_rows."
 aid = "Analytical identifier of one operational shift of a resolved officer, 24 lowercase hexadecimal characters (recipe.aid). Unique among non-null values in db/assignment.parquet. Released variants of the shift share it in the keyed stage."
 event_id = "Source event identifier, named <table>_id (see [alias]). Event outputs may contain several rows per identifier."
+complaint_id = "Released LOG_NO of a complaint, as trimmed text. A CMS log keeps its year prefix. Unique in db/complaint.parquet."
+accused_id = "Identifier of one accused officer in one complaint, 24 lowercase hexadecimal characters (recipe.accused_id). Unique in db/complaint_accused.parquet."
 
 [alias]
 arrest_id = "CB or CB NO"
@@ -14,10 +16,11 @@ force_id = "TRR_REPORT_ID"
 warrant_id = "WARRANT_NO"
 award_id = "PPS_AWARD_DETAIL_ID, AWARD_ID or AWARD_REF_NUMBER, by release"
 
-# aid and assignment_row_id: the first 24 lowercase hexadecimal characters
-# (96 bits) of SHA-256 over the UTF-8 bytes of the canonical string, with no
-# prefix. The canonical string is the label followed by each field in order,
-# with no separators. Field values are those stored in the assignment stages.
+# aid, assignment_row_id and accused_id: the first 24 lowercase hexadecimal
+# characters (96 bits) of SHA-256 over the UTF-8 bytes of the canonical
+# string, with no prefix. The canonical string is the label followed by each
+# field in order, with no separators. Field values are those stored in the
+# assignment stages and in the raw stage of complaint_accused.
 [recipe]
 digest = "First 24 lowercase hex characters of SHA-256(canonical string as UTF-8)."
 null_field = "-:"
@@ -40,6 +43,13 @@ label = "CPAD assignment row v2:"
 fields = ["date", "unit", "watch", "beat", "vehicle", "dt_start", "dt_end", "last_name", "first_name", "middle_initial", "rank", "star", "gender", "race", "yob", "appointed", "present_for_duty", "absence_code", "absence_description"]
 example_canonical = "CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:0019:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-014:true-:-:"
 example_id = "f05c81a1797570108484f1ea"
+
+[recipe.accused_id]
+label = "CPAD complaint accused v1:"
+fields_clear = ["system", "complaint_id", "accusation_id"]
+fields_cms = ["system", "complaint_id", "first_name", "middle_initial", "last_name", "yob", "star"]
+example_canonical = "CPAD complaint accused v1:5:clear7:19999018:90000001"
+example_id = "5396422e2fd2bbce96eb58dd"
 
 [recipe.uid]
 digest = "First 16 lowercase hex characters of HMAC-SHA256(key, message)."

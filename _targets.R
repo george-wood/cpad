@@ -28,29 +28,31 @@
 #' that starts with the sort key declared in `proc/spec.R` (see
 #' `proc/parquet.R`), so clean builds produce byte-identical files.
 #'
-#' Sources declared `distinct` in `proc/spec.R` (the event sources and
-#' warrant) keep one copy of each exact repeat of source rows in the raw
-#' stage, and collapse source rows that differ only in the columns a source
-#' declares in `vary`. The keyed stage makes one row of the rows with one
-#' non-null uid that differ only in `uid_reason` and the columns the source
-#' declares in `keyed_vary` (`proc/repeats.R`). For `proc/integrity.R`, the
-#' repeats_raw_<name> targets count the rows that the raw stage drops, from
-#' the importer alone, and the removed_<name> targets add those that the
-#' keyed stage drops.
+#' Sources declared `distinct` in `proc/spec.R` (the event sources, the
+#' complaint tables and warrant) keep one copy of each exact repeat of source
+#' rows in the raw stage, and collapse source rows that differ only in the
+#' columns a source declares in `vary`. The keyed stage makes one row of the
+#' rows with one non-null uid that differ only in `uid_reason` and the columns
+#' the source declares in `keyed_vary` (`proc/repeats.R`). For
+#' `proc/integrity.R`, the repeats_raw_<name> targets count the rows that the
+#' raw stage drops, from the importer alone, and the removed_<name> targets
+#' add those that the keyed stage drops.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
 #' stages that source goes through:
-#'   beat, roster                  (1 stage)   -> db/<name>.parquet
+#'   beat, complaint, complaint_allegation, roster
+#'                                 (1 stage)   -> db/<name>.parquet
 #'   award, military, warrant      (2 stages)  -> db/<name>.parquet
-#'   arrest, contact, force, stop  (3 stages)  -> db/<name>.parquet
+#'   arrest, complaint_accused, contact, force, stop
+#'                                 (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
 #' The exception is star, the badge roster source: its two stages stay under
 #' db/stages/, and the badge history at db/badge.parquet takes the place of
 #' its final table. The badge history also reads the keyed stages of the
 #' observed badge evidence (assignment and stop), and the UID join of a
-#' badge consumer (warrant) reads the badge history.
+#' badge consumer (complaint_accused and warrant) reads the badge history.
 #'
 #' Source stages are generated from `spec$sources()` with one template, and
 #' each source's importer is the module import/<name>.R. Input file targets
@@ -203,15 +205,18 @@ officer_target <- tar_target_raw(
 )
 
 # The UID join of a source's raw stage, as a call. A badge consumer's join
-# also takes the star + date fallback from the badge history.
+# also takes the star + date fallback from the badge history, and a source
+# with a `partition` joins each row on the key of its value.
 uid_join <- function(s) {
   if (identical(s$key, "regular")) {
     consumer <- !is.null(s$badge_consumer)
-    substitute(
+    join <- substitute(
       uid$join(IN, ON, officer_path = officer_parquet, badge_path = BADGE, badge_dates = DATES),
       list(IN = target_sym("raw", s), ON = s$on, BADGE = if (consumer) quote(badge_parquet),
            DATES = s$badge_consumer$dates)
     )
+    if (!is.null(s$partition)) join$partition <- s$partition
+    join
   } else {
     substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
                list(IN = target_sym("raw", s), BY = s$by))
@@ -306,9 +311,16 @@ badge_targets <- lapply(roster_specs, function(s) {
 # importer's rows, the exact repeats that the raw stage drops and the
 # variants it collapses, from the importer alone. removed_<name> adds the
 # exact repeats that the keyed stage drops and the variants it collapses,
-# from the UID join of the raw stage and the officer lookup.
+# from the UID join of the raw stage and the officer lookup, or none for a
+# source without a UID join.
 distinct_specs <- Filter(function(s) s$distinct, specs)
 repeats_targets <- unlist(lapply(distinct_specs, function(s) {
+  keyed <- if (identical(s$key, "none")) {
+    quote(c(keyed = 0, keyed_variants = 0))
+  } else {
+    substitute(repeats$tally(JOIN, resolved = TRUE, vary = VARY),
+               list(JOIN = uid_join(s), VARY = s$keyed_vary))
+  }
   list(
     tar_target_raw(
       paste0("repeats_raw_", s$name),
@@ -323,8 +335,7 @@ repeats_targets <- unlist(lapply(distinct_specs, function(s) {
     ),
     tar_target_raw(
       paste0("removed_", s$name),
-      substitute(c(RAW, repeats$tally(JOIN, resolved = TRUE, vary = VARY)),
-                 list(RAW = target_sym("repeats_raw", s), JOIN = uid_join(s), VARY = s$keyed_vary)),
+      substitute(c(RAW, KEYED), list(RAW = target_sym("repeats_raw", s), KEYED = keyed)),
       format = "rds"
     )
   )
@@ -344,13 +355,16 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 
 # Pipeline-health report. `diagnostics$build()` reads the files that
 # proc/spec.R lays out: the event tables, the shift-level assignment table
-# (for the coverage bounds) and the tied candidates; and for the probable
-# split identities of proc/identity.R, the officer lookup, the badge history
-# and the event and shift tables. The block lists their targets, so the
-# report re-renders only when one of them changes. Runs last in the DAG. The
-# review sheet of `./make.sh identity-review` is not an input.
+# (for the coverage bounds) and the tied candidates; for the accused officers
+# of complaints by system, their raw stage; and for the probable split
+# identities of proc/identity.R, the officer lookup, the badge history and
+# the event and shift tables. The block lists their targets, so the report
+# re-renders only when one of them changes. Runs last in the DAG. The review
+# sheet of `./make.sh identity-review` is not an input.
+accused_spec <- spec$accused_source(specs)
 diagnostics_inputs <- call_of("c", c(
   unname(targets_of(event_specs, "event")), shift_sym,
+  if (!is.null(accused_spec)) target_sym("raw", accused_spec),
   if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),
   quote(officer_parquet)
 ))

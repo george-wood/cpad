@@ -177,14 +177,15 @@ test_that("at the keyed stage, rows of one uid that differ only in uid_reason an
   expect_equal(nrow(kept), nrow(rows(keyed)) - 1 - 4)
 })
 
-test_that("the event sources and warrant are distinct, with their varying columns and keys", {
+test_that("the event sources, the complaint tables and warrant are distinct, with their varying columns and keys", {
   sources <- spec$sources()
   names <- vapply(sources, function(s) s$name, "")
   distinct <- vapply(sources, function(s) isTRUE(s$distinct), logical(1))
   events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
-  expect_identical(distinct, events | names == "warrant")
+  expect_identical(distinct, events | names %in% c("complaint", "complaint_allegation", "warrant"))
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
-  expect_identical(vapply(vary, function(s) s$name, ""), "stop")
+  expect_identical(vapply(vary, function(s) s$name, ""),
+                   c("complaint", "complaint_accused", "complaint_allegation", "stop"))
   stop <- spec$get("stop")
   expect_identical(stop$vary, "star")
   expect_identical(stop$unique, c("stop_id", "role"))

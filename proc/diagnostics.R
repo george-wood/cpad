@@ -32,9 +32,14 @@
 #' rows, their officer-time pairs, and the share of the pairs whose candidate
 #' shifts all have the same start and end.
 #'
-#' With a badge history and a force table, a second table counts the probable
-#' split identities of `proc/identity.R`: the candidate pairs of UIDs by
-#' differing field and signal, those found by several signals as combined,
+#' With the accused officers of complaints (`spec$accused_source()`), a table
+#' counts their rows by system: unnamed, with a placeholder name, with a
+#' `uid` and by star + date, without an event time and of those by the
+#' midnight rule, and with an incident date in the assignment window.
+#'
+#' With a badge history and a force table, a further table counts the
+#' probable split identities of `proc/identity.R`: the candidate pairs of UIDs
+#' by differing field and signal, those found by several signals as combined,
 #' and the UIDs in them.
 #'
 #' The files are those that `proc/spec.R` lays out, as for
@@ -144,6 +149,54 @@ identity_lines <- function(files) {
   )
 }
 
+# The accused officers of complaints by system, from the raw stage (names)
+# and the event stage of `source` under `root`, with the dates of the
+# assignment window in `bounds`.
+accused_lines <- function(source, root, bounds) {
+  if (is.null(source)) return(character())
+  first <- function(name) pl$lit(bounds$get_column(name))$first()$dt$date()
+  by_system <- function(stage, ...) {
+    as.data.frame(pl$scan_parquet(file.path(root, spec$stage_path(source, stage)))$
+                    group_by("system")$agg(...)$collect())
+  }
+  raw <- by_system(
+    "raw",
+    (pl$col("first_name")$is_null() & pl$col("last_name")$is_null())$sum()$alias("unnamed"),
+    pl$col("name_placeholder")$sum()$alias("placeholder")
+  )
+  untimed <- pl$col("dt")$is_null()
+  event <- by_system(
+    "event",
+    pl$len()$alias("rows"),
+    pl$col("uid")$is_not_null()$sum()$alias("uid"),
+    pl$col("uid_reason")$eq("badge_date")$sum()$alias("badge"),
+    untimed$sum()$alias("untimed"),
+    (untimed & pl$col("midnight")$fill_null(FALSE))$sum()$alias("midnight"),
+    pl$col("incident_start")$is_between(first("lo"), first("hi"))$fill_null(FALSE)$sum()$alias("window")
+  )
+  n <- merge(event, raw, by = "system", all.x = TRUE)
+  n <- n[order(n$system, method = "radix"), , drop = FALSE]
+  number <- function(x) format(x, big.mark = ",", trim = TRUE)
+  c(
+    "",
+    "## Accused officers of complaints",
+    "",
+    paste(sprintf("The rows of `%s` by system.", spec$stage_path(source, "event")),
+          "_Unnamed_ counts the rows without a first and last name, placeholder names included.",
+          "_By star + date_ counts the rows the fallback resolves (`badge_date`). Of the rows",
+          "_without an event time_, _midnight rule_ counts those whose released time, exactly 00:00",
+          "in CLEAR, is taken as unknown. _Incident date in window_ counts the rows whose",
+          "`incident_start` is in the assignment window."),
+    "",
+    paste("| system | rows | unnamed | placeholder name | with uid | by star + date |",
+          "without event time | midnight rule | incident date in window |"),
+    "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    sprintf("| %s | %s | %s | %s | %s | %s | %s | %s | %s |", n$system, number(n$rows),
+            number(n$unnamed), number(n$placeholder), number(n$uid), number(n$badge),
+            number(n$untimed), number(n$midnight), number(n$window))
+  )
+}
+
 # The tied candidates at `path`: their rows, their (`uid`, `dt`) pairs, and
 # the pairs whose candidates all have one start and one end in the shift-level
 # assignment table at `assignment_path`.
@@ -176,7 +229,8 @@ tie_line <- function(ties) {
 }
 
 # Write the report's lines to `path` and print them.
-write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL) {
+write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL,
+                           accused = character()) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -193,6 +247,7 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
     vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
                                                  as.list(unname(r)))), character(1)),
     tie_line(ties),
+    accused,
     identities
   )
   writeLines(lines)
@@ -201,8 +256,9 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
 
 #' Build the diagnostics report from the files that `sources` lay out under
 #' `root`: the event tables, one row each in the order of the event sources,
-#' the shift stage (for the coverage bounds) and the tied candidates; and for
-#' the probable split identities, the files of `identity$inputs()`.
+#' the shift stage (for the coverage bounds) and the tied candidates; the raw
+#' and event stages of the accused officers of complaints; and for the
+#' probable split identities, the files of `identity$inputs()`.
 #'
 #' @param out_path Where to write the markdown file.
 #' @param sources The sources, as `spec$sources()` declares them.
@@ -224,6 +280,7 @@ build <- function(out_path, sources = spec$sources(), root = ".") {
   rows <- build_rows(event_paths, results)
   ties <- if (length(events)) tie_counts(file.path(root, spec$tie_path()), assignment_path)
   identities <- identity_lines(identity$inputs(root, sources))
-  write_markdown(out_path, bounds, rows, identities, ties)
+  accused <- accused_lines(spec$accused_source(sources), root, bounds)
+  write_markdown(out_path, bounds, rows, identities, ties, accused)
   out_path
 }

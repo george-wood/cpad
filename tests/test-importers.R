@@ -49,7 +49,8 @@ promised <- function(s) {
   list(
     `raw sort key` = spec$sort_key(s, "raw"),
     id = s$id,
-    `UID join key` = switch(s$key, none = NULL, regular = s$on, asof = c(s$by, "yob_lower")),
+    `UID join key` = switch(s$key, none = NULL, regular = c(unique(unlist(s$on)), s$partition),
+                            asof = c(s$by, "yob_lower")),
     `event time` = if (s$event) "dt",
     vary = s$vary,
     keyed_vary = s$keyed_vary,

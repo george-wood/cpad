@@ -714,3 +714,23 @@ test_that("a source with a row per action counts identifiers with several uids o
   on.exit(unlink(root, recursive = TRUE))
   expect_identical(run(root)$actions, NULL)
 })
+
+test_that("a reference to another source fails on a value that source lacks, or a null", {
+  parent <- list(name = "parent", key = "none", event = FALSE, order = "parent_id", unique = "parent_id")
+  child <- list(name = "child", key = "none", event = FALSE, order = c("parent_id", "item"),
+                references = c(parent = "parent_id"))
+  specs <- c(sources, list(parent, child))
+  check <- "db/child.parquet: every `parent_id` is in db/parent.parquet"
+  for (case in list(list(values = c("p1", "p2", "p1"), failed = 0), list(values = c("p1", "p3", NA), failed = 2))) {
+    root <- fixture()
+    write_at(pl$DataFrame(parent_id = c("p1", "p2")), root, "db/parent.parquet")
+    write_at(pl$DataFrame(parent_id = case$values, item = 1:3), root, "db/child.parquet")
+    result <- run(root, specs)
+    checks <- result$checks
+    row <- checks[paste(checks$table, checks$check, sep = ": ") == check, ]
+    expect_identical(nrow(row), 1L)
+    expect_equal(c(row$checked, row$failed), c(3, case$failed))
+    expect_identical(failures(result), if (case$failed) check else character())
+    unlink(root, recursive = TRUE)
+  }
+})

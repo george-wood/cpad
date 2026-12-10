@@ -7,11 +7,21 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 | source | rows | in timeframe | strict match | loose match | no assignment records | no shift near event |
 |---|---:|---:|---:|---:|---:|---:|
 | arrest | 3,629,088 | 70.6% | 88.1% | 1.0% | 7.5% | 3.2% |
+| complaint_accused | 148,063 | 10.7% | 76.4% | 2.5% | 7.6% | 13.3% |
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 8.0% | 3.3% |
 | force | 647,454 | 33.6% | 89.4% | 1.0% | 6.0% | 3.5% |
 | stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
 
-_Tied candidates (`db/tie.parquet`): 13,857 rows for 6,902 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 13,915 rows for 6,931 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
+
+## Accused officers of complaints
+
+The rows of `db/complaint_accused.parquet` by system. _Unnamed_ counts the rows without a first and last name, placeholder names included. _By star + date_ counts the rows the fallback resolves (`badge_date`). Of the rows _without an event time_, _midnight rule_ counts those whose released time, exactly 00:00 in CLEAR, is taken as unknown. _Incident date in window_ counts the rows whose `incident_start` is in the assignment window.
+
+| system | rows | unnamed | placeholder name | with uid | by star + date | without event time | midnight rule | incident date in window |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| clear | 142,232 | 34,582 | 0 | 103,931 | 15,969 | 15,958 | 14,304 | 15,334 |
+| cms | 5,831 | 987 | 985 | 4,059 | 87 | 822 | 0 | 5,217 |
 
 ## Probable split identities
 

@@ -52,9 +52,12 @@ test_that("the defaults are filled once and the selectors read them", {
   # event sources and the one shift source.
   expect_identical(named(spec$lookup_sources()),
                    c("arrest", "assignment", "award", "force", "military", "roster", "stop"))
-  expect_identical(named(spec$event_sources()), c("arrest", "contact", "force", "stop"))
+  expect_identical(named(spec$event_sources()),
+                   c("arrest", "complaint_accused", "contact", "force", "stop"))
   expect_identical(spec$shift_source()$name, "assignment")
   expect_identical(spec$force_source()$name, "force")
+  expect_identical(spec$accused_source()$name, "complaint_accused")
+  expect_null(spec$accused_source(filled))
   expect_identical(spec$officer_path(), "private/officer.parquet")
   expect_identical(spec$registry_path(), "private/officer-uid-registry.csv")
 })
@@ -76,4 +79,37 @@ test_that("a source's last stage writes its final table and its other stages db/
                    c("db/stages/raw/star.parquet", "db/stages/keyed/star.parquet"))
   expect_error(spec$stage_path(filled[[1L]], "keyed"), "unknown stage of source plain: keyed",
                fixed = TRUE)
+})
+
+test_that("a partition selects a key per value, and a reference names another source's unique key", {
+  keys <- list(a = c("first_name", "last_name", "yob"), b = officer$key())
+  split <- modifyList(joined, list(on = keys, partition = "system"))
+  expect_identical(spec$check_sources(list(split))[[1L]]$on, keys)
+  expect_error(spec$check_sources(list(modifyList(split, list(key = "asof", by = "last_name")))),
+               "source `joined` declares `partition` without a regular UID join", fixed = TRUE)
+  for (on in list(officer$key(), unname(keys), list(a = "yob", a = "yob"), list(a = 1))) {
+    expect_error(spec$check_sources(list(modifyList(split, list(on = NULL)) |> c(list(on = on)))),
+                 "source `joined` declares `partition`, so `on` must be a list of keys", fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(modifyList(joined, list(on = keys)))),
+               "source `joined` declares a list of keys in `on` without `partition`", fixed = TRUE)
+  expect_error(spec$check_sources(list(modifyList(split, list(partition = c("a", "b"))))),
+               "source `joined` declares `partition`, which must name one column", fixed = TRUE)
+
+  parent <- modifyList(plain, list(name = "parent", unique = "parent_id"))
+  child <- modifyList(plain, list(name = "child", references = c(parent = "parent_id")))
+  expect_identical(spec$check_sources(list(parent, child))[[2L]]$references, c(parent = "parent_id"))
+  refused <- list(
+    list(parent = "other_id"), list(nowhere = "parent_id"), list(child = "parent_id")
+  )
+  for (references in refused) {
+    target <- names(references)
+    expect_error(spec$check_sources(list(parent, modifyList(child, list(references = unlist(references))))),
+                 sprintf("source `child` refers to `%s` by `%s`, which is not the unique key of another source",
+                         target, references[[1L]]), fixed = TRUE)
+  }
+  wide <- modifyList(parent, list(unique = c("parent_id", "role")))
+  expect_error(spec$check_sources(list(wide, child)), "which is not the unique key", fixed = TRUE)
+  expect_error(spec$check_sources(list(parent, modifyList(child, list(references = "parent_id")))),
+               "source `child` declares `references`, which must name a column", fixed = TRUE)
 })
