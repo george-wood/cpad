@@ -72,12 +72,15 @@ box::use(
 #'            department personnel: assignment records or the roster.
 #'            `validation.md` counts the officers in these sources and the
 #'            officers supported only by others.
-#'   lookup   logical, optional (default FALSE). Whether the aliases in the
-#'            source's raw stage feed the officer lookup. Its raw stage must
-#'            then have every column of `officer$key()`, or the lookup stops.
-#'            Star has them but declares FALSE: its aliases come from roster
-#'            files that roster already reads, and the lookup does not depend
-#'            on it.
+#'   lookup   TRUE, FALSE or "complete", optional (default FALSE). Whether
+#'            the aliases in the source's raw stage feed the officer lookup.
+#'            Its raw stage must then have every column of `officer$key()`,
+#'            or the lookup stops. With "complete", only its complete aliases
+#'            feed it, those with a first name, last name and appointment
+#'            date. Its other aliases add nothing, not even an unresolved
+#'            alias. Star has the columns but declares FALSE: its aliases come
+#'            from roster files that roster already reads, and the lookup does
+#'            not depend on it.
 #'   badge_evidence list, optional. The source is evidence for the badge
 #'            history at `badge_path()`, built by `proc/badge.R`.
 #'            kind = "roster": the keyed stage has one row per released star
@@ -133,8 +136,12 @@ sources <- function() {
   # releases no usable appointment date, so its accused officers join on
   # name and birth year, and CLEAR's on the full key. Both then take the
   # star + date fallback at the incident dates. A CMS officer listed with
-  # different values in a `vary` column is one row. Complaints add no
-  # aliases to the lookup and no evidence to the badge history.
+  # different values in a `vary` column is one row. Only the complete
+  # aliases of the accused officers feed the lookup, which leaves out every
+  # CMS officer and the CLEAR officers without an appointment date: an
+  # unresolved alias with a name and birth year would join the CMS rows and
+  # make their `uid_reason` `officer_aliases`. Complaints add no evidence to
+  # the badge history.
   check_sources(list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE,
          keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
@@ -157,7 +164,7 @@ sources <- function() {
          order = c("complaint_date", "complaint_id"), id = "complaint_id", unique = "complaint_id"),
     list(name = "complaint_accused", key = "regular",
          on = list(clear = k, cms = c("first_name", "middle_initial", "last_name", "yob")),
-         partition = "system", event = TRUE, distinct = TRUE,
+         partition = "system", event = TRUE, distinct = TRUE, lookup = "complete",
          vary = c("race", "gender", "unit_at_complaint", "position_at_complaint", "on_duty", "finding"),
          order = c("dt", "complaint_id", "accused_id"), id = "accused_id", unique = "accused_id",
          references = c(complaint = "complaint_id"),
@@ -210,8 +217,9 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
 #' declares a field outside `fields`, lacks a required field, declares a
-#' logical field that is not TRUE or FALSE, or declares `vary` or
-#' `keyed_vary` without `distinct`. Stops when a source declares `partition`
+#' logical field that is not TRUE or FALSE or a `lookup` that is not TRUE,
+#' FALSE or "complete", or declares `vary` or `keyed_vary` without
+#' `distinct`. Stops when a source declares `partition`
 #' without a regular UID join and a list of keys in `on` named by distinct
 #' values, or such a list without `partition`, and when a reference does not
 #' name another source's unique key. Stops when a source is both badge
@@ -246,10 +254,13 @@ check_sources <- function(sources) {
     if (identical(s$key, "asof") && is.null(s$by)) {
       fail(s$name, "lacks the field `by`, which an asof UID join requires.")
     }
-    for (field in c("event", "shift", "distinct", "personnel", "lookup")) {
+    for (field in c("event", "shift", "distinct", "personnel")) {
       if (!is.null(s[[field]]) && !flag(s[[field]])) {
         fail(s$name, "declares `", field, "`, which must be TRUE or FALSE.")
       }
+    }
+    if (!is.null(s$lookup) && !flag(s$lookup) && !identical(s$lookup, "complete")) {
+      fail(s$name, "declares `lookup`, which must be TRUE, FALSE or \"complete\".")
     }
     for (field in c("vary", "keyed_vary")) {
       if (length(s[[field]]) && !isTRUE(s$distinct)) {
@@ -333,9 +344,19 @@ check_sources <- function(sources) {
 # TRUE.
 having <- function(specs, field) specs[vapply(specs, function(s) s[[field]], logical(1))]
 
-#' The sources whose raw stage feeds the officer lookup (`lookup`).
+#' The sources whose raw stage feeds the officer lookup (`lookup` TRUE or
+#' "complete").
 #' @export
-lookup_sources <- function(specs = sources()) having(specs, "lookup")
+lookup_sources <- function(specs = sources()) Filter(function(s) !isFALSE(s$lookup), specs)
+
+#' The names of the lookup sources whose aliases feed the officer lookup only
+#' when complete (`lookup = "complete"`), as `officer$generate_key()` takes
+#' them.
+#' @export
+complete_sources <- function(specs = sources()) {
+  complete <- Filter(function(s) identical(s$lookup, "complete"), specs)
+  vapply(complete, function(s) s$name, character(1))
+}
 
 #' The sources with an event (AID) stage.
 #' @export

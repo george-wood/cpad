@@ -68,19 +68,21 @@ empty_key <- function() {
 
 # The distinct normalized aliases of each source, with the source name in
 # `source`. Source names are the names of `paths`, or else the file names
-# without their extension. Stops when a source lacks a key column.
-collect_key <- function(paths) {
+# without their extension. A source named in `complete` gives only its
+# aliases with a complete name and appointment date. Stops when a source
+# lacks a key column.
+collect_key <- function(paths, complete = character()) {
   if (is.null(names(paths))) names(paths) <- sub("[.][^.]*$", "", basename(paths))
   keys <- Map(function(path, name) {
     frame <- pl$scan_parquet(path)
     absent <- setdiff(key(), names(frame))
     if (length(absent)) {
       stop(sprintf(paste("The officer lookup source `%s` has no column %s in its raw stage. Only a",
-                         "source with every key column can be declared `lookup = TRUE` in",
-                         "proc/spec.R."),
+                         "source with every key column can be declared `lookup` in proc/spec.R."),
                    name, paste(sprintf("`%s`", absent), collapse = ", ")), call. = FALSE)
     }
     rows <- as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
+    if (name %in% complete) rows <- rows[stats::complete.cases(rows[name_date]), , drop = FALSE]
     rows$source <- rep(name, nrow(rows))
     rows
   }, paths, names(paths))
@@ -439,15 +441,16 @@ resolve_no_year <- function(rows, candidates, registry) {
   output
 }
 
-# The aliases of the sources at `paths` and the evidence. `observed` holds
-# the distinct aliases, `incomplete` marks those without a complete name and
-# appointment date, `placeholder` those with a placeholder name, and `active`
-# holds the others with the registry aliases.
+# The aliases of the sources at `paths`, those named in `complete` only when
+# complete (`collect_key()`), and the evidence. `observed` holds the distinct
+# aliases, `incomplete` marks those without a complete name and appointment
+# date, `placeholder` those with a placeholder name, and `active` holds the
+# others with the registry aliases.
 # The CLEAR and supplemental rows keep the complete profiles with an employee
 # number or a supplemental UID, and CLEAR only the names and appointment
 # dates of active aliases.
-gather_evidence <- function(paths, clear_path, supplemental_path, registry_path) {
-  occurrences <- collect_key(paths)
+gather_evidence <- function(paths, clear_path, supplemental_path, registry_path, complete) {
+  occurrences <- collect_key(paths, complete)
   observed <- unique(occurrences[key()])
   incomplete <- !stats::complete.cases(observed[name_date])
   placeholder <- has_placeholder_name(observed)
@@ -559,18 +562,22 @@ assemble_lookup <- function(rows, occurrences, clear, registry) {
 #' `placeholder_name`, and a registry row with one stops the lookup.
 #'
 #' `paths` are the raw stages of the sources, named by source, and each has
-#' every column of `key()`. `sources` lists the sources in which each alias
-#' occurs, sorted. An alias that occurs in no source has the `labels()` of
-#' its origin there instead.
+#' every column of `key()`. The sources named in `complete` add only their
+#' complete aliases, with a first name, last name and appointment date, and
+#' their other aliases add nothing. `sources` lists the sources in which each
+#' alias occurs, sorted, counting only the complete aliases of a source in
+#' `complete`. An alias that occurs in no source has the `labels()` of its
+#' origin there instead.
 #' `uid_sources` lists the sources that support the alias's officer, sorted:
 #' the source names in `sources`, without labels, over the aliases that share
 #' its UID, or in the alias's own `sources` without a UID. It is empty for an
 #' officer that no source supports.
 #' @export
 generate_key <- function(paths, clear_path = NULL, supplemental_path = NULL,
-                         uid_key_path = "private/officer-uid.key", registry_path = NULL) {
+                         uid_key_path = "private/officer-uid.key", registry_path = NULL,
+                         complete = character()) {
   hash <- uid_hasher(uid_key_path)
-  evidence <- gather_evidence(paths, clear_path, supplemental_path, registry_path)
+  evidence <- gather_evidence(paths, clear_path, supplemental_path, registry_path, complete)
   dated <- resolve_dated(evidence, hash)
   undated <- resolve_undated(evidence, dated$matched)
   assemble_lookup(do.call(rbind, c(list(dated$matched), undated)), evidence$occurrences, dated$clear,

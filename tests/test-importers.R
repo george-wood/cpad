@@ -54,7 +54,7 @@ promised <- function(s) {
     `event time` = if (s$event) "dt",
     vary = s$vary,
     keyed_vary = s$keyed_vary,
-    `officer lookup key` = if (s$lookup) officer$key(),
+    `officer lookup key` = if (!isFALSE(s$lookup)) officer$key(),
     `badge consumer star and dates` = if (!is.null(s$badge_consumer)) {
       c("star", s$badge_consumer$dates)
     },

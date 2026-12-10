@@ -21,8 +21,21 @@ test_that("a source declares only the documented fields and every required one",
                fixed = TRUE)
   expect_error(spec$check_sources(list(modifyList(joined, list(key = "asof")))),
                "source `joined` lacks the field `by`", fixed = TRUE)
-  expect_error(spec$check_sources(list(modifyList(plain, list(lookup = "yes")))),
-               "source `plain` declares `lookup`, which must be TRUE or FALSE", fixed = TRUE)
+  for (lookup in list("yes", "Complete", NA, c(TRUE, TRUE), c("complete", "complete"))) {
+    expect_error(spec$check_sources(list(modifyList(plain, list(lookup = lookup)))),
+                 "source `plain` declares `lookup`, which must be TRUE, FALSE or \"complete\"",
+                 fixed = TRUE)
+  }
+})
+
+test_that("a source declared lookup = \"complete\" feeds the lookup with its complete aliases only", {
+  complete <- modifyList(joined, list(name = "complete", lookup = "complete"))
+  every <- modifyList(plain, list(lookup = TRUE))
+  filled <- spec$check_sources(list(every, complete, joined))
+  expect_identical(filled[[2L]]$lookup, "complete")
+  expect_identical(named(spec$lookup_sources(filled)), c("plain", "complete"))
+  expect_identical(spec$complete_sources(filled), "complete")
+  expect_identical(spec$complete_sources(filled[c(1L, 3L)]), character())
 })
 
 test_that("only a distinct source declares vary and keyed_vary", {
@@ -48,10 +61,13 @@ test_that("the defaults are filled once and the selectors read them", {
   expect_error(spec$shift_source(filled), "exactly one source with a shift stage, not 0", fixed = TRUE)
   expect_null(spec$force_source(filled))
 
-  # The pipeline's sources: the seven sources of the officer lookup, the
+  # The pipeline's sources: the eight sources of the officer lookup, of
+  # which the accused officers of complaints add only complete aliases, the
   # event sources and the one shift source.
   expect_identical(named(spec$lookup_sources()),
-                   c("arrest", "assignment", "award", "force", "military", "roster", "stop"))
+                   c("arrest", "assignment", "award", "complaint_accused", "force", "military", "roster",
+                     "stop"))
+  expect_identical(spec$complete_sources(), "complaint_accused")
   expect_identical(named(spec$event_sources()),
                    c("arrest", "complaint_accused", "contact", "force", "stop"))
   expect_identical(spec$shift_source()$name, "assignment")

@@ -455,8 +455,8 @@ update_registry <- function(existing, current, plan, lines) {
 }
 
 # The inputs of the officer lookup, as the targets store under `root` records
-# them: the raw stages it reads, named by source, and the evidence and key
-# files.
+# them: the raw stages it reads, named by source, the sources whose aliases it
+# reads only when complete, and the evidence and key files.
 store_inputs <- function(root) {
   store <- file.path(root, "_targets")
   read <- function(name) {
@@ -472,6 +472,7 @@ store_inputs <- function(root) {
       vapply(lookup_sources, function(s) file.path(root, spec$stage_path(s, "raw")), character(1)),
       vapply(lookup_sources, function(s) s$name, character(1))
     ),
+    complete = spec$complete_sources(),
     clear_path = read("clear_officer_evidence"),
     supplemental_path = read("supplemental_officer_evidence"),
     uid_key_path = read("officer_uid_key")
@@ -489,7 +490,7 @@ check_merges <- function(registry, current, plan, lines, inputs, dir) {
   utils::write.csv(registry[registry_columns], temporary, row.names = FALSE, na = "")
   rebuilt <- as.data.frame(officer$generate_key(
     inputs$paths, clear_path = inputs$clear_path, supplemental_path = inputs$supplemental_path,
-    uid_key_path = inputs$uid_key_path, registry_path = temporary
+    uid_key_path = inputs$uid_key_path, registry_path = temporary, complete = inputs$complete
   )$select(!!!c(officer$key(), "uid", "uid_reason"))$collect())
   m <- match(alias_text(current), alias_text(rebuilt))
   after <- rebuilt$uid[m]

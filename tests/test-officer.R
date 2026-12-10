@@ -331,6 +331,60 @@ test_that("the lookup records the sources of each alias and those that support i
                    sort(c("derived", "clear", "registry", "stage", "other")))
 })
 
+test_that("a source named in `complete` adds its complete aliases and none of its incomplete ones", {
+  f <- fixture()
+  undated <- function(rows) transform(rows, appointed = as.Date(NA))
+  # An existing-style source: a complete alias and an alias without an
+  # appointment date.
+  write_officer_parquet(rbind(officers("ALICE", "D", 1950), undated(officers("ALICE", "D", 1950))), f$stage)
+  # A source of complete aliases, a known one and one of a new profile, and
+  # of incomplete ones: the other source's alias without an appointment
+  # date, one with a new name and birth year and no appointment date, and one
+  # without a first name.
+  accused <- rbind(
+    officers("ALICE", "D", 1950), officers("GWEN", "H", 1965, "2003-02-01"),
+    undated(officers(c("ALICE", "HANK"), "D", c(1950, 1970))),
+    transform(officers("IRIS", "K", 1975), first_name = NA_character_)
+  )
+  write_officer_parquet(accused, f$other)
+  paths <- c(arrest = f$stage, complaint_accused = f$other)
+  map <- collect_lookup(f, paths, complete = "complaint_accused")
+
+  # The same lookup as from the source's complete aliases alone, named alike.
+  write_officer_parquet(accused[1:2, ], f$other)
+  expect_equal(map, collect_lookup(f, paths))
+  # The incomplete aliases add no row, and the one that the other source has
+  # keeps only that source.
+  expect_false(any(map$first_name %in% c("HANK", NA)))
+  shared <- which(map$first_name %in% "ALICE" & is.na(map$appointed))
+  expect_equal(length(shared), 1L)
+  expect_identical(as.character(map$sources[[shared]]), "arrest")
+  expect_equal(map$uid_reason[shared], "incomplete_officer_key")
+  # The complete aliases resolve, and each officer's sources name it.
+  gwen <- map[map$first_name %in% "GWEN", ]
+  expect_true(nrow(gwen) == 2L && all(!is.na(gwen$uid)))
+  expect_identical(lapply(gwen$uid_sources, as.character), rep(list("complaint_accused"), 2))
+  alice <- map[map$first_name %in% "ALICE" & !is.na(map$appointed), ]
+  expect_identical(lapply(alice$uid_sources, as.character), rep(list(c("arrest", "complaint_accused")), 2))
+})
+
+test_that("a lookup source not named in `complete` still records its incomplete aliases", {
+  f <- fixture()
+  rows <- rbind(
+    officers("ALICE", "D", 1950), transform(officers("ALICE", "D", 1950), appointed = as.Date(NA)),
+    transform(officers("IRIS", "K", 1975), first_name = NA_character_)
+  )
+  write_officer_parquet(rows, f$stage)
+  write_officer_parquet(officers("GWEN", "H", 1965), f$other)
+  for (complete in list(character(), "complaint_accused")) {
+    map <- collect_lookup(f, c(arrest = f$stage, complaint_accused = f$other), complete = complete)
+    incomplete <- is.na(map$first_name) | is.na(map$appointed)
+    expect_equal(sum(incomplete), 2L)
+    expect_true(all(is.na(map$uid[incomplete]) & map$uid_reason[incomplete] == "incomplete_officer_key"))
+    expect_identical(lapply(map$sources[incomplete], as.character), rep(list("arrest"), 2))
+  }
+})
+
 test_that("a lookup source without every key column stops the lookup, naming it", {
   f <- fixture()
   write_officer_parquet(officers("ALICE", "D", 1950), f$stage)

@@ -119,13 +119,14 @@ sink_lf <- function(lf, out_path, key) {
   out_path
 }
 
-sink_officer <- function(paths, clear, supplemental, uid_key, registry, out_path, key) {
+sink_officer <- function(paths, complete, clear, supplemental, uid_key, registry, out_path, key) {
   sink_lf(officer$generate_key(
     paths = paths,
     clear_path = clear,
     supplemental_path = supplemental,
     uid_key_path = uid_key,
-    registry_path = if (length(registry)) registry else NULL
+    registry_path = if (length(registry)) registry else NULL,
+    complete = complete
   ), out_path, key)
   Sys.chmod(out_path, "0600")
   out_path
@@ -191,15 +192,17 @@ officer_inputs <- list(
 
 # The explicit list of raw target symbols gives targets dependency edges.
 # Their names are the source names that the lookup records in `sources`.
-# Only the sources declared `lookup` add aliases.
+# Only the sources declared `lookup` add aliases, and those declared
+# "complete" (complaint_accused) only their complete aliases.
 officer_target <- tar_target_raw(
   "officer_parquet",
   substitute(
     sink_officer(
-      PATHS, clear_officer_evidence, supplemental_officer_evidence,
+      PATHS, COMPLETE, clear_officer_evidence, supplemental_officer_evidence,
       officer_uid_key, officer_registry, OUT, KEY
     ),
     list(PATHS = call_of("c", targets_of(spec$lookup_sources(specs), "raw")),
+         COMPLETE = spec$complete_sources(specs),
          OUT = spec$officer_path(), KEY = spec$officer_order())
   )
 )

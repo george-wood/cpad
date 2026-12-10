@@ -2,6 +2,7 @@ options(box.path = normalizePath(if (file.exists("proc/complaint_files.R")) "." 
 box::use(
   polars[pl],
   proc/complaint_files,
+  proc/officer,
   proc/uid,
   import/complaint,
   import/complaint_accused,
@@ -323,6 +324,41 @@ test_that("each system's rows join on its own key, and a CMS row never by name a
   expect_identical(outcomes$row, c(2L, 4L, 5L))
   expect_identical(outcomes$uid_status, c("resolved", "unmatched", "resolved"))
   expect_identical(outcomes$.badge_uid, id16(c(1, 2, 2)))
+})
+
+test_that("a CMS row keeps its own reason when the accused officers feed the lookup with complete aliases", {
+  dir <- tempfile("complaint-uid-")
+  dir.create(dir)
+  key <- file.path(dir, "uid.key")
+  writeLines(strrep("c", 64), key)
+  # A CLEAR officer with a complete alias, the same officer without an
+  # appointment date in CLEAR, and the officer in CMS, which releases no
+  # appointment date.
+  rows <- write_rows(file.path(dir, "accused.parquet"), list(
+    list("clear", "ALPHA", "Q", "ONE", "2000-01-01", 1970, NA),
+    list("clear", "ALPHA", "Q", "ONE", NA, 1970, NA),
+    list("cms", "ALPHA", "Q", "ONE", NA, 1970, "800")
+  ))
+  joined <- function(complete) {
+    lookup <- file.path(dir, "officer.parquet")
+    officer$generate_key(c(complaint_accused = rows), uid_key_path = key, complete = complete)$collect()$
+      write_parquet(lookup)
+    list(lookup = as.data.frame(pl$read_parquet(lookup)),
+         rows = as.data.frame(uid$join(rows, on, officer_path = lookup, partition = "system")$sort("row")$collect()))
+  }
+  got <- joined("complaint_accused")
+  # The lookup has the complete alias and the one it derives without a
+  # middle initial, and no alias without an appointment date.
+  expect_equal(nrow(got$lookup), 2L)
+  expect_false(anyNA(got$lookup$appointed))
+  expect_identical(got$rows$uid[c(1L, 3L)], rep(unique(got$lookup$uid), 2))
+  expect_identical(got$rows$uid_reason, c("officer_profile", "incomplete_officer_key", "officer_profile"))
+  # Read with every alias, the unresolved alias would join the CMS row beside
+  # the resolved one and make its reason `officer_aliases`.
+  every <- joined(character())
+  expect_equal(nrow(every$lookup), 3L)
+  expect_identical(every$rows$uid, got$rows$uid)
+  expect_identical(every$rows$uid_reason[3L], "officer_aliases")
 })
 
 test_that("a system without a key stops the UID join, naming it", {
