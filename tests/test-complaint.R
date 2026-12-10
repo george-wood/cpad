@@ -352,7 +352,7 @@ test_that("a CLEAR penalty description gives the stage and status before log 100
   expect_identical(got$penalty, c("SUSPENSION", "SUSPENSION", NA, "REPRIMAND", "SUSPENSION",
                                   "VIOLATION NOTED", "REPRIMAND"))
   expect_identical(got$days, c(45L, 5L, NA, NA, 10L, NA, NA))
-  expect_identical(got$status, c("SUSPENDED OVER 30 DAYS", NA, "No Penalty", NA, NA, NA, NA))
+  expect_identical(got$status, c("SUSPENDED OVER 30 DAYS", NA, "NO PENALTY", NA, NA, NA, NA))
   expect_true(all(is.na(got$code)))
   expect_identical(got$complaint_id, c("999902", "999902", "999903", "999904", "1999904", "1999906",
                                        "999909"))
@@ -438,6 +438,28 @@ test_that("a CMS penalty with an unknown code or without the code form stops the
     expect_error(complaint_penalty$build(files(cms = cms_penalties(value))),
                  "1 CMS penalties do not have the form `NNN - LABEL`.", fixed = TRUE)
   }
+})
+
+test_that("a CLEAR status is upper case without leading asterisks, and a CMS status stays as it is", {
+  got <- clear_penalty_rows(clear_penalties(
+    # Mixed case, leading asterisks, and asterisks followed by a space.
+    list(LOG_NO = "999911", ACCUSATION_ID = "90000031", PENALTY_DESC = "FINAL- No Penalty"),
+    list(LOG_NO = "999912", ACCUSATION_ID = "90000032", PENALTY_DESC = "FINAL- **Penalty Not Served"),
+    list(LOG_NO = "999913", ACCUSATION_ID = "90000033", PENALTY_DESC = "INITIAL- ** NOT SERVED"),
+    # Asterisks after the start stay, and a status of asterisks alone is null.
+    list(LOG_NO = "999914", ACCUSATION_ID = "90000034", PENALTY_DESC = "FINAL- NOT * SERVED*"),
+    list(LOG_NO = "999915", ACCUSATION_ID = "90000035", PENALTY_CD = "REPRIMAND", PENALTY_DESC = "FINAL- **")
+  ))
+  expect_identical(got$accusation_id, c("90000031", "90000032", "90000033", "90000034", "90000035"))
+  expect_identical(got$stage, c("final", "final", "initial", "final", "final"))
+  expect_identical(got$status, c("NO PENALTY", "PENALTY NOT SERVED", "NOT SERVED", "NOT * SERVED*", NA))
+  # A CMS status stays as `cms_penalties` gives it.
+  got <- built(complaint_penalty, files(cms = cms_penalties(c(cms_penalty("200"), cms_penalty("600")))))
+  cms <- got[got$system == "cms", ]
+  cms <- cms[order(cms$code), ]
+  expect_identical(cms$code, c("200", "600"))
+  expect_identical(cms$status, c("SUSPENDED OVER 30 DAYS",
+                                 "NO ACTION TAKEN / NOT SUSTAINED / EXONERATED / UNFOUNDED"))
 })
 
 test_that("the penalty rows are distinct records with the accused_id of complaint_accused", {

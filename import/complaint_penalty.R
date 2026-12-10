@@ -31,18 +31,23 @@ output <- c("accused_id", "complaint_id", "system", "stage", "penalty", "days", 
 # FINAL, alone or followed by a dash and the status.
 label_pattern <- "^(INITIAL|FINAL)(-(.*))?$"
 
+# The leading asterisks of a CLEAR status, with any space after them.
+asterisks <- "^[*]+\\s*"
+
 # A CMS penalty: the code, a dash and its label.
 cms_pattern <- "^([0-9]{3}) - .+$"
 
 # The penalty records of the CLEAR rows `rows`, with `stage` (lower case) and
-# `status` (the label after the stage, trimmed) from `PENALTY_DESC`, which
+# `status` (the label after the stage, trimmed, without its leading
+# `asterisks` and in upper case, null when empty) from `PENALTY_DESC`, which
 # `complaint_files` keeps only before `remark_log`, and `days` as an integer.
 # Stops when a description does not have the stage pattern or a number of
 # days is not a whole number.
 clear_rows <- function(rows) {
   label <- pl$col("penalty_label")
   stage <- label$str$extract(label_pattern, 1L)
-  status <- label$str$extract(label_pattern, 3L)$str$strip_chars()
+  status <- label$str$extract(label_pattern, 3L)$str$strip_chars()$
+    str$replace(asterisks, "")$str$to_uppercase()
   days <- pl$col("days")
   n <- as.data.frame(rows$select(
     (label$is_not_null() & stage$is_null())$sum()$alias("labels"),
