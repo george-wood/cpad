@@ -104,11 +104,14 @@ box::use(
 #'            reported action. `validation.md` counts the identifiers with
 #'            more than one `uid` and those whose rows disagree outside these
 #'            columns and the linkage columns.
-#'   references character, optional. Columns that refer to the rows of other
-#'            sources, named by source: each names the unique key of that
-#'            source, a single column. `validation.md` checks that every value
-#'            of the column in the source's last stage is in the last stage
-#'            of the named source.
+#'   references character or list, optional. Columns that refer to the rows
+#'            of other sources, named by source: each names the unique key of
+#'            that source, a single column, or its identifier. `validation.md`
+#'            checks that every value of the column in the source's last stage
+#'            is in the last stage of the named source. An entry can instead
+#'            be a list of the `column` and `where`, a list of values named by
+#'            column: the check then covers only the rows whose value in each
+#'            such column is one of its values.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary` and `references`
 #' in the built files.
@@ -141,7 +144,10 @@ sources <- function() {
   # CMS officer and the CLEAR officers without an appointment date: an
   # unresolved alias with a name and birth year would join the CMS rows and
   # make their `uid_reason` `officer_aliases`. Complaints add no evidence to
-  # the badge history.
+  # the badge history. The penalties of the accused officers are unique only
+  # in every column. A complaint and a force report are paired by the CLEAR
+  # case file or by the report's `cr`, and only the pairs from the force file
+  # must name a report in the force table.
   check_sources(list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE,
          keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
@@ -172,6 +178,14 @@ sources <- function() {
     list(name = "complaint_allegation", key = "none", event = FALSE, distinct = TRUE,
          vary = "recommended_finding", order = c("complaint_id", "accused_id", "category_code"),
          unique = c("accused_id", "category_code", "category"),
+         references = c(complaint = "complaint_id", complaint_accused = "accused_id")),
+    list(name = "complaint_force", key = "none", event = FALSE,
+         order = c("complaint_id", "force_id"), unique = c("complaint_id", "force_id"),
+         references = list(complaint = "complaint_id",
+                           force = list(column = "force_id", where = list(source = c("force", "both"))))),
+    list(name = "complaint_penalty", key = "none", event = FALSE, distinct = TRUE,
+         order = c("complaint_id", "accused_id", "stage"),
+         unique = c("accused_id", "complaint_id", "system", "stage", "penalty", "days", "status", "code"),
          references = c(complaint = "complaint_id", complaint_accused = "accused_id")),
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
@@ -222,7 +236,7 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' `distinct`. Stops when a source declares `partition`
 #' without a regular UID join and a list of keys in `on` named by distinct
 #' values, or such a list without `partition`, and when a reference does not
-#' name another source's unique key. Stops when a source is both badge
+#' name another source's unique key or identifier. Stops when a source is both badge
 #' evidence and a badge consumer, when a badge field is malformed, or when
 #' badge evidence or consumers lack exactly one roster.
 #' @export
@@ -232,6 +246,15 @@ check_sources <- function(sources) {
   }
   text <- function(x) is.character(x) && length(x) > 0L && !anyNA(x) && all(nzchar(x))
   flag <- function(x) is.logical(x) && length(x) == 1L && !is.na(x)
+  # A reference names one column, or is a list of the `column` and `where`,
+  # a list of values named by distinct columns.
+  reference_ok <- function(x) {
+    if (!is.list(x)) return(text(x) && length(x) == 1L)
+    where <- x$where
+    length(x) == 2L && setequal(names(x), c("column", "where")) && text(x$column) &&
+      length(x$column) == 1L && is.list(where) && length(where) > 0L && text(names(where)) &&
+      !anyDuplicated(names(where)) && all(vapply(where, text, logical(1)))
+  }
   defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE,
                    vary = character(), keyed_vary = character())
   rosters <- character()
@@ -280,7 +303,8 @@ check_sources <- function(sources) {
     } else if (is.list(s$on)) {
       fail(s$name, "declares a list of keys in `on` without `partition`.")
     }
-    if (!is.null(s$references) && (!text(s$references) || !text(names(s$references)))) {
+    if (!is.null(s$references) && (!text(names(s$references)) ||
+                                     !all(vapply(s$references, reference_ok, logical(1))))) {
       fail(s$name, "declares `references`, which must name a column for each source it refers to.")
     }
     evidence <- s$badge_evidence
@@ -329,11 +353,12 @@ check_sources <- function(sources) {
   declared <- vapply(sources, function(s) s$name, character(1))
   for (s in sources) {
     for (target in names(s$references)) {
-      column <- s$references[[target]]
+      column <- reference_column(s$references[[target]])
       referred <- sources[declared == target]
-      if (!length(referred) || identical(target, s$name) || !identical(referred[[1L]]$unique, column)) {
-        fail(s$name, "refers to `", target, "` by `", column, "`, which is not the unique key of ",
-             "another source.")
+      if (!length(referred) || identical(target, s$name) ||
+            !(identical(referred[[1L]]$unique, column) || identical(referred[[1L]]$id, column))) {
+        fail(s$name, "refers to `", target, "` by `", column, "`, which is not the unique key or the ",
+             "identifier of another source.")
       }
     }
   }
@@ -388,6 +413,27 @@ force_source <- function(specs = sources()) {
 accused_source <- function(specs = sources()) {
   Find(function(s) identical(s$name, "complaint_accused"), event_sources(specs))
 }
+
+#' The complaint tables whose rows `diagnostics.md` counts, besides the
+#' accused officers: the complaints (`complaint`), the penalties of the
+#' accused officers (`penalty`) and the pairs of a complaint and a force
+#' report (`force_link`). Each is NULL without one.
+#' @export
+complaint_sources <- function(specs = sources()) {
+  named <- function(name) Find(function(s) identical(s$name, name), specs)
+  list(complaint = named("complaint"), penalty = named("complaint_penalty"),
+       force_link = named("complaint_force"))
+}
+
+#' The column of a reference of a source's `references`: the entry itself, or
+#' the `column` of an entry with `where`.
+#' @export
+reference_column <- function(reference) if (is.list(reference)) reference$column else reference
+
+#' The values that select the rows a reference covers, named by column, or
+#' NULL when it covers every row.
+#' @export
+reference_where <- function(reference) if (is.list(reference)) reference$where
 
 #' Path of the badge history, the table of star evidence that `proc/badge.R`
 #' builds from the badge evidence sources.

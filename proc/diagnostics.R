@@ -37,6 +37,14 @@
 #' `uid` and by star + date, without an event time and of those by the
 #' midnight rule, and with an incident date in the assignment window.
 #'
+#' With the penalties of the accused officers (`spec$complaint_sources()`),
+#' tables count their rows by system and stage and by system and `penalty`,
+#' and the accused officers with a record and with a penalty. With the pairs
+#' of a complaint and a force report, a table counts them by `source` and
+#' system, with those whose report is in the force table and whose `cb` and
+#' `rd` are in the arrest and stop tables, and a line counts the force
+#' reports whose `cr` is no complaint.
+#'
 #' With a badge history and a force table, a further table counts the
 #' probable split identities of `proc/identity.R`: the candidate pairs of UIDs
 #' by differing field and signal, those found by several signals as combined,
@@ -198,6 +206,127 @@ accused_lines <- function(source, root, bounds) {
   )
 }
 
+# The file of the last stage of the source `s`.
+last_stage <- function(s) spec$stage_path(s, utils::tail(spec$stages(s), 1L))
+
+# A count as text, or a dash when it is NA.
+count_text <- function(x) {
+  ifelse(is.na(x), "—", format(x, big.mark = ",", trim = TRUE, scientific = FALSE))
+}
+
+# A label as a table cell, `(null)` when it is NA.
+cell <- function(x) ifelse(is.na(x), "(null)", x)
+
+# The penalty records of `source` under `root` by system and stage and by
+# system and `penalty`, and the accused officers by system in the event
+# stage of `accused` with a record and with a non-null `penalty`.
+penalty_lines <- function(source, accused, root) {
+  if (is.null(source)) return(character())
+  frame <- pl$scan_parquet(file.path(root, last_stage(source)))
+  by <- function(...) {
+    columns <- c(...)
+    as.data.frame(frame$group_by(!!!columns)$agg(pl$len()$alias("rows"))$
+                    sort(!!!columns, nulls_last = TRUE)$collect())
+  }
+  stages <- by("system", "stage")
+  penalties <- by("system", "penalty")
+  officers <- as.data.frame(frame$group_by("system")$agg(
+    pl$col("accused_id")$n_unique()$alias("records"),
+    pl$col("accused_id")$filter(pl$col("penalty")$is_not_null())$n_unique()$alias("penalty")
+  )$sort("system")$collect())
+  if (!is.null(accused)) {
+    totals <- as.data.frame(pl$scan_parquet(file.path(root, last_stage(accused)))$group_by("system")$
+                              agg(pl$len()$alias("accused"))$collect())
+    officers <- merge(officers, totals, by = "system", all = TRUE)
+  } else {
+    officers$accused <- NA_real_
+  }
+  officers <- officers[order(officers$system, method = "radix"), , drop = FALSE]
+  c(
+    "",
+    "## Penalties of accused officers",
+    "",
+    paste(sprintf("The rows of `%s` by system and stage, and by system and `penalty`.", last_stage(source)),
+          "A null `stage` is a CLEAR record of log 1000001 or later, whose remark is left out, or of an",
+          "earlier log without a `PENALTY_DESC`. A null `penalty` is a released outcome without a penalty",
+          "code, such as `FINAL- No Penalty` in CLEAR or code 600 in CMS. _With a record_ and _with a",
+          "penalty_ count the accused officers with at least one row and with at least one non-null",
+          "`penalty`."),
+    "",
+    "| system | stage | rows |",
+    "|---|---|---:|",
+    sprintf("| %s | %s | %s |", stages$system, cell(stages$stage), count_text(stages$rows)),
+    "",
+    "| system | penalty | rows |",
+    "|---|---|---:|",
+    sprintf("| %s | %s | %s |", penalties$system, cell(penalties$penalty), count_text(penalties$rows)),
+    "",
+    "| system | accused officers | with a record | with a penalty |",
+    "|---|---:|---:|---:|",
+    sprintf("| %s | %s | %s | %s |", officers$system, count_text(officers$accused),
+            count_text(officers$records), count_text(officers$penalty))
+  )
+}
+
+# The pairs of a complaint and a force report of `source` under `root`, by
+# `source` and system, with the rows whose `force_id` is a report in the
+# force event table and those whose `cb` and `rd` are in the arrest and stop
+# event tables, among `event_paths` (a dash without the table), and the
+# force reports whose `cr` is no `complaint_id` of the complaint table of
+# `complaint`.
+link_lines <- function(source, complaint, event_paths, root) {
+  if (is.null(source)) return(character())
+  frame <- pl$scan_parquet(file.path(root, last_stage(source)))
+  keys <- c("source", "system")
+  n <- frame$group_by(!!!keys)$agg(pl$len()$alias("rows"))
+  # Each count: the event table, its column and the column of `frame` that
+  # takes its values.
+  matches <- list(force = c("force", "force_id", "force_id"), arrest_cb = c("arrest", "arrest_id", "cb"),
+                  arrest_rd = c("arrest", "rd", "rd"), stop_rd = c("stop", "rd", "rd"))
+  for (name in names(matches)) {
+    m <- matches[[name]]
+    if (!m[[1L]] %in% names(event_paths)) {
+      n <- n$with_columns(pl$lit(NA_real_)$alias(name))
+      next
+    }
+    values <- pl$scan_parquet(event_paths[[m[[1L]]]])$select(pl$col(m[[2L]])$alias(m[[3L]]))$
+      drop_nulls()$unique()
+    found <- frame$join(values, on = m[[3L]], how = "semi")$group_by(!!!keys)$agg(pl$len()$alias(name))
+    n <- n$join(found, on = keys, how = "left")$with_columns(pl$col(name)$fill_null(0L))
+  }
+  n <- as.data.frame(n$sort(!!!keys)$collect())
+  unnamed <- NULL
+  if ("force" %in% names(event_paths) && !is.null(complaint)) {
+    ids <- pl$scan_parquet(file.path(root, last_stage(complaint)))$select(pl$col("complaint_id")$alias("cr"))
+    reports <- pl$scan_parquet(event_paths[["force"]])$filter(pl$col("cr")$is_not_null())$
+      select("force_id", "cr")
+    unnamed <- as.data.frame(pl$concat(
+      reports$select(pl$col("force_id")$n_unique()$alias("reports")),
+      reports$join(ids, on = "cr", how = "anti")$select(pl$col("force_id")$n_unique()$alias("unnamed")),
+      how = "horizontal"
+    )$collect())
+  }
+  c(
+    "",
+    "## Complaints and force reports",
+    "",
+    paste(sprintf("The rows of `%s` by `source` and system.", last_stage(source)),
+          "_In force_ counts the rows whose `force_id` is a report in the force table, _`cb` an arrest_",
+          "those whose `cb` is an `arrest_id`, and _`rd` in arrest_ and _`rd` in stop_ those whose `rd`",
+          "is an `rd` of the arrest and stop tables."),
+    "",
+    "| source | system | rows | in force | `cb` an arrest | `rd` in arrest | `rd` in stop |",
+    "|---|---|---:|---:|---:|---:|---:|",
+    sprintf("| %s | %s | %s | %s | %s | %s | %s |", n$source, n$system, count_text(n$rows),
+            count_text(n$force), count_text(n$arrest_cb), count_text(n$arrest_rd), count_text(n$stop_rd)),
+    if (!is.null(unnamed)) c(
+      "",
+      sprintf("_Force reports with a `cr` that is no `complaint_id`: %s of the %s reports with a `cr`._",
+              count_text(unnamed$unnamed), count_text(unnamed$reports))
+    )
+  )
+}
+
 # The tied candidates at `path`: their rows, their (`uid`, `dt`) pairs, and
 # the pairs whose candidates all have one start and one end in the shift-level
 # assignment table at `assignment_path`.
@@ -231,7 +360,7 @@ tie_line <- function(ties) {
 
 # Write the report's lines to `path` and print them.
 write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL,
-                           accused = character()) {
+                           accused = character(), complaints = character()) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -249,6 +378,7 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
                                                  as.list(unname(r)))), character(1)),
     tie_line(ties),
     accused,
+    complaints,
     identities
   )
   writeLines(lines)
@@ -258,8 +388,9 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
 #' Build the diagnostics report from the files that `sources` lay out under
 #' `root`: the event tables, one row each in the order of the event sources,
 #' the shift stage (for the coverage bounds) and the tied candidates; the raw
-#' and event stages of the accused officers of complaints; and for the
-#' probable split identities, the files of `identity$inputs()`.
+#' and event stages of the accused officers of complaints; the tables of
+#' `spec$complaint_sources()`; and for the probable split identities, the
+#' files of `identity$inputs()`.
 #'
 #' @param out_path Where to write the markdown file.
 #' @param sources The sources, as `spec$sources()` declares them.
@@ -282,6 +413,9 @@ build <- function(out_path, sources = spec$sources(), root = ".") {
   ties <- if (length(events)) tie_counts(file.path(root, spec$tie_path()), assignment_path)
   identities <- identity_lines(identity$inputs(root, sources))
   accused <- accused_lines(spec$accused_source(sources), root, bounds)
-  write_markdown(out_path, bounds, rows, identities, ties, accused)
+  tables <- spec$complaint_sources(sources)
+  complaints <- c(penalty_lines(tables$penalty, spec$accused_source(sources), root),
+                  link_lines(tables$force_link, tables$complaint, event_paths, root))
+  write_markdown(out_path, bounds, rows, identities, ties, accused, complaints)
   out_path
 }

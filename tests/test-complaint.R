@@ -2,16 +2,21 @@ options(box.path = normalizePath(if (file.exists("proc/complaint_files.R")) "." 
 box::use(
   polars[pl],
   proc/complaint_files,
+  proc/integrity,
   proc/officer,
+  proc/spec,
   proc/uid,
   import/complaint,
   import/complaint_accused,
   import/complaint_allegation,
+  import/complaint_force,
+  import/complaint_penalty,
+  import/force,
   testthat[expect_equal, expect_error, expect_false, expect_identical, expect_true, test_that]
 )
 
-# Synthetic complaint files: every log number, accusation ID, name and star
-# below is made up.
+# Synthetic complaint and force files: every log number, accusation ID, name,
+# star and report, CB and RD number below is made up.
 
 # A CSV of `rows`, each a named list of values by raw column, with the
 # columns `header`. A column that a row leaves out is blank, a value with a
@@ -38,8 +43,8 @@ write_csv <- function(path, header, rows, bom = FALSE, eol = "\n") {
 # The raw columns of a file, with the columns that no importer reads.
 header <- function(table, system, extra) c(names(complaint_files$columns(table, system)), extra)
 
-# Text that only columns no importer reads hold: the narrative, the
-# penalties and, from log 1000001, the CLEAR finding remark.
+# Text that only columns no importer reads hold: the narrative and, from log
+# 1000001, the CLEAR finding and penalty remarks.
 secret <- "SECRET TEXT"
 
 clear_case <- function() {
@@ -51,14 +56,20 @@ clear_case <- function() {
   }
   list(
     # Log 1999901 has four case rows over three dates. One row has another
-    # beat.
-    row(" 1999901 ", "1/02/2015", "8:00 AM", BEAT_OF_INCIDENT = "1111"),
-    row("1999901", "01/01/2015", "02:00 PM", BEAT_OF_INCIDENT = "1111"),
-    row("1999901", "1/1/2015", "9:30 AM", BEAT_OF_INCIDENT = "1112"),
+    # beat. Two rows list one tactical response report, which the force file
+    # also pairs with the log, and one row a report that the force file
+    # lacks.
+    row(" 1999901 ", "1/02/2015", "8:00 AM", BEAT_OF_INCIDENT = "1111", TRR_NO = "900001",
+        CB_NO = "80000001", RD_NO = "ZZ700001"),
+    row("1999901", "01/01/2015", "02:00 PM", BEAT_OF_INCIDENT = "1111", TRR_NO = "900001",
+        CB_NO = "80000001", RD_NO = "ZZ700001"),
+    row("1999901", "1/1/2015", "9:30 AM", BEAT_OF_INCIDENT = "1112", TRR_NO = "900005", CB_NO = "0",
+        RD_NO = "ZZ700005"),
     row("1999901", "01/03/2015", "1:00 AM", BEAT_OF_INCIDENT = "1111"),
     # Log 1999902 has a time of 00:00 on its first date and a known time on
-    # the next.
-    row("1999902", "01/01/2015", "12:00 AM"),
+    # the next. It lists a report whose CB and RD numbers the force file
+    # gives otherwise.
+    row("1999902", "01/01/2015", "12:00 AM", TRR_NO = "900004", CB_NO = "80000009", RD_NO = "ZZ700009"),
     row("1999902", "01/02/2015", "10:00 AM"),
     # An early log, with an invalid byte in its city and a line break in its
     # category, and a complaint date with a two-digit year in the 1960s.
@@ -70,7 +81,7 @@ clear_case <- function() {
 clear_accused <- function(race = "WHITE") {
   row <- function(log, id, ...) {
     modifyList(list(LOG_NO = log, ACCUSATION_ID = id, RACE = "WHITE", GENDER = "M", FINDING_CD = "NS",
-                    PENALTY_CODE = "R", PENALTY_DESC = secret), list(...))
+                    PENALTY_CD = "REPRIMAND", PENALTY_DESC = secret), list(...))
   }
   list(
     # One accusation in two allegation categories.
@@ -82,10 +93,10 @@ clear_accused <- function(race = "WHITE") {
         ALLEGATION_CATEGORY_DESC = "CATEGORY B", FINDING_DESC = secret, RACE = race),
     # An unnamed officer in a log that the case file lacks.
     row("1999903", "90000002", ALLEGATION_CATEGORY_CD = "01A", ALLEGATION_CATEGORY_DESC = "CATEGORY A"),
-    # An early log, whose finding description is a stage label.
+    # An early log, whose finding and penalty descriptions are stage labels.
     row("999901", "90000003", FIRST_NAME = "BRAVO", LAST_NAME = "TWO", APPOINTED_DATE = "15-Jun-45",
         ALLEGATION_CATEGORY_CD = "03C", ALLEGATION_CATEGORY_DESC = "CATEGORY C",
-        FINDING_DESC = "STAGE LABEL")
+        FINDING_DESC = "STAGE LABEL", PENALTY_DESC = "FINAL")
   )
 }
 
@@ -121,24 +132,52 @@ cms_accused <- function() {
   )
 }
 
-# The four files under a new directory, as an importer's `path()`. CMS files
-# start with a byte-order mark and end lines with CR LF.
-files <- function(accused = clear_accused()) {
+# Use-of-force reports, with the report columns of `import/force.R`. Report
+# 900001 names CLEAR log 1999901, which lists it too, report 900002 CMS log
+# 2099-0000001, report 900006 log 1999903, which only the accused file names,
+# and report 900003 a log that is no complaint. Report 900004, which CLEAR log
+# 1999902 lists, names no complaint, and its two rows give two CB numbers.
+force_reports <- function() {
+  row <- function(id, ...) {
+    modifyList(list(TRR_REPORT_ID = id, DATETIME = "2015-Jan-01 1000", POLAST = "ONE", POFIRST = "ALPHA",
+                    RD_NO = sub("^9", "ZZ7", id), SUBJECT_CB_NO = sub("^9", "8000", id)), list(...))
+  }
+  list(
+    row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001"),
+    row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001",
+        POLAST = "TWO"),
+    row("900002", CR_NO_OBTAINED = "2099-0000001", SUBJECT_CB_NO = "0", RD_NO = NULL),
+    row("900003", CR_NO_OBTAINED = "1999999"),
+    row("900006", CR_NO_OBTAINED = "1999903"),
+    row("900004", SUBJECT_CB_NO = "80000004", RD_NO = "ZZ700004"),
+    row("900004", SUBJECT_CB_NO = "80000044", RD_NO = "ZZ700004", POLAST = "TWO")
+  )
+}
+
+# The complaint files under a new directory, and with `reports` the force
+# report and action files, as an importer's `path()`. CMS files start with a
+# byte-order mark and end lines with CR LF.
+files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL) {
   dir <- tempfile("complaint-")
   dir.create(dir)
   write <- function(name, rows, table, system, extra, ...) {
     write_csv(file.path(dir, name), header(table, system, extra), rows, ...)
   }
-  list(
+  out <- list(
     clear_case = write("clear_case_info.csv", clear_case(), "case", "clear",
-                       c("NARRATIVE", "DAYS_TO_CLOSURE")),
-    clear_accused = write("clear_accused.csv", accused, "accused", "clear",
-                          c("PENALTY_CODE", "PENALTY_DESC"), eol = "\r\n"),
+                       c("NARRATIVE", "DAYS_TO_CLOSURE", "TRR_NO", "CB_NO", "RD_NO")),
+    clear_accused = write("clear_accused.csv", accused, "accused", "clear", character(), eol = "\r\n"),
     cms_case = write("cms_case_info.csv", cms_case(), "case", "cms", c("APPOINTED_DATE", "NARRATIVE"),
                      bom = TRUE, eol = "\r\n"),
-    cms_accused = write("cms_accused.csv", cms_accused(), "accused", "cms", "APPOINTED_DATE",
+    cms_accused = write("cms_accused.csv", cms, "accused", "cms", "APPOINTED_DATE",
                         bom = TRUE, eol = "\r\n")
   )
+  if (is.null(reports)) return(out)
+  tables <- force$columns()
+  c(out, list(
+    report = write_csv(file.path(dir, "p000000_0.csv"), names(tables$report), reports),
+    action = write_csv(file.path(dir, "p000000_2.csv"), names(tables$action), list())
+  ))
 }
 
 # An importer's rows, sorted, as a data frame, with `dt` as text.
@@ -251,13 +290,228 @@ test_that("the allegations give a row per accused officer, category and recommen
   expect_identical(sort(got$category_code[got$accused_id == "5396422e2fd2bbce96eb58dd"]), c("01A", "02B"))
 })
 
+test_that("the CMS final finding is per allegation category, and null for CLEAR", {
+  cms <- lapply(cms_accused(), function(r) {
+    if (identical(r$ALLEGATION_CATEGORY_CODE, "C2")) modifyList(r, list(FINAL_FINDING = "EX")) else r
+  })
+  got <- built(complaint_allegation, files(cms = cms))
+  expect_identical(names(got)[6:7], c("recommended_finding", "finding"))
+  expect_equal(nrow(got), 9L)
+  alpha <- got[got$accused_id == "70c6a26a81f6404859d6c5db", ]
+  expect_identical(alpha$category_code, c("C1", "C1", "C2"))
+  expect_identical(alpha$finding, c("NS", "NS", "EX"))
+  expect_true(all(is.na(got$finding[got$system == "clear"])))
+  expect_true(all(got$finding[got$system == "cms"] %in% c("NS", "EX")))
+})
+
+# CLEAR accused rows of the penalty tests, one accusation each unless `id`
+# repeats, with the penalty fields given.
+clear_penalties <- function(...) {
+  lapply(list(...), function(r) {
+    modifyList(list(RACE = "WHITE", GENDER = "M", FINDING_CD = "SU", ALLEGATION_CATEGORY_CD = "01A",
+                    ALLEGATION_CATEGORY_DESC = "CATEGORY A"), r)
+  })
+}
+
+# The penalty rows of `accused`, in CLEAR, by accusation ID.
+clear_penalty_rows <- function(accused) {
+  paths <- files(accused)
+  got <- built(complaint_penalty, paths)
+  ids <- built(complaint_accused, paths)[c("accused_id", "accusation_id")]
+  got <- merge(ids, got[got$system == "clear", ], by = "accused_id")
+  got[order(got$accusation_id, got$stage), setdiff(names(got), "accused_id")]
+}
+
+test_that("a CLEAR penalty description gives the stage and status before log 1000001, and nothing after", {
+  got <- clear_penalty_rows(clear_penalties(
+    # The stage alone, and the stage with a status, in two categories.
+    list(LOG_NO = "999902", ACCUSATION_ID = "90000011", PENALTY_CD = "SUSPENSION", NO_OF_DAYS = "5",
+         PENALTY_DESC = "INITIAL"),
+    list(LOG_NO = "999902", ACCUSATION_ID = "90000011", ALLEGATION_CATEGORY_CD = "02B",
+         PENALTY_CD = "SUSPENSION", NO_OF_DAYS = "45", PENALTY_DESC = "FINAL- SUSPENDED OVER 30 DAYS"),
+    # A record of no penalty, a null description with a penalty, and a
+    # stage with a dash and no status.
+    list(LOG_NO = "999903", ACCUSATION_ID = "90000012", PENALTY_DESC = "FINAL- No Penalty"),
+    list(LOG_NO = "999904", ACCUSATION_ID = "90000013", PENALTY_CD = "REPRIMAND"),
+    list(LOG_NO = "999909", ACCUSATION_ID = "90000019", PENALTY_CD = "REPRIMAND", PENALTY_DESC = "INITIAL- "),
+    # No penalty field, and the stage alone: no record.
+    list(LOG_NO = "999905", ACCUSATION_ID = "90000014"),
+    list(LOG_NO = "999906", ACCUSATION_ID = "90000015", PENALTY_DESC = "FINAL"),
+    # From log 1000001 the description is a remark, even one that looks
+    # like a label, and a remark alone is no record.
+    list(LOG_NO = "1999904", ACCUSATION_ID = "90000016", PENALTY_CD = "SUSPENSION", NO_OF_DAYS = "10",
+         PENALTY_DESC = secret),
+    list(LOG_NO = "1999905", ACCUSATION_ID = "90000017", PENALTY_DESC = secret),
+    list(LOG_NO = "1999906", ACCUSATION_ID = "90000018", PENALTY_CD = "VIOLATION NOTED",
+         PENALTY_DESC = "FINAL- No Penalty")
+  ))
+  rownames(got) <- NULL
+  expect_identical(got$accusation_id, c("90000011", "90000011", "90000012", "90000013", "90000016",
+                                        "90000018", "90000019"))
+  expect_identical(got$stage, c("final", "initial", "final", NA, NA, NA, "initial"))
+  expect_identical(got$penalty, c("SUSPENSION", "SUSPENSION", NA, "REPRIMAND", "SUSPENSION",
+                                  "VIOLATION NOTED", "REPRIMAND"))
+  expect_identical(got$days, c(45L, 5L, NA, NA, 10L, NA, NA))
+  expect_identical(got$status, c("SUSPENDED OVER 30 DAYS", NA, "No Penalty", NA, NA, NA, NA))
+  expect_true(all(is.na(got$code)))
+  expect_identical(got$complaint_id, c("999902", "999902", "999903", "999904", "1999904", "1999906",
+                                       "999909"))
+})
+
+test_that("a CLEAR penalty description that is no stage label stops the build before log 1000001 only", {
+  label <- function(log) {
+    clear_penalties(list(LOG_NO = log, ACCUSATION_ID = "90000021", PENALTY_CD = "REPRIMAND",
+                         PENALTY_DESC = "PENDING"))
+  }
+  expect_error(complaint_penalty$build(files(label("999907"))),
+               "1 CLEAR rows of logs before 1000001 have a PENALTY_DESC", fixed = TRUE)
+  expect_identical(built(complaint_penalty, files(label("1999907")))$penalty, "REPRIMAND")
+})
+
+test_that("the CLEAR days are whole numbers, and any other value stops the build", {
+  days <- function(value) {
+    clear_penalties(list(LOG_NO = "1999908", ACCUSATION_ID = "90000022", PENALTY_CD = "SUSPENSION",
+                         NO_OF_DAYS = value))
+  }
+  got <- complaint_penalty$build(files(days("999")))$collect()
+  expect_identical(format(got$schema$days), format(pl$Int32))
+  expect_identical(as.data.frame(got)$days, 999L)
+  for (value in c("2.5", "-3", "TEN")) {
+    expect_error(complaint_penalty$build(files(days(value))),
+                 "1 CLEAR rows have a NO_OF_DAYS that is not a whole number.", fixed = TRUE)
+  }
+})
+
+# The released CMS penalty of each code: the code, a dash and a label.
+cms_labels <- c("000" = "VIOLATION NOTED", "100" = "REPRIMAND", "200" = "SUSPENDED OVER 30 DAYS",
+                "400" = "SEPARATION", "600" = "NO ACTION TAKEN / NOT SUSTAINED / EXONERATED / UNFOUNDED")
+cms_penalty <- function(code) {
+  label <- if (code %in% names(cms_labels)) cms_labels[[code]] else paste(as.integer(code), "DAY SUSPENSION")
+  paste(code, "-", label)
+}
+
+# CMS accused rows of one officer of log 2099-0000001, one allegation
+# category per penalty, with recommended penalties `recommended` and final
+# penalties `final`.
+cms_penalties <- function(recommended, final = rep(NA, length(recommended))) {
+  Map(function(r, f, i) {
+    row <- list(LOG_NO = "2099-0000001", FIRST_NAME = "DELTA", LAST_NAME = "FOUR", MIDDLE_INITIAL = "NULL",
+                BIRTH_YEAR = "1980", STAR_NO = "98765", RACE = "WHITE", GENDER = "M",
+                ALLEGATION_CATEGORY_CODE = sprintf("P%02d", i), ALLEGATION_CATEGORY = "PENALTY",
+                RECOMMENDED_PENALTY = r)
+    if (!is.na(f)) row$FINAL_PENALTY <- f
+    row
+  }, recommended, final, seq_along(recommended))
+}
+
+test_that("each CMS penalty code gives its penalty, days and status, and both spellings of 600 one record", {
+  days <- c(1L, 2L, 3L, 5L, 7L, 10L, 15L, 20L, 25L, 30L)
+  map <- data.frame(
+    code = c("000", sprintf("%03d", days), "100", "200", "400", "600"),
+    penalty = c("VIOLATION NOTED", rep("SUSPENSION", 10), "REPRIMAND", "SUSPENSION", "SEPARATION", NA),
+    days = c(NA, days, NA, NA, NA, NA),
+    status = c(rep(NA, 12), "SUSPENDED OVER 30 DAYS", NA,
+               "NO ACTION TAKEN / NOT SUSTAINED / EXONERATED / UNFOUNDED")
+  )
+  expect_identical(complaint_files$cms_penalties, map)
+  values <- c(vapply(map$code, cms_penalty, ""),
+              "600 - NO ACTION TAKEN/NOT SUSTAINED/EXONERATED/UNFOUNDED")
+  final <- c(rep(NA, nrow(map)), "100 - REPRIMAND")
+  got <- built(complaint_penalty, files(cms = c(cms_accused(), cms_penalties(values, final))))
+  got <- got[got$system == "cms", ]
+  expect_identical(unique(got$complaint_id), "2099-0000001")
+  expect_identical(length(unique(got$accused_id)), 1L)
+  recommended <- got[got$stage == "recommended", ]
+  recommended <- recommended[order(recommended$code), c("code", "penalty", "days", "status")]
+  rownames(recommended) <- NULL
+  expect_identical(recommended, map[c("code", "penalty", "days", "status")])
+  final <- got[got$stage == "final", ]
+  expect_identical(c(final$code, final$penalty), c("100", "REPRIMAND"))
+  expect_identical(nrow(got), nrow(map) + 1L)
+})
+
+test_that("a CMS penalty with an unknown code or without the code form stops the build", {
+  unknown <- cms_penalties(c("100 - REPRIMAND", "999 - NEW", "998 - NEW"))
+  expect_error(complaint_penalty$build(files(cms = unknown)),
+               "CMS penalty codes not in `complaint_files$cms_penalties`: 998, 999.", fixed = TRUE)
+  for (value in c("REPRIMAND", "10 - REPRIMAND", "100 REPRIMAND")) {
+    expect_error(complaint_penalty$build(files(cms = cms_penalties(value))),
+                 "1 CMS penalties do not have the form `NNN - LABEL`.", fixed = TRUE)
+  }
+})
+
+test_that("the penalty rows are distinct records with the accused_id of complaint_accused", {
+  cms <- lapply(cms_accused(), function(r) {
+    if (identical(r$FIRST_NAME, "ALPHA")) modifyList(r, list(RECOMMENDED_PENALTY = "100 - REPRIMAND")) else r
+  })
+  paths <- files(cms = cms)
+  got <- built(complaint_penalty, paths)
+  accused <- built(complaint_accused, paths)
+  expect_identical(names(got), c("accused_id", "complaint_id", "system", "stage", "penalty", "days",
+                                 "status", "code"))
+  # One record per accusation or officer, though the officer has rows in
+  # two categories. The CLEAR remarks leave no stage.
+  expect_identical(anyDuplicated(got), 0L)
+  expect_identical(nrow(got), 4L)
+  expect_identical(sort(got$accused_id[got$system == "clear"]),
+                   sort(accused$accused_id[accused$system == "clear"]))
+  expect_identical(got$accused_id[got$complaint_id == "1999901"], "5396422e2fd2bbce96eb58dd")
+  expect_identical(got$stage[got$complaint_id == "999901"], "final")
+  expect_true(all(is.na(got$stage[got$complaint_id %in% c("1999901", "1999903")])))
+  alpha <- got[got$system == "cms", ]
+  expect_identical(alpha$accused_id, "70c6a26a81f6404859d6c5db")
+  expect_identical(c(alpha$stage, alpha$penalty, alpha$code), c("recommended", "REPRIMAND", "100"))
+  key <- merge(got, accused, by = c("accused_id", "complaint_id", "system"))
+  expect_identical(nrow(key), nrow(got))
+})
+
+# The pairs of a complaint and a force report of the test files, as rows of
+# text: complaint, report, CB and RD numbers and source.
+force_links <- function(paths = files(reports = force_reports())) {
+  got <- built(complaint_force, paths)
+  got[order(got$complaint_id, got$force_id), ]
+}
+
+test_that("complaint_force pairs a complaint and a report from the case file, the force file or both", {
+  got <- force_links()
+  rownames(got) <- NULL
+  expect_identical(names(got), c("complaint_id", "system", "force_id", "cb", "rd", "source"))
+  expect_identical(got$complaint_id, c("1999901", "1999901", "1999902", "1999903", "2099-0000001"))
+  expect_identical(got$force_id, c("900001", "900005", "900004", "900006", "900002"))
+  expect_identical(got$system, c("clear", "clear", "clear", "clear", "cms"))
+  expect_identical(got$source, c("both", "complaint", "complaint", "force", "force"))
+  # The force file's numbers when it has the report, null where its rows
+  # disagree, and otherwise those of the case row. `0` stays, as in force.
+  expect_identical(got$cb, c("80000001", "0", NA, "800000006", "0"))
+  expect_identical(got$rd, c("ZZ700001", "ZZ700005", "ZZ700004", "ZZ700006", NA))
+  # A report whose `cr` is no complaint, or that names none, gives no row
+  # from the force file.
+  expect_false(any(got$force_id == "900003"))
+  expect_identical(anyDuplicated(got[c("complaint_id", "force_id")]), 0L)
+})
+
+test_that("complaint_force pairs the force file names are those of the force importer", {
+  paths <- files(reports = force_reports())
+  reports <- as.data.frame(force$build(paths)$select("force_id", "cr")$unique()$collect())
+  logs <- built(complaint, paths)$complaint_id
+  named <- reports[!is.na(reports$cr) & reports$cr %in% logs, ]
+  got <- force_links(paths)
+  from_force <- got[got$source %in% c("force", "both"), ]
+  expect_identical(sort(paste(from_force$complaint_id, from_force$force_id)),
+                   sort(paste(named$cr, named$force_id)))
+  expect_true(all(from_force$force_id %in% reports$force_id))
+})
+
 test_that("no importer output holds the narrative, the penalties or a finding remark", {
-  paths <- files()
-  for (mod in list(complaint, complaint_accused, complaint_allegation)) {
+  paths <- files(reports = force_reports())
+  for (mod in list(complaint, complaint_accused, complaint_allegation, complaint_penalty, complaint_force)) {
     got <- built(mod, paths)
     text <- unlist(lapply(got, function(x) if (is.character(x)) x), use.names = FALSE)
     expect_false(any(grepl(secret, text, fixed = TRUE)))
-    expect_false(any(c("narrative", "penalty", "days_to_closure") %in% tolower(names(got))))
+    expect_false(any(c("narrative", "days_to_closure", "penalty_label") %in% tolower(names(got))))
+  }
+  for (mod in list(complaint, complaint_accused, complaint_allegation, complaint_force)) {
+    expect_false(any(c("penalty", "days", "trr_no", "cb_no", "rd_no") %in% tolower(names(built(mod, paths)))))
   }
 })
 

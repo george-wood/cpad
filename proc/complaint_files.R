@@ -1,11 +1,12 @@
 '.__module__.'
 
-#' The police complaint files of the two systems, as the three complaint
-#' importers read them: `import/complaint.R`, `import/complaint_accused.R`
-#' and `import/complaint_allegation.R`. CLEAR holds the complaints made
-#' until 2019-02-10 and CMS those made from 2019-02-11. Each importer reads
-#' the case file (`case`), the accused file (`accused`), or both, of each
-#' system, and stacks the systems with the column `system`.
+#' The police complaint files of the two systems, as the complaint importers
+#' read them: `import/complaint.R`, `import/complaint_accused.R`,
+#' `import/complaint_allegation.R`, `import/complaint_penalty.R` and
+#' `import/complaint_force.R`. CLEAR holds the complaints made until
+#' 2019-02-10 and CMS those made from 2019-02-11. Each importer reads the
+#' case file (`case`), the accused file (`accused`), or both, of each system,
+#' and stacks the systems with the column `system`.
 #'
 #' - Every column is read as text, with invalid UTF-8 replaced, and the CMS
 #'   null token `NULL` as null. polars drops the byte-order mark of the CMS
@@ -20,9 +21,11 @@
 #'   join compares them (`officer$normalize()`). An officer whose first and
 #'   last names are both `placeholder_words` is unnamed: both names are null
 #'   and `name_placeholder` is true.
-#' - From log 1000001, the CLEAR `FINDING_DESC` is a free-text remark, so it
-#'   is kept only for earlier logs, where it is a coded stage label
-#'   (`remark_log`).
+#' - From log 1000001, the CLEAR `FINDING_DESC` and `PENALTY_DESC` are
+#'   free-text remarks, so they are kept only for earlier logs, where they
+#'   are coded stage labels (`remark_log`).
+#' - A CMS penalty is `NNN - LABEL`, and `cms_penalties` gives each code in
+#'   the vocabulary of the CLEAR penalties.
 #' - `accused_id` identifies one accused officer in one complaint, from the
 #'   fields `accused_fields` of its system.
 
@@ -41,8 +44,10 @@ systems <- c("clear", "cms")
 stems <- c(case = "case_info", accused = "accused")
 
 # The raw columns of each file, with the names they take, by table and
-# system. The narrative, the days to closure, the TRR, CB and RD numbers, the
-# penalties and the CMS appointment date, a corrupt constant, are not read.
+# system. The narrative, the days to closure and the CMS appointment date, a
+# corrupt constant, are not read. The TRR, CB and RD numbers of the CLEAR
+# case file are read by `import/complaint_force.R` alone, under the names
+# that `import/force.R` gives them.
 raw_columns <- list(
   case = list(
     clear = c(
@@ -117,7 +122,10 @@ raw_columns <- list(
       ALLEGATION_CATEGORY_CD = "category_code",
       ALLEGATION_CATEGORY_DESC = "category",
       FINDING_CD = "finding",
-      FINDING_DESC = "finding_stage"
+      FINDING_DESC = "finding_stage",
+      PENALTY_CD = "penalty",
+      NO_OF_DAYS = "days",
+      PENALTY_DESC = "penalty_label"
     ),
     cms = c(
       LOG_NO = "complaint_id",
@@ -138,7 +146,9 @@ raw_columns <- list(
       ALLEGATION_CATEGORY_CODE = "category_code",
       ALLEGATION_CATEGORY = "category",
       RECOMMENDED_FINDING = "recommended_finding",
-      FINAL_FINDING = "finding"
+      FINAL_FINDING = "finding",
+      RECOMMENDED_PENALTY = "recommended_penalty",
+      FINAL_PENALTY = "final_penalty"
     )
   )
 )
@@ -164,10 +174,31 @@ midnight_unknown <- "clear"
 placeholder_words <- c("N/A", "NA", "NONE", "NOT", "OFFICER", "POLICE", "PROVIDED", "UNK", "UNKNOWN",
                        "X")
 
-#' The first CLEAR log whose `FINDING_DESC` is a free-text remark (FOIA
-#' letter). Earlier logs give a coded stage label in it.
+#' The first CLEAR log whose `FINDING_DESC` and `PENALTY_DESC` are free-text
+#' remarks (FOIA letter). Earlier logs give a coded stage label in them.
 #' @export
 remark_log <- 1000001
+
+# The names that `FINDING_DESC` and `PENALTY_DESC` take, null from
+# `remark_log`, so that a remark never leaves `scan()`.
+remarks <- c("finding_stage", "penalty_label")
+
+#' The CMS penalty codes, the three digits that begin each released penalty
+#' (`NNN - LABEL`), in the vocabulary of the CLEAR accused file: `penalty` as
+#' in `PENALTY_CD`, `days` as in `NO_OF_DAYS`, and `status` for an outcome
+#' that CLEAR gives only as a label. An `N DAY SUSPENSION` is a suspension of
+#' N days. Code 600 is released with and without the spaces around its
+#' slashes, and its `status` has one spelling.
+#' @export
+cms_penalties <- data.frame(
+  code = c("000", "001", "002", "003", "005", "007", "010", "015", "020", "025", "030", "100", "200",
+           "400", "600"),
+  penalty = c("VIOLATION NOTED", rep("SUSPENSION", 10), "REPRIMAND", "SUSPENSION", "SEPARATION",
+              NA),
+  days = c(NA, 1L, 2L, 3L, 5L, 7L, 10L, 15L, 20L, 25L, 30L, NA, NA, NA, NA),
+  status = c(rep(NA, 12), "SUSPENDED OVER 30 DAYS", NA,
+             "NO ACTION TAKEN / NOT SUSTAINED / EXONERATED / UNFOUNDED")
+)
 
 #' Domain label and ordered payload of `accused_id`, by system. The ID is
 #' the first 24 lowercase hexadecimal characters of the SHA-256 digest of the
@@ -226,11 +257,12 @@ scan <- function(files, columns, system) {
                         null_values = null_values)
   names <- unname(columns)
   frame <- frame$select(!!!lapply(names, trimmed))
-  if ("finding_stage" %in% names) {
-    frame <- frame$with_columns(
-      pl$when(pl$col("complaint_id")$cast(pl$Int64, strict = FALSE)$lt(remark_log))$
-        then(pl$col("finding_stage"))$otherwise(pl$lit(NA_character_))$alias("finding_stage")
-    )
+  remarked <- intersect(remarks, names)
+  if (length(remarked)) {
+    early <- pl$col("complaint_id")$cast(pl$Int64, strict = FALSE)$lt(remark_log)
+    frame <- frame$with_columns(!!!lapply(remarked, function(name) {
+      pl$when(early)$then(pl$col(name))$otherwise(pl$lit(NA_character_))$alias(name)
+    }))
   }
   formats <- date_formats[[system]]
   dates <- intersect(names(formats), names)

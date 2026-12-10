@@ -23,16 +23,22 @@ write_badge <- function(rows, root) write_at(badge_rows(rows), root, spec$badge_
 
 # Event tables with `uid` and `dt`, and the force reports' `force_id`. The
 # other columns are those the diagnostics read, with the raw stage of the
-# accused officers of complaints.
+# accused officers of complaints and the other complaint tables, empty.
 write_events <- function(force, root, events = data.frame(uid = character(), dt = character())) {
   as_frame <- function(rows) {
     pl$DataFrame(!!!as.list(rows))$with_columns(
       pl$col("uid")$cast(pl$String),
       pl$col("dt")$cast(pl$String)$str$to_datetime("%Y-%m-%d %H:%M"),
       pl$lit(NA_character_)$alias("aid"), pl$lit(NA)$cast(pl$Boolean)$alias("strict"),
-      pl$lit("no_assignment_records")$alias("aid_match_status")
+      pl$lit("no_assignment_records")$alias("aid_match_status"),
+      !!!lapply(c("arrest_id", "rd", "cr"), function(name) pl$lit(NA_character_)$alias(name))
     )
   }
+  text <- function(...) pl$DataFrame(!!!sapply(c(...), function(name) character(), simplify = FALSE))
+  tables <- list(complaint = text("complaint_id", "system"),
+                 complaint_penalty = text("accused_id", "system", "stage", "penalty"),
+                 complaint_force = text("complaint_id", "system", "force_id", "cb", "rd", "source"))
+  for (name in names(tables)) write_at(tables[[name]], root, spec$final_path(name))
   accused <- spec$accused_source()
   for (s in Filter(function(s) isTRUE(s$event), spec$sources())) {
     rows <- if (identical(s$name, "force")) force else events

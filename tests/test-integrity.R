@@ -1,6 +1,6 @@
 options(box.path = normalizePath(if (file.exists("proc/integrity.R")) "." else ".."))
 box::use(
-  proc/aid, proc/integrity, proc/manifest, polars[pl],
+  proc/aid, proc/integrity, proc/manifest, proc/spec, polars[pl],
   testthat[expect_equal, expect_error, expect_identical, expect_match, expect_true, test_that]
 )
 
@@ -733,4 +733,43 @@ test_that("a reference to another source fails on a value that source lacks, or 
     expect_identical(failures(result), if (case$failed) check else character())
     unlink(root, recursive = TRUE)
   }
+})
+
+test_that("the force reports of complaint_force are checked on the rows from the force file only", {
+  # The declared complaint_force reference to force, beside a force table
+  # that only holds its identifier.
+  link <- Find(function(s) identical(s$name, "complaint_force"), spec$sources())
+  link$references <- link$references["force"]
+  force <- list(name = "force", key = "none", event = FALSE, order = "force_id", id = "force_id",
+                unique = "force_id")
+  specs <- c(sources, list(force, link))
+  check <- paste("db/complaint_force.parquet: every `force_id` is in db/force.parquet, among the rows",
+                 "whose `source` is `force` or `both`")
+  pairs <- function(force_id) {
+    pl$DataFrame(complaint_id = c("c1", "c2", "c3", "c4"), system = "clear", force_id = force_id,
+                 cb = NA_character_, rd = NA_character_, source = c("force", "both", "complaint", "force"))
+  }
+  # A report that the force table lacks fails on a row from the force file,
+  # or a null, and not on a row from the case file alone.
+  cases <- list(list(force_id = c("f1", "f2", "f9", "f1"), failed = 0),
+                list(force_id = c("f1", "f2", "f9", "f8"), failed = 1),
+                list(force_id = c(NA, "f9", "f1", "f2"), failed = 2))
+  for (case in cases) {
+    root <- fixture()
+    write_at(pl$DataFrame(force_id = c("f1", "f2")), root, "db/force.parquet")
+    write_at(pairs(case$force_id), root, "db/complaint_force.parquet")
+    result <- run(root, specs)
+    checks <- result$checks
+    row <- checks[paste(checks$table, checks$check, sep = ": ") == check, ]
+    expect_identical(nrow(row), 1L)
+    expect_equal(c(row$checked, row$failed), c(3, case$failed))
+    expect_identical(failures(result), if (case$failed) check else character())
+    unlink(root, recursive = TRUE)
+  }
+  # Without `source`, the check reports the column as missing.
+  root <- fixture()
+  write_at(pl$DataFrame(force_id = c("f1", "f2")), root, "db/force.parquet")
+  write_at(pairs(c("f1", "f2", "f9", "f1"))$drop("source"), root, "db/complaint_force.parquet")
+  expect_identical(failures(run(root, specs)), paste(check, "(column `source` is missing)"))
+  unlink(root, recursive = TRUE)
 })

@@ -89,3 +89,77 @@ test_that("the accused officers of complaints are counted by system", {
   # The event table's share leaves out the row with a uid and no time.
   expect_true("| complaint_accused | 6 | 20.0% | 0.0% | 0.0% | 100.0% | 0.0% |" %in% text)
 })
+
+test_that("the penalties and the pairs of a complaint and a force report are counted", {
+  root <- tempfile("cpad-diagnostics-")
+  dir.create(file.path(root, "db/stages/raw"), recursive = TRUE)
+  on.exit(unlink(root, recursive = TRUE))
+  write <- function(frame, name) frame$write_parquet(file.path(root, "db", paste0(name, ".parquet")))
+  # An event table of `n` events in the window, with the columns `...`.
+  events <- function(n, ...) {
+    parsed(pl$DataFrame(uid = NA_character_, dt = rep("2016-01-01 10:00", n), aid = NA_character_,
+                        strict = NA, aid_match_status = aid$match_statuses[["no_records"]], ...), "dt")
+  }
+  parsed(pl$DataFrame(aid = id24(1), dt_start = "2015-01-01 08:00", dt_end = "2020-12-31 16:00"),
+         c("dt_start", "dt_end"))$write_parquet(file.path(root, "db/assignment.parquet"))
+  parsed(pl$DataFrame(uid = character(), dt = character(), aid = character()), "dt")$
+    write_parquet(file.path(root, "db/tie.parquet"))
+  write(events(2, rd = c("r1", "r2")), "stop")
+  write(events(2, arrest_id = c("c1", "c4"), rd = c("r1", "r8")), "arrest")
+  # Report f1 has two rows, f5 names a log that is no complaint and f6 none.
+  write(events(6, force_id = c("f1", "f1", "f3", "f4", "f5", "f6"),
+               cr = c("1999901", "1999901", "1999902", "2099-0000001", "1999999", NA)), "force")
+  write(events(3, system = c("clear", "clear", "cms"), uid_reason = "no_officer_candidate", midnight = FALSE,
+               incident_start = as.Date("2016-01-01")), "complaint_accused")
+  pl$DataFrame(system = c("clear", "clear", "cms"), first_name = "A", last_name = "A",
+               name_placeholder = FALSE)$
+    write_parquet(file.path(root, "db/stages/raw/complaint_accused.parquet"))
+  write(pl$DataFrame(complaint_id = c("1999901", "1999902", "2099-0000001"),
+                     system = c("clear", "clear", "cms")), "complaint")
+  # Officer a1 has a record of no penalty and a suspension, a2 a penalty
+  # without a stage, a3 a recommended record of no penalty and a final
+  # reprimand, and a4 only a record of no penalty.
+  write(pl$DataFrame(accused_id = c("a1", "a1", "a2", "a3", "a3", "a4"),
+                     system = c("clear", "clear", "clear", "cms", "cms", "cms"),
+                     stage = c("final", "final", NA, "recommended", "final", "recommended"),
+                     penalty = c(NA, "SUSPENSION", "REPRIMAND", NA, "REPRIMAND", NA)), "complaint_penalty")
+  # Report f2 is in no force table and f3 has no CB number.
+  write(pl$DataFrame(complaint_id = c("1999901", "1999901", "1999902", "2099-0000001"),
+                     system = c("clear", "clear", "clear", "cms"), force_id = c("f1", "f2", "f3", "f4"),
+                     cb = c("c1", "0", NA, "c4"), rd = c("r1", "r2", "r9", NA),
+                     source = c("both", "complaint", "force", "force")), "complaint_force")
+  table <- function(name, ...) list(name = name, key = "none", event = FALSE, order = c(...))
+  event <- function(name, id) {
+    list(name = name, key = "regular", event = TRUE, order = c("dt", id), id = id)
+  }
+  specs <- c(sources[1L], list(
+    modifyList(sources[[2L]], list(id = "stop_id")), event("arrest", "arrest_id"), event("force", "force_id"),
+    list(name = "complaint_accused", key = "regular", event = TRUE,
+         order = c("dt", "complaint_id", "accused_id")),
+    table("complaint", "complaint_id"), table("complaint_penalty", "complaint_id", "accused_id", "stage"),
+    table("complaint_force", "complaint_id", "force_id")
+  ))
+  text <- function(specs) {
+    out <- tempfile("diagnostics-", tmpdir = root, fileext = ".md")
+    utils::capture.output(diagnostics$build(out, specs, root))
+    readLines(out)
+  }
+  got <- text(specs)
+  penalties <- got[seq(which(got == "## Penalties of accused officers"),
+                       which(got == "## Complaints and force reports") - 1L)]
+  expect_identical(grep("^[|] (clear|cms) [|]", penalties, value = TRUE), c(
+    "| clear | final | 2 |", "| clear | (null) | 1 |", "| cms | final | 1 |", "| cms | recommended | 2 |",
+    "| clear | REPRIMAND | 1 |", "| clear | SUSPENSION | 1 |", "| clear | (null) | 1 |",
+    "| cms | REPRIMAND | 1 |", "| cms | (null) | 2 |",
+    "| clear | 2 | 2 | 2 |", "| cms | 1 | 2 | 1 |"
+  ))
+  expect_identical(grep("^[|] (both|complaint|force) [|] (clear|cms) [|]", got, value = TRUE), c(
+    "| both | clear | 1 | 1 | 1 | 1 | 1 |", "| complaint | clear | 1 | 0 | 0 | 0 | 1 |",
+    "| force | clear | 1 | 1 | 0 | 0 | 0 |", "| force | cms | 1 | 1 | 1 | 0 | 0 |"
+  ))
+  unnamed <- "_Force reports with a `cr` that is no `complaint_id`: 1 of the 4 reports with a `cr`._"
+  expect_true(unnamed %in% got)
+  # Without an arrest table, its counts are dashes.
+  got <- text(specs[-3L])
+  expect_true("| both | clear | 1 | 1 | — | — | 1 |" %in% got)
+})

@@ -49,6 +49,10 @@ promised <- function(s) {
   list(
     `raw sort key` = spec$sort_key(s, "raw"),
     id = s$id,
+    `unique key` = spec$unique_key(s, "raw"),
+    references = unique(unlist(lapply(s$references, function(reference) {
+      c(spec$reference_column(reference), names(spec$reference_where(reference)))
+    }), use.names = FALSE)),
     `UID join key` = switch(s$key, none = NULL, regular = c(unique(unlist(s$on)), s$partition),
                             asof = c(s$by, "yob_lower")),
     `event time` = if (s$event) "dt",

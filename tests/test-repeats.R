@@ -182,7 +182,9 @@ test_that("the event sources, the complaint tables and warrant are distinct, wit
   names <- vapply(sources, function(s) s$name, "")
   distinct <- vapply(sources, function(s) isTRUE(s$distinct), logical(1))
   events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
-  expect_identical(distinct, events | names %in% c("complaint", "complaint_allegation", "warrant"))
+  # The pairs of a complaint and a force report are unique by construction.
+  tables <- c("complaint", "complaint_allegation", "complaint_penalty", "warrant")
+  expect_identical(distinct, events | names %in% tables)
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
   expect_identical(vapply(vary, function(s) s$name, ""),
                    c("complaint", "complaint_accused", "complaint_allegation", "stop"))

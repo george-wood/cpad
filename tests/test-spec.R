@@ -121,11 +121,40 @@ test_that("a partition selects a key per value, and a reference names another so
   for (references in refused) {
     target <- names(references)
     expect_error(spec$check_sources(list(parent, modifyList(child, list(references = unlist(references))))),
-                 sprintf("source `child` refers to `%s` by `%s`, which is not the unique key of another source",
-                         target, references[[1L]]), fixed = TRUE)
+                 sprintf(paste("source `child` refers to `%s` by `%s`, which is not the unique key or the",
+                               "identifier of another source"), target, references[[1L]]), fixed = TRUE)
   }
   wide <- modifyList(parent, list(unique = c("parent_id", "role")))
   expect_error(spec$check_sources(list(wide, child)), "which is not the unique key", fixed = TRUE)
   expect_error(spec$check_sources(list(parent, modifyList(child, list(references = "parent_id")))),
                "source `child` declares `references`, which must name a column", fixed = TRUE)
+
+  # A reference can name the identifier of a source whose unique key is
+  # wider, and cover only the rows that `where` selects.
+  identified <- modifyList(wide, list(id = "parent_id"))
+  expect_identical(spec$check_sources(list(identified, child))[[2L]]$references, c(parent = "parent_id"))
+  selected <- list(parent = list(column = "parent_id", where = list(kind = c("a", "b"))))
+  narrow <- child
+  narrow$references <- selected
+  expect_identical(spec$check_sources(list(identified, narrow))[[2L]]$references, selected)
+  expect_identical(spec$reference_column(selected$parent), "parent_id")
+  expect_identical(spec$reference_where(selected$parent), list(kind = c("a", "b")))
+  expect_identical(spec$reference_column("parent_id"), "parent_id")
+  expect_identical(spec$reference_where("parent_id"), NULL)
+  malformed <- list(
+    list(column = "parent_id"), list(column = "parent_id", where = list()),
+    list(column = "parent_id", where = list(kind = character())),
+    list(column = "parent_id", where = c(kind = "a")),
+    list(column = c("parent_id", "other_id"), where = list(kind = "a")),
+    list(column = "parent_id", where = list(kind = "a", kind = "b")),
+    list(column = "parent_id", where = list(kind = "a"), extra = "x"), list("parent_id")
+  )
+  for (reference in malformed) {
+    narrow$references <- list(parent = reference)
+    expect_error(spec$check_sources(list(identified, narrow)),
+                 "source `child` declares `references`, which must name a column", fixed = TRUE)
+  }
+  narrow$references <- list(parent = list(column = "other_id", where = list(kind = "a")))
+  expect_error(spec$check_sources(list(identified, narrow)),
+               "source `child` refers to `parent` by `other_id`, which is not the unique key", fixed = TRUE)
 })

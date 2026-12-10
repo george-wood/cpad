@@ -20,8 +20,9 @@
 #' in as `removed`. They reconcile the row counts of the source's stages.
 #'
 #' A source that declares `references` refers to the rows of other sources:
-#' every value of each such column in its last stage must be in the last
-#' stage of the source it names, in `check_foreign_keys()`.
+#' every value of each such column in its last stage, among the rows that a
+#' reference's `where` selects, must be in the last stage of the source it
+#' names, in `check_foreign_keys()`.
 #'
 #' The tied candidates (`spec$tie_path()`) are checked when a source is an
 #' event source, in `check_tie()`: their key, their pairs against the
@@ -642,19 +643,29 @@ check_references <- function(s, root) {
 
 # The references of a source to the rows of other sources (`references` in
 # `proc/spec.R`): every value of each column in its last stage, a null
-# counting as a violation, is in the last stage of the source it names.
+# counting as a violation, is in the last stage of the source it names. A
+# reference with `where` covers only the rows whose value in each of its
+# columns is one of the values given.
 check_foreign_keys <- function(s, root, sources) {
   last <- function(source) spec$stage_path(source, utils::tail(spec$stages(source), 1L))
   path <- last(s)
   do.call(rbind, lapply(names(s$references), function(target) {
-    column <- s$references[[target]]
+    reference <- s$references[[target]]
+    column <- spec$reference_column(reference)
+    where <- spec$reference_where(reference)
     referred <- last(Find(function(x) identical(x$name, target), sources))
     check <- sprintf("every `%s` is in %s", column, referred)
+    if (length(where)) {
+      check <- sprintf("%s, among the rows whose %s", check, and_list(sprintf(
+        "`%s` is %s", names(where), vapply(where, function(v) and_list(sprintf("`%s`", v), "or"), ""))))
+    }
     frames <- list(pl$scan_parquet(file.path(root, path)), pl$scan_parquet(file.path(root, referred)))
-    for (frame in frames) {
-      missing <- missing_checks(path, check, column, names(frame$collect_schema()))
+    needed <- list(c(column, names(where)), column)
+    for (i in seq_along(frames)) {
+      missing <- missing_checks(path, check, needed[[i]], names(frames[[i]]$collect_schema()))
       if (!is.null(missing)) return(missing)
     }
+    for (name in names(where)) frames[[1L]] <- frames[[1L]]$filter(in_set(name, where[[name]]))
     values <- frames[[2L]]$select(column)$drop_nulls()$unique()
     n <- collect_list(frames[[1L]]$select(column)$
       join(values$with_columns(pl$lit(TRUE)$alias(".referred")), on = column, how = "left")$

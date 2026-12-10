@@ -12,7 +12,7 @@ accused_id = "Identifier of one accused officer in one complaint, 24 lowercase h
 arrest_id = "CB or CB NO"
 contact_id = "p058306 packet-relative CSV path and 1-based record number."
 stop_id = "CONTACT_CARD_ID"
-force_id = "TRR_REPORT_ID"
+force_id = "TRR_REPORT_ID, or TRR_NO in the CLEAR case file (db/complaint_force.parquet)"
 warrant_id = "WARRANT_NO"
 award_id = "PPS_AWARD_DETAIL_ID, AWARD_ID or AWARD_REF_NUMBER, by release"
 

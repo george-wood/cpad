@@ -41,8 +41,8 @@
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
 #' stages that source goes through:
-#'   beat, complaint, complaint_allegation, roster
-#'                                 (1 stage)   -> db/<name>.parquet
+#'   beat, complaint, complaint_allegation, complaint_force,
+#'   complaint_penalty, roster     (1 stage)   -> db/<name>.parquet
 #'   award, military, warrant      (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
@@ -359,15 +359,18 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 # Pipeline-health report. `diagnostics$build()` reads the files that
 # proc/spec.R lays out: the event tables, the shift-level assignment table
 # (for the coverage bounds) and the tied candidates; for the accused officers
-# of complaints by system, their raw stage; and for the probable split
-# identities of proc/identity.R, the officer lookup, the badge history and
-# the event and shift tables. The block lists their targets, so the report
-# re-renders only when one of them changes. Runs last in the DAG. The review
-# sheet of `./make.sh identity-review` is not an input.
+# of complaints by system, their raw stage; for the penalties and the pairs of
+# a complaint and a force report, their tables and the complaint table; and
+# for the probable split identities of proc/identity.R, the officer lookup,
+# the badge history and the event and shift tables. The block lists their
+# targets, so the report re-renders only when one of them changes. Runs last
+# in the DAG. The review sheet of `./make.sh identity-review` is not an input.
 accused_spec <- spec$accused_source(specs)
+complaint_specs <- Filter(Negate(is.null), spec$complaint_sources(specs))
 diagnostics_inputs <- call_of("c", c(
   unname(targets_of(event_specs, "event")), shift_sym,
   if (!is.null(accused_spec)) target_sym("raw", accused_spec),
+  lapply(unname(complaint_specs), function(s) target_sym(utils::tail(spec$stages(s), 1L), s)),
   if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),
   quote(officer_parquet)
 ))
