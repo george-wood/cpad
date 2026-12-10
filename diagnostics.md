@@ -23,6 +23,50 @@ The rows of `db/complaint_accused.parquet` by system. _Unnamed_ counts the rows 
 | clear | 142,232 | 34,582 | 0 | 104,185 | 15,881 | 15,958 | 14,304 | 15,334 |
 | cms | 5,831 | 987 | 985 | 4,061 | 87 | 822 | 0 | 5,217 |
 
+## Penalties of accused officers
+
+The rows of `db/complaint_penalty.parquet` by system and stage, and by system and `penalty`. A null `stage` is a CLEAR record of log 1000001 or later, whose remark is left out, or of an earlier log without a `PENALTY_DESC`. A null `penalty` is a released outcome without a penalty code, such as `FINAL- No Penalty` in CLEAR or code 600 in CMS. _With a record_ and _with a penalty_ count the accused officers with at least one row and with at least one non-null `penalty`.
+
+| system | stage | rows |
+|---|---|---:|
+| clear | final | 83,074 |
+| clear | initial | 6,069 |
+| clear | (null) | 7,773 |
+| cms | final | 45 |
+| cms | recommended | 332 |
+
+| system | penalty | rows |
+|---|---|---:|
+| clear | REPRIMAND | 4,364 |
+| clear | SEPARATION | 1,399 |
+| clear | SUSPENSION | 11,513 |
+| clear | VIOLATION NOTED | 1,699 |
+| clear | WORK REGULAR DAY OFF | 1 |
+| clear | (null) | 77,940 |
+| cms | REPRIMAND | 14 |
+| cms | SEPARATION | 9 |
+| cms | SUSPENSION | 90 |
+| cms | VIOLATION NOTED | 20 |
+| cms | (null) | 244 |
+
+| system | accused officers | with a record | with a penalty |
+|---|---:|---:|---:|
+| clear | 142,232 | 88,216 | 11,004 |
+| cms | 5,831 | 332 | 88 |
+
+## Complaints and force reports
+
+The rows of `db/complaint_force.parquet` by `source` and system. _In force_ counts the rows whose `force_id` is a report in the force table, _`cb` an arrest_ those whose `cb` is an `arrest_id`, and _`rd` in arrest_ and _`rd` in stop_ those whose `rd` is an `rd` of the arrest and stop tables.
+
+| source | system | rows | in force | `cb` an arrest | `rd` in arrest | `rd` in stop |
+|---|---|---:|---:|---:|---:|---:|
+| both | clear | 66 | 66 | 32 | 23 | 1 |
+| complaint | clear | 640 | 490 | 196 | 210 | 14 |
+| force | clear | 1,836 | 1,836 | 541 | 568 | 53 |
+| force | cms | 85 | 85 | 61 | 69 | 17 |
+
+_Force reports with a `cr` that is no `complaint_id`: 3,947 of the 5,934 reports with a `cr`._
+
 ## Probable split identities
 
 A candidate is a pair of UIDs that are the officer of one use-of-force report (force), that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star), that share a first name, last name and birth year on one alias each while the first shift or event of one falls before its earliest appointment date and on or after that of the other (activity), or that otherwise share a first name and last name with a birth year or an appointment date on one alias each (name). A pair found by more than one signal counts as combined. See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.

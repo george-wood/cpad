@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 288 checks pass.
+All 296 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -133,6 +133,14 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | complaint_allegation stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `recommended_finding` variants | 199,817 | 0 |
 | db/complaint_allegation.parquet | every `complaint_id` is in db/complaint.parquet | 199,777 | 0 |
 | db/complaint_allegation.parquet | every `accused_id` is in db/complaint_accused.parquet | 199,777 | 0 |
+| db/complaint_force.parquet | unique key (complaint_id, force_id) holds | 2,627 | 0 |
+| db/complaint_force.parquet | every `complaint_id` is in db/complaint.parquet | 2,627 | 0 |
+| db/complaint_force.parquet | every `force_id` is in db/force.parquet, among the rows whose `source` is `force` or `both` | 1,987 | 0 |
+| db/complaint_penalty.parquet | unique key (accused_id, complaint_id, system, stage, penalty, days, status, code) holds | 97,293 | 0 |
+| db/complaint_penalty.parquet | no row repeats another row in every column | 97,293 | 0 |
+| complaint_penalty stages | the raw stage has the importer's rows less the exact repeats removed | 97,293 | 0 |
+| db/complaint_penalty.parquet | every `complaint_id` is in db/complaint.parquet | 97,293 | 0 |
+| db/complaint_penalty.parquet | every `accused_id` is in db/complaint_accused.parquet | 97,293 | 0 |
 | db/stages/raw/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/stages/raw/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/stages/raw/contact.parquet | no row repeats another row in every column | 4,235,178 | 0 |
@@ -331,6 +339,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/keyed/complaint_accused.parquet | 148,063 | 148,063 | 39,817 | — | 0 | 0 | 0 |
 | db/complaint_accused.parquet | 148,063 | 148,063 | 39,817 | 136,516 | 0 | — | — |
 | db/complaint_allegation.parquet | 199,777 | — | — | — | 0 | 0 | 40 |
+| db/complaint_force.parquet | 2,627 | — | — | — | 0 | — | — |
+| db/complaint_penalty.parquet | 97,293 | — | — | — | 0 | 0 | — |
 | db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
 | db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | — | 0 | 0 | 0 |
 | db/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | 2,324,061 | 0 | — | — |
