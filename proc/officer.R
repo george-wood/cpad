@@ -391,18 +391,26 @@ anchor_clear <- function(clear, registry, hash) {
 complete_profiles <- function(rows) rows[stats::complete.cases(rows[profile]), , drop = FALSE]
 
 # An undated alias takes the UID of the dated alias with the same middle
-# token when its name and appointment date have one birth year. The first
-# pass treats dated middle-initial variants as unresolved. The second pass
+# token when its name and appointment date have one birth year. With several
+# birth years, it does so only when every dated alias has the same UID, as
+# after a reviewed merge, with the reason `multiple_birth_years_one_uid`, and
+# a dated middle-initial variant then makes every dated alias a variant,
+# because the UID that joins the birth years rests on it. The first pass
+# treats dated middle-initial variants as unresolved. The second pass
 # resolves, as middle-initial variants, undated aliases that match such a
 # variant and undated aliases with an unseen token when every dated alias
 # shares one UID.
 resolve_no_year <- function(rows, candidates, registry) {
   years <- known(candidates$yob)
-  if (length(years) > 1L) return(status(rows, NA_character_, "multiple_birth_years"))
+  shared <- known(candidates$uid)
+  shared <- if (length(shared) == 1L && !anyNA(candidates$uid)) shared else NA_character_
+  several <- length(years) > 1L
+  if (several && is.na(shared)) return(status(rows, NA_character_, "multiple_birth_years"))
   # A reviewed exact alias can support an undated record when the registry
   # itself declares a missing birth year.
   reviewed <- unique(registry[is.na(registry$yob), c("middle_initial", "uid"), drop = FALSE])
   variant <- candidates$uid_reason %in% "middle_initial_variant"
+  if (several && any(variant)) variant[] <- TRUE
   verified <- candidates
   verified$uid[variant] <- NA_character_
   verified$uid_reason[variant] <- "conflicting_middle_initial"
@@ -415,7 +423,8 @@ resolve_no_year <- function(rows, candidates, registry) {
     uid <- verified$uid[m]
     reason <- ifelse(
       is.na(m), "conflicting_middle_initial",
-      ifelse(is.na(uid), verified$uid_reason[m], "unique_birth_year")
+      ifelse(is.na(uid), verified$uid_reason[m],
+             if (several) "multiple_birth_years_one_uid" else "unique_birth_year")
     )
     output <- status(rows, uid, reason)
   }
@@ -428,8 +437,6 @@ resolve_no_year <- function(rows, candidates, registry) {
     }
   }
   if (length(years)) {
-    shared <- known(candidates$uid)
-    shared <- if (length(shared) == 1L && !anyNA(candidates$uid)) shared else NA_character_
     variant_uid <- ifelse(is.na(m), shared, ifelse(variant[m], candidates$uid[m], NA_character_))
     for (i in which(output$uid_reason == "conflicting_middle_initial" & !is.na(variant_uid))) {
       ids <- known(reviewed$uid[reviewed$middle_initial %in% rows$middle_initial[i]])

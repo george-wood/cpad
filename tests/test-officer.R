@@ -216,7 +216,7 @@ test_that("single-profile CLEAR corroboration preserves a UID and a registry car
   expect_equal(unique(reviewed$uid), prior)
 })
 
-test_that("undated aliases resolve only when their name and appointment date have one birth year", {
+test_that("undated aliases resolve only when their name and appointment date have one birth year or UID", {
   f <- fixture()
   staged <- officers(c("MULTIPLE", "MULTIPLE", "MULTIPLE", "UNKNOWN", "DIFF", "DIFF"),
     c("A", "A", NA, "C", "F", "G"), c(1959, 1960, NA, NA, 1959, NA))
@@ -230,6 +230,78 @@ test_that("undated aliases resolve only when their name and appointment date hav
   diff <- map[map$first_name == "DIFF", ]
   expect_equal(diff$uid_reason[is.na(diff$yob)], "middle_initial_variant")
   expect_equal(unique(diff$uid), diff$uid[diff$middle_initial %in% "F"])
+})
+
+test_that("an undated alias takes the one UID that a merge gives several birth years", {
+  f <- fixture()
+  # Profiles that differ only in birth year: two, and three. Undated aliases
+  # of the dated token, without a token and with a token seen on neither. A
+  # profile whose aliases a supplemental collision leaves unresolved, and
+  # profiles whose merged side has a middle-initial variant. ONCE has the
+  # same aliases with one birth year.
+  staged <- rbind(
+    officers("TWICE", c("A", "A", "A", NA, "Z"), c(1959, 1960, NA, NA, NA)),
+    officers("THRICE", "A", c(1958, 1959, 1960, NA)),
+    officers("HALF", "A", c(1959, 1960, NA)),
+    officers("VARIANT", c("A", "B", "C", "A"), c(1959, 1960, 1960, NA)),
+    officers("ONCE", c("B", "C", "B"), c(1960, 1960, NA))
+  )
+  write_officer_parquet(staged, f$stage)
+  utils::write.csv(data.frame(
+    first_name = "Half", middle_initial = "A", last_name = "EXAMPLE", appointed_date = "2000/06/01",
+    birth_year = "1960", UID = c("Z1", "Z2")
+  ), f$supplemental, row.names = FALSE)
+  undated <- function(map, first) {
+    rows <- map[map$first_name == first & is.na(map$yob), ]
+    rows[order(rows$middle_initial, na.last = TRUE), c("middle_initial", "uid", "uid_status", "uid_reason")]
+  }
+  unresolved <- function(map, first) {
+    rows <- undated(map, first)
+    all(is.na(rows$uid) & rows$uid_reason == "multiple_birth_years")
+  }
+  uid_of <- function(map, first, birth) unique(map$uid[map$first_name == first & map$yob %in% birth])
+  apart <- collect_lookup(f, supplemental_path = f$supplemental)
+  for (first in c("TWICE", "THRICE", "HALF", "VARIANT")) expect_true(unresolved(apart, first))
+  expect_true(is.na(uid_of(apart, "HALF", 1960)))
+
+  # The registry merges the 1960 profiles into the 1959 ones, and for VARIANT
+  # binds only the middle initial B, as it does for ONCE.
+  kept <- vapply(c("TWICE", "THRICE", "HALF", "VARIANT"), function(first) uid_of(apart, first, 1959), "")
+  merge <- transform(officers(c("TWICE", "THRICE", "VARIANT", "ONCE"), c("A", "A", "B", "B"), 1960),
+                     uid = c(kept[-3], "00000000000000cc"))
+  utils::write.csv(merge, f$registry, row.names = FALSE)
+  merged <- collect_lookup(f, supplemental_path = f$supplemental, registry_path = f$registry)
+  twice <- undated(merged, "TWICE")
+  expect_equal(twice$uid, rep(kept[["TWICE"]], 3))
+  expect_equal(twice$uid_status, rep("resolved", 3))
+  # The dated token and the alias without one take the UID through the dated
+  # aliases. A token seen on neither profile is a middle-initial variant.
+  expect_equal(twice$uid_reason, c("multiple_birth_years_one_uid", "middle_initial_variant",
+                                   "multiple_birth_years_one_uid"))
+  # Another UID, or an unresolved dated alias, among the birth years.
+  for (first in c("THRICE", "HALF")) expect_true(unresolved(merged, first))
+  # With a variant among the dated aliases, the undated alias is a variant
+  # too, although its token is that of the other profile's verified alias.
+  expect_equal(unique(merged$uid[merged$first_name == "VARIANT"]), kept[["VARIANT"]])
+  expect_equal(merged$uid_reason[merged$first_name == "VARIANT" & merged$middle_initial %in% "C"],
+               "middle_initial_variant")
+  expect_equal(undated(merged, "VARIANT")$uid_reason, "middle_initial_variant")
+  # With one birth year, the undated alias of the verified token is not.
+  expect_equal(merged$uid_reason[merged$first_name == "ONCE" & merged$middle_initial %in% "C"],
+               "middle_initial_variant")
+  expect_equal(undated(merged, "ONCE")$uid_reason, "unique_birth_year")
+
+  # An undated registry row decides as it does with one birth year.
+  for (uid in c(kept[["TWICE"]], "00000000000000bb")) {
+    utils::write.csv(rbind(merge, transform(officers("TWICE", "A", NA), uid = uid)), f$registry,
+                     row.names = FALSE, na = "")
+    reviewed <- undated(collect_lookup(f, supplemental_path = f$supplemental, registry_path = f$registry),
+                        "TWICE")
+    same <- uid == kept[["TWICE"]]
+    expect_equal(reviewed$uid[1], if (same) uid else NA_character_)
+    expect_equal(reviewed$uid_reason, c(if (same) "registered_alias" else "conflicting_registry",
+                                        "middle_initial_variant", "multiple_birth_years_one_uid"))
+  }
 })
 
 test_that("exact and asof joins normalize consistently and preserve ties and reasons", {
