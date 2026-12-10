@@ -76,7 +76,8 @@ force_rows <- function(...) {
 # u9/u10 agree on nothing and share two; u11/u12 differ in birth year and
 # share a star and a report; u13/u14 agree on everything; u15/u16 lack a birth
 # year, which never matches. A holder without a UID overlaps u1. u3/u4 and
-# u13/u14 also share a name and birth year on one alias each.
+# u13/u14 also share a name and birth year on one alias each, and u11/u12 a
+# name and appointment date.
 officers <- function() {
   rbind(
     alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1), "Q"), alias("ALPHA", "ONE", "2000-01-01", 1970, id16(1)),
@@ -129,7 +130,7 @@ test_that("candidates come from shared stars of officers who agree on three fiel
   found <- found_in(project())
   expect_equal(found$uid_a, id16(c(1, 3, 7, 9, 11, 13)))
   expect_equal(found$uid_b, id16(c(2, 4, 8, 10, 12, 14)))
-  expect_equal(found$signal, c("star", "star|name", "force", "force", "star|force", "star|name"))
+  expect_equal(found$signal, c("star", "star|name", "force", "force", "star|force|name", "star|name"))
   expect_equal(found$differs, c("last_name", "appointed", "first_name", "several", "yob", "none"))
   expect_equal(found$fields_agree, c(3L, 3L, 3L, 0L, 3L, 4L))
   # Two stars; the longest overlap runs from 2010-06-01 to 2010-12-31.
@@ -288,6 +289,60 @@ test_that("the name signal finds the pairs of one name and birth year that the a
   expect_equal(found$activity_lead_days, c(579L, 0L, 0L))
 })
 
+# Name by appointment date: u61 and u62 share a name and appointment date and
+# differ in birth year. u63 and u64 share a name, but u63 has no appointment
+# date, and u65 and u66 share a name and have none. u67 shares a name and
+# birth year with u68 on one alias and a name and appointment date on
+# another, and u68 works from 2005-06-01, before its own appointment and
+# after that of u67. u69 and u70 share a name, an appointment date and a
+# force report. u71 and u72 share a name and appointment date but no birth
+# year, and u72 works from 2003-06-01, before its own appointment and after
+# the earliest of u71: only a name and birth year let the activity signal
+# find a pair.
+dated_officers <- function() {
+  rbind(
+    alias("AMBER", "DATED", "2001-01-01", 1990, id16(61)), alias("AMBER", "DATED", "2001-01-01", 1993, id16(62)),
+    alias("BERYL", "HALF", NA, 1991, id16(63)), alias("BERYL", "HALF", "2002-01-01", 1994, id16(64)),
+    alias("CORAL", "NONE", NA, 1992, id16(65)), alias("CORAL", "NONE", NA, 1995, id16(66)),
+    alias("DUNE", "EARLY", "2003-01-01", 1996, id16(67)), alias("DUNE", "EARLY", "2008-01-01", 1999, id16(67)),
+    alias("DUNE", "EARLY", "2008-01-01", 1996, id16(68)),
+    alias("EMBER", "REPORT", "2004-01-01", 1997, id16(69)), alias("EMBER", "REPORT", "2004-01-01", 1998, id16(70)),
+    alias("FERN", "LATER", "2001-01-01", 1980, id16(71)), alias("FERN", "LATER", "2006-01-01", 1981, id16(71)),
+    alias("FERN", "LATER", "2006-01-01", 1985, id16(72))
+  )
+}
+
+dated_project <- function(shifts = data.frame(uid = id16(c(68, 72)), date = c("2005-06-01", "2003-06-01"))) {
+  project(dated_officers(), list(list("900", id16(61), "2001-01-01", "2001-12-31")),
+          force_rows(list("J1", id16(69)), list("J1", id16(70))), shifts,
+          data.frame(uid = character(), dt = character()))
+}
+
+test_that("the name signal also finds the pairs of one name and appointment date, which differ in `yob`", {
+  found <- found_in(dated_project())
+  expect_equal(found$uid_a, id16(c(61, 67, 69, 71)))
+  expect_equal(found$uid_b, id16(c(62, 68, 70, 72)))
+  # The activity signal alone finds u67 and u68, which agree on every field.
+  expect_equal(found$signal, c("name", "activity", "force|name", "name"))
+  expect_equal(found$differs, c("yob", "none", "yob", "yob"))
+  expect_equal(found$fields_agree, c(3L, 4L, 3L, 3L))
+  # From u68's shift on 2005-06-01 to its earliest appointment date,
+  # 2008-01-01.
+  expect_equal(found$activity_lead_days, c(0L, 944L, 0L, 0L))
+  # A null appointment date never matches, on one side or on both.
+  expect_false(any(id16(63:66) %in% c(found$uid_a, found$uid_b)))
+
+  n <- identity$tally(found)
+  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 2, 1, 3))
+  expect_equal(unname(n$pairs["total", ]), c(0, 0, 1, 2, 1, 4))
+  expect_equal(n$uids, 8L)
+
+  # Without a shift before its appointment, u68 pairs with u67 by name.
+  found <- found_in(dated_project(data.frame(uid = id16(c(68, 72)), date = c("2008-06-01", "2003-06-01"))))
+  expect_equal(found$signal, c("name", "name", "force|name", "name"))
+  expect_equal(found$activity_lead_days, c(0L, 0L, 0L, 0L))
+})
+
 test_that("diagnostics count the candidates by differing field and signal", {
   root <- project()
   out <- file.path(root, "diagnostics.md")
@@ -435,7 +490,7 @@ test_that("a sheet written before the activity signal refreshes with the new col
   expect_equal(unlist(rows[1, added], use.names = FALSE), rep("", 3))
   expect_equal(rows$applied[1], "TRUE")
   # The rows still candidates take the new evidence, `both` included.
-  expect_equal(rows$signal[2:6], c("star|name", "force", "force", "star|force", "star|name"))
+  expect_equal(rows$signal[2:6], c("star|name", "force", "force", "star|force|name", "star|name"))
   for (column in added) expect_equal(rows[[column]][2:6], rep("0", 5))
   # New candidates follow, undecided.
   expect_equal(rows$signal[7:12], c("activity", "name", "name", "force", "name", "force|activity"))

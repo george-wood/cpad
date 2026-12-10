@@ -20,8 +20,11 @@
 #'   appointment date is not stable across source extracts, so a profile with
 #'   a later date can begin after the officer's first recorded activity.
 #' - Name: an alias of each UID has the same first name, last name and birth
-#'   year, and the activity signal does not find the pair, so `signal` never
-#'   lists both activity and name.
+#'   year, or the same first name, last name and appointment date, and the
+#'   activity signal does not find the pair, so `signal` never lists both
+#'   activity and name. `differs` tells the two kinds apart: it is
+#'   `appointed` for the first and `yob` for the second, or `none` when the
+#'   aliases of the two UIDs also share the other field.
 #'
 #' A field agrees when the sets of its values over the lookup aliases of the
 #' two UIDs intersect. Nulls never match. `candidates()` is a function of the
@@ -87,10 +90,11 @@ force_pairs <- function(force_path) {
 }
 
 # The pairs of distinct UIDs among the lookup aliases `aliases` with the same
-# first name, last name and birth year on one alias each, as `uid` and
-# `other`, each pair both ways round. Nulls never match.
-namesakes <- function(aliases) {
-  name <- c("first_name", "last_name", "yob")
+# first name, last name and `third` field, the birth year by default, on one
+# alias each, as `uid` and `other`, each pair both ways round. Nulls never
+# match.
+namesakes <- function(aliases, third = "yob") {
+  name <- c("first_name", "last_name", third)
   named <- aliases$drop_nulls(!!!name)$select("uid", !!!name)$unique()
   named$join(named$rename(uid = "other"), on = name)$
     filter(pl$col("uid")$ne(pl$col("other")))$
@@ -98,12 +102,15 @@ namesakes <- function(aliases) {
     unique()
 }
 
-# Pairs of UIDs with the same first name, last name and birth year on one
-# alias each, flagged in `same_name`.
+# Pairs of UIDs with the same first name, last name and birth year, or the
+# same first name, last name and appointment date, on one alias each, flagged
+# in `same_name`.
 name_pairs <- function(officer_path) {
   uid <- pl$col("uid")
-  namesakes(pl$scan_parquet(officer_path)$filter(uid$is_not_null()))$
+  aliases <- pl$scan_parquet(officer_path)$filter(uid$is_not_null())
+  pl$concat(namesakes(aliases), namesakes(aliases, "appointed"), how = "vertical")$
     filter(uid$lt(pl$col("other")))$
+    unique()$
     select(uid$alias("uid_a"), pl$col("other")$alias("uid_b"), pl$lit(TRUE)$alias("same_name"))
 }
 
@@ -177,10 +184,12 @@ agreement <- function(pairs, officer_path) {
 #'   intersect, nulls never matching. `fields_agree` counts them and
 #'   `differs` is one of `differences`.
 #' A pair is a candidate when it shares a force report, a star and at least
-#' three fields, or the first name, last name and birth year of one alias
-#' each. The activity signal finds a pair of the last kind when the first
-#' activity of one UID falls before its own earliest appointment date and on
-#' or after that of the other, and the name signal finds it otherwise.
+#' three fields, or the first name, last name and birth year or appointment
+#' date of one alias each. The activity signal finds a pair with the first
+#' name, last name and birth year of one alias each when the first activity
+#' of one UID falls before its own earliest appointment date and on or after
+#' that of the other, and the name signal finds the pairs of the last kind
+#' that it does not.
 #' @export
 candidates <- function(officer_path, badge_path, force_path, shift_path, event_paths) {
   counts <- c("stars", "star_overlap_days", "force_reports", "activity_lead_days")
