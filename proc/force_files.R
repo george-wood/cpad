@@ -14,6 +14,9 @@
 #'   rule of the force source in `proc/spec.R`.
 #' - A boolean is true for the tokens of `true_tokens`, false for any other
 #'   token, and null when blank.
+#' - Every text column loses its leading and trailing whitespace, and a value
+#'   with nothing left is null, except the columns of `untrimmed`
+#'   (`trimmed()`).
 #' - p456008 holds reports of p583646 a second time, under the p583646 ID plus
 #'   2,000,000 (`copy`). Such a copy takes the ID of its p583646 report in
 #'   every force table: it is the same report in an older release.
@@ -128,6 +131,25 @@ booleans <- c("notify_oemc", "notify_district_sergeant", "notify_operational_com
 #' @export
 true_tokens <- c("Y", "Yes", "True", "TRUE")
 
+#' The text columns that keep their released value, by the name they take.
+#' The officer's names feed the officer lookup, which cleans them itself.
+#' @export
+untrimmed <- c("last_name", "first_name", "middle_initial")
+
+# `frame` with every text column outside `untrimmed` without its leading and
+# trailing whitespace, of any kind, and null where nothing is left. Whitespace
+# inside a value stays. A column of another type is left as it is, so the
+# report rows take the rule after the parsing, which reads the released
+# values.
+trimmed <- function(frame) {
+  schema <- frame$collect_schema()
+  text <- names(schema)[vapply(names(schema), function(name) schema[[name]]$eq(pl$String), logical(1))]
+  frame$with_columns(!!!lapply(setdiff(text, untrimmed), function(name) {
+    value <- pl$col(name)$str$strip_chars()
+    pl$when(value$ne(""))$then(value)$alias(name)
+  }))
+}
+
 #' The copy rule. A report of `release` is a copy of a report of `of` when
 #' its ID is `offset` or more, `of` has a report with the ID `offset` lower,
 #' and the two agree in every column of `agree`, null equal to null, as the
@@ -173,10 +195,11 @@ scan <- function(files, table) {
 #' The rows of the report files `files`, one per report and release, parsed:
 #' the booleans, the appointment date, the event time `dt` and the creation
 #' time, with `yob_lower` for the asof UID join when the birth year is
-#' missing. The copies keep their released ID (`copies()`).
+#' missing, and then trimmed (`trimmed()`). The copies keep their released ID
+#' (`copies()`).
 #' @export
 reports <- function(files) {
-  scan(files, "report")$
+  rows <- scan(files, "report")$
     with_columns(
       pl$col(booleans)$is_in(pl$lit(true_tokens)$implode()),
       # dates
@@ -208,6 +231,7 @@ reports <- function(files) {
     drop(
       c("date", "time")
     )
+  trimmed(rows)
 }
 
 #' The copies among the report rows `reports` (`reports()`): the released ID
@@ -248,10 +272,10 @@ report_rows <- function(files) {
 }
 
 #' The rows of the files `files` of `table` ("action", "charge") with
-#' `release`, with the copies among the report rows `reports` (`reports()`)
-#' under the ID of their report in `copy$of`.
+#' `release`, trimmed (`trimmed()`), with the copies among the report rows
+#' `reports` (`reports()`) under the ID of their report in `copy$of`.
 #' @export
-detail_rows <- function(files, table, reports) renumber(scan(files, table), copies(reports))
+detail_rows <- function(files, table, reports) renumber(trimmed(scan(files, table)), copies(reports))
 
 #' The rows of `frame`, with `force_id` and `release`, from the newest release
 #' of each report among its rows.

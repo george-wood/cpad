@@ -259,3 +259,59 @@ test_that("a charge with a report number other than its report's, or no report, 
     unlink(dirname(files$report[[1L]]), recursive = TRUE)
   }
 })
+
+test_that("a text value loses its leading and trailing whitespace, and the officer's names stay as released", {
+  # Spaces and a tab around report, action and charge values, whitespace
+  # inside a value, and values of whitespace alone.
+  padded <- reports()
+  padded$p583646[[1L]] <- c(padded$p583646[[1L]], list(
+    STN = " SYNTHETIC  ST\t", ASSGNBEAT = "\tB01 ", LOC = " \t ", NOTIFY_OEMC = " Y",
+    POLAST = " TESTLAST ", POFIRST = "TESTFIRST\t", POMI = " Q"
+  ))
+  padded$p583646[[3L]]$POMI <- " \t"
+  acted <- actions()
+  acted$p583646[[1L]]$ACTION <- " HOLD\t"
+  acted$p583646[[3L]] <- action_row("7700002", " ", "\t", " \t")
+  acted$p583646[[4L]]$OTHERDESCR <- "\t "
+  acted$p456008[[4L]]$OTHERDESCR <- "\tSYNTHETIC  TEXT "
+  charged <- charges()
+  charged$p583646[[1L]] <- charge_row("7700001", "CB-T1", "RD-T1\t", "\tS-T1 ", " D  T1\t")
+  charged$p583646[[4L]]$DESCR <- "  "
+  files <- trr(padded, acted, charged)
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  got <- rows(force$build(files), "force_id", "release")
+  first <- got[got$force_id == "7700001" & got$release == "p583646", ]
+  expect_identical(c(first$street, first$assigned_beat, first$location), c("SYNTHETIC  ST", "B01", NA))
+  # The officer's names keep their whitespace in the raw rows, even whitespace
+  # alone.
+  expect_identical(c(first$last_name, first$first_name, first$middle_initial), c(" TESTLAST ", "TESTFIRST\t", " Q"))
+  expect_identical(got$middle_initial[got$force_id == "7700002"], " \t")
+  expect_identical(force_files$untrimmed, c("last_name", "first_name", "middle_initial"))
+  # A parsed column reads the released value: a padded token is no true token.
+  expect_identical(first$notify_oemc, FALSE)
+  # An action row of whitespace alone records no action, as a blank row.
+  got <- rows(force_action$build(files), "force_id", "person", "resistance_type", "action")
+  expect_identical(paste(got$force_id, got$action), c(
+    "7700001 HOLD", "7700003 OTHER (SPECIFY)", "7700004 ESCORT", "9700001 PUNCH", "9700002 PULL AWAY"
+  ))
+  expect_identical(got$description, c(NA, "SYNTHETIC  TEXT", NA, NA, NA))
+  # The charge's RD number agrees with its report's once trimmed.
+  got <- rows(force_charge$build(files), "force_id", "statute", "description")
+  expect_identical(paste(got$force_id, got$statute, got$description), c(
+    "7700001 S-T1 D  T1", "7700003 S-T3 D-T3", "7700004 S-T4 NA", "7700004 NA D-T4", "9700001 S-T9 D-T9",
+    "9700002 S-T2 D-T2"
+  ))
+})
+
+test_that("a copy that differs from its p583646 report only in edge whitespace is a copy", {
+  padded <- reports()
+  padded$p456008[[1L]]$RD_NO <- " RD-T1"
+  padded$p456008[[1L]]$BEAT <- "T01\t"
+  padded$p583646[[1L]]$EVENT_NO <- "EV-T1 "
+  files <- trr(padded)
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  copies <- rows(force_files$copies(force_files$reports(files$report)), "force_id")
+  expect_identical(paste(copies$force_id, copies$.original), c("9700001 7700001", "9700004 7700004"))
+  got <- rows(force$build(files), "force_id", "release")
+  expect_identical(got$rd[got$force_id == "7700001"], c("RD-T1", "RD-T1"))
+})
