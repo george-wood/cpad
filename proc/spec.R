@@ -131,6 +131,7 @@ box::use(
 sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
+  name_date <- c("first_name", "last_name", "appointed")
   # The columns of the officer's weapon discharges, in the order of the
   # discharge file of the older releases.
   discharge <- c("force_id", "weapon_type", "description", "make", "model", "barrel_length", "caliber", "shots",
@@ -151,8 +152,11 @@ sources <- function() {
   # subject weapons are one row per report, weapon type, caliber and
   # description, with a count of their listings, its weapon discharges are
   # unique in every column, and its review recommendations by field and
-  # recommendation. Their importers count the rows they leave out and the
-  # values they set to null (`tally`).
+  # recommendation. Its status actions drop exact repeats too, and a member
+  # listed twice in one action becomes one row at the keyed stage, which
+  # makes them unique by report, status, `trr_status`, time and `uid` among
+  # the rows with a `uid`. Their importers count the rows they leave out and
+  # the values they set to null (`tally`).
   # Assignment keeps every released record in
   # `assignment_source_rows` instead. The sources declared `lookup` feed the
   # officer lookup. Beat has no officer names, contact no middle initial,
@@ -250,6 +254,21 @@ sources <- function() {
          order = c("force_id", "field", "recommendation"),
          unique = c("force_id", "field", "recommendation"),
          references = c(force = "force_id")),
+    # The status actions of a force report: its submission, review and
+    # approval, each by one department member. The older releases release
+    # no middle initial or birth year, so their members join on first name,
+    # last name and appointment date, and those of p583646 on the full key.
+    # A member whom the name key leaves unresolved takes the star + date
+    # fallback at the report's incident date, since the star is as of the
+    # incident. The members never feed the officer lookup or the badge
+    # history. A member listed twice in one action with two stars is one row,
+    # with `star` and `rank` null where the two disagree.
+    list(name = "force_status", key = "regular",
+         on = list(p583646 = k, p461899 = name_date, p456008 = name_date, p046360 = name_date),
+         partition = "release", event = FALSE, distinct = TRUE, keyed_vary = c("star", "rank"),
+         lookup = FALSE, tally = TRUE, order = c("force_id", "dt", "status", "trr_status"),
+         unique = c("force_id", "status", "trr_status", "dt", "uid"), references = c(force = "force_id"),
+         badge_consumer = list(dates = "incident_date", floor = 0.995)),
     list(name = "force_weapon", key = "none", event = FALSE, tally = TRUE,
          order = c("force_id", "weapon_type", "caliber", "description"),
          unique = c("force_id", "weapon_type", "caliber", "description"),

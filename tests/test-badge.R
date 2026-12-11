@@ -115,8 +115,8 @@ test_that("the spec declares one roster, observed evidence and a consumer, and r
   }, character(1))
   names(roles) <- vapply(sources, function(s) s$name, character(1))
   expect_identical(roles[roles != ""],
-                   c(assignment = "observed", complaint_accused = "consumer", star = "roster",
-                     stop = "observed", warrant = "consumer"))
+                   c(assignment = "observed", complaint_accused = "consumer", force_status = "consumer",
+                     star = "roster", stop = "observed", warrant = "consumer"))
   star <- spec$get("star")
   expect_true(isFALSE(star$lookup))
   expect_identical(spec$stage_path(star, "keyed"), "db/stages/keyed/star.parquet")

@@ -3,18 +3,20 @@
 #' The use-of-force (TRR) files of the four releases, as the force importers
 #' read them: `import/force.R`, `import/force_action.R`,
 #' `import/force_charge.R`, `import/force_weapon.R`,
-#' `import/force_discharge.R`, `import/force_review.R` and, through
-#' `import/force.R`, `import/complaint_force.R`. Each release is one packet
-#' under `raw/trr/`, and each importer reads the report file (`report`), the
-#' action file (`action`), the charge file (`charge`), the subject weapon file
-#' (`weapon`), the discharge file (`discharge`) or the review file (`review`)
-#' of each release, or several of them. Every row takes the release of its
-#' file in `release`.
+#' `import/force_discharge.R`, `import/force_review.R`,
+#' `import/force_status.R` and, through `import/force.R`,
+#' `import/complaint_force.R`. Each release is one packet under `raw/trr/`,
+#' and each importer reads the report file (`report`), the action file
+#' (`action`), the charge file (`charge`), the subject weapon file (`weapon`),
+#' the discharge file (`discharge`), the status file (`status`) or the review
+#' file (`review`) of each release, or several of them. Every row takes the
+#' release of its file in `release`.
 #'
 #' - The report file of each packet is `_0`, except in p583646, where it is
 #'   `_1`. The action file is `_2`, the discharge file `_3`, the charge file
-#'   `_4` and the subject weapon file `_5`. The review file is `_7` of
-#'   p583646 only: the `_7` of the older packets holds release notes.
+#'   `_4`, the subject weapon file `_5` and the status file `_6`. The review
+#'   file is `_7` of p583646 only: the `_7` of the older packets holds release
+#'   notes.
 #' - The release order, from the newest to the oldest, is the `releases`
 #'   rule of the force source in `proc/spec.R`.
 #' - A boolean is true for the tokens of `true_tokens`, false for any other
@@ -25,8 +27,8 @@
 #' - p456008 holds reports of p583646 a second time, under the p583646 ID plus
 #'   2,000,000 (`copy`). Such a copy takes the ID of its p583646 report in
 #'   every force table: it is the same report in an older release.
-#' - A row of the weapon, discharge or review file whose report is in no
-#'   report file refers to no report and is left out (`reported()`).
+#' - A row of the weapon, discharge, status or review file whose report is in
+#'   no report file refers to no report and is left out (`reported()`).
 #' - A free-text value of these files that holds a line break is null
 #'   (`one_line()`).
 
@@ -47,7 +49,8 @@ releases <- rule$order
 # The packets of the releases and the file of each table in them.
 packets <- file.path("trr", sort(releases, method = "radix"))
 patterns <- c(report = "_0[.]csv$|^p583646_1[.]csv$", action = "_2[.]csv$", charge = "_4[.]csv$",
-              discharge = "_3[.]csv$", weapon = "_5[.]csv$", review = "^p583646_7[.]csv$")
+              discharge = "_3[.]csv$", weapon = "_5[.]csv$", status = "_6[.]csv$",
+              review = "^p583646_7[.]csv$")
 
 # The raw columns of each table, with the names they take.
 raw_columns <- list(
@@ -146,6 +149,27 @@ raw_columns <- list(
     FIREARM_CALIBER = "caliber",
     WEAPON_DESCRIPTION = "description"
   ),
+  # The columns of both layouts. The older releases lack `TRR_STATUS`, `MI`,
+  # `UNIT_AT_INCIDENT` and `YEAROFBIRTH`, and p583646 lacks `STAR` and
+  # `MEMBERAGE`. The names take their labels here, and p583646 swaps them
+  # (`swap` in `import/force_status.R`).
+  status = c(
+    TRR_REPORT_ID = "force_id",
+    STATUS = "status",
+    TRR_STATUS = "trr_status",
+    STATDATETIME = "dt",
+    FIRST_NME = "first_name",
+    MI = "middle_initial",
+    LAST_NME = "last_name",
+    STAR = "star",
+    RANK = "rank",
+    UNIT_AT_INCIDENT = "unit",
+    SEX = "gender",
+    MEMBERRACE = "race",
+    MEMBERAGE = "age",
+    YEAROFBIRTH = "yob",
+    APPOINTED_DATE = "appointed"
+  ),
   review = c(
     TRR_REPORT_ID = "force_id",
     DISTRICT_MEM_RECOMMEND = "district_member",
@@ -180,7 +204,8 @@ booleans <- c("notify_oemc", "notify_district_sergeant", "notify_operational_com
 true_tokens <- c("Y", "Yes", "True", "TRUE")
 
 #' The text columns that keep their released value, by the name they take.
-#' The officer's names feed the officer lookup, which cleans them itself.
+#' The officer's names feed the officer lookup, which cleans them itself, and
+#' the UID join cleans the names of the members in the status files alike.
 #' @export
 untrimmed <- c("last_name", "first_name", "middle_initial")
 
@@ -210,7 +235,7 @@ trimmed <- function(frame) {
 copy <- list(release = "p456008", of = "p583646", offset = 2000000L, agree = rule$agree)
 
 #' The files of `tables` ("report", "action", "charge", "discharge",
-#' "weapon", "review") of every release, as an importer's `path()`.
+#' "weapon", "status", "review") of every release, as an importer's `path()`.
 #' @export
 path <- function(tables) {
   stats::setNames(lapply(tables, function(table) data_files(packets, patterns[[table]])), tables)
@@ -320,9 +345,9 @@ report_rows <- function(files) {
 }
 
 #' The rows of the files `files` of `table` ("action", "charge", "discharge",
-#' "weapon", "review") with `release`, trimmed (`trimmed()`), with the copies
-#' among the report rows `reports` (`reports()`) under the ID of their report
-#' in `copy$of`.
+#' "weapon", "status", "review") with `release`, trimmed (`trimmed()`), with
+#' the copies among the report rows `reports` (`reports()`) under the ID of
+#' their report in `copy$of`.
 #' @export
 detail_rows <- function(files, table, reports) renumber(trimmed(scan(files, table)), copies(reports))
 

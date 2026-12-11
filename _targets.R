@@ -29,17 +29,18 @@
 #' `proc/parquet.R`), so clean builds produce byte-identical files.
 #'
 #' Sources declared `distinct` in `proc/spec.R` (the event sources, the
-#' complaint tables and warrant) keep one copy of each exact repeat of source
-#' rows in the raw stage, and collapse source rows that differ only in the
-#' columns a source declares in `vary`. The keyed stage makes one row of the
-#' rows with one non-null uid that differ only in `uid_reason` and the columns
-#' the source declares in `keyed_vary` (`proc/repeats.R`). A source declared
-#' with `releases` (force) first keeps one row per record and uid at the keyed
-#' stage (`proc/releases.R`). For `proc/integrity.R`, the repeats_raw_<name>
-#' targets count the rows that the raw stage drops, from the importer alone,
-#' and the removed_<name> targets add those that the release rule supersedes
-#' and those that the keyed stage drops. The tally_<name> targets of the
-#' sources declared `tally` hold the counts of their importers' `tally()`.
+#' complaint tables, force_status and warrant) keep one copy of each exact
+#' repeat of source rows in the raw stage, and collapse source rows that
+#' differ only in the columns a source declares in `vary`. The keyed stage
+#' makes one row of the rows with one non-null uid that differ only in
+#' `uid_reason` and the columns the source declares in `keyed_vary`
+#' (`proc/repeats.R`). A source declared with `releases` (force) first keeps
+#' one row per record and uid at the keyed stage (`proc/releases.R`). For
+#' `proc/integrity.R`, the repeats_raw_<name> targets count the rows that the
+#' raw stage drops, from the importer alone, and the removed_<name> targets
+#' add those that the release rule supersedes and those that the keyed stage
+#' drops. The tally_<name> targets of the sources declared `tally` hold the
+#' counts of their importers' `tally()`.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -48,7 +49,8 @@
 #'   complaint_penalty, force_action, force_charge, force_discharge,
 #'   force_review, force_weapon,
 #'   roster                        (1 stage)   -> db/<name>.parquet
-#'   award, military, warrant      (2 stages)  -> db/<name>.parquet
+#'   award, force_status, military, warrant
+#'                                 (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
@@ -57,7 +59,8 @@
 #' db/stages/, and the badge history at db/badge.parquet takes the place of
 #' its final table. The badge history also reads the keyed stages of the
 #' observed badge evidence (assignment and stop), and the UID join of a
-#' badge consumer (complaint_accused and warrant) reads the badge history.
+#' badge consumer (complaint_accused, force_status and warrant) reads the
+#' badge history.
 #'
 #' Source stages are generated from `spec$sources()` with one template, and
 #' each source's importer is the module import/<name>.R. Input file targets

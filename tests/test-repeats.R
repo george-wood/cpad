@@ -184,7 +184,7 @@ test_that("the event sources, the complaint tables and warrant are distinct, wit
   events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
   # The pairs of a complaint and a force report are unique by construction,
   # and the actions and charges of a force report by their key.
-  tables <- c("complaint", "complaint_allegation", "complaint_penalty", "warrant")
+  tables <- c("complaint", "complaint_allegation", "complaint_penalty", "force_status", "warrant")
   expect_identical(distinct, events | names %in% tables)
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
   expect_identical(vapply(vary, function(s) s$name, ""),
@@ -193,14 +193,18 @@ test_that("the event sources, the complaint tables and warrant are distinct, wit
   expect_identical(stop$vary, "star")
   expect_identical(stop$unique, c("stop_id", "role"))
   keyed_vary <- Filter(function(s) length(s$keyed_vary) > 0L, sources)
-  expect_identical(vapply(keyed_vary, function(s) s$name, ""), c("arrest", "warrant"))
+  expect_identical(vapply(keyed_vary, function(s) s$name, ""), c("arrest", "force_status", "warrant"))
   expect_identical(spec$get("arrest")$keyed_vary, "race")
   expect_identical(spec$get("warrant")$keyed_vary, c("star", "unit", "beat_assignment"))
+  expect_identical(spec$get("force_status")$keyed_vary, c("star", "rank"))
   # Arrest and warrant are unique by identifier, role and uid among the rows
-  # with a uid, from the keyed stage on, and force by identifier and uid.
-  for (name in c("arrest", "warrant", "force")) {
+  # with a uid, from the keyed stage on, force by identifier and uid, and
+  # the force statuses by report, status, trr_status, time and uid.
+  for (name in c("arrest", "warrant", "force", "force_status")) {
     s <- spec$get(name)
-    expect_identical(s$unique, c(s$id, if (name != "force") "role", "uid"))
+    expected <- if (name == "force_status") c("force_id", "status", "trr_status", "dt", "uid")
+    else c(s$id, if (name != "force") "role", "uid")
+    expect_identical(s$unique, expected)
     expect_true(spec$resolved_key(s$unique))
     expect_identical(spec$unique_key(s, "raw"), NULL)
     expect_identical(spec$unique_key(s, "keyed"), s$unique)
