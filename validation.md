@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 315 checks pass.
+All 329 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -229,6 +229,18 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force_discharge.parquet | every `force_id` is in db/force.parquet | 10,525 | 0 |
 | db/force_review.parquet | unique key (force_id, field, recommendation) holds | 4,927 | 0 |
 | db/force_review.parquet | every `force_id` is in db/force.parquet | 4,927 | 0 |
+| db/stages/raw/force_status.parquet | no row repeats another row in every column | 265,003 | 0 |
+| db/force_status.parquet | `uid` is null or 16 lowercase hex characters | 264,892 | 0 |
+| db/force_status.parquet | `uid_status` is never null | 264,892 | 0 |
+| db/force_status.parquet | `uid_reason` is never null | 264,892 | 0 |
+| db/force_status.parquet | `uid` is non-null exactly when `uid_status` is resolved | 264,892 | 0 |
+| db/force_status.parquet | every `uid` is in the officer lookup | 264,232 | 0 |
+| db/force_status.parquet | unique key (force_id, status, trr_status, dt, uid) holds among the rows with a non-null `uid` | 264,232 | 0 |
+| db/force_status.parquet | no row with a non-null `uid` repeats another row in every column | 264,232 | 0 |
+| db/force_status.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason`, `star` and `rank` | 264,232 | 0 |
+| force_status stages | the raw stage has the importer's rows less the exact repeats removed | 265,003 | 0 |
+| force_status stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 265,003 | 0 |
+| db/force_status.parquet | every `force_id` is in db/force.parquet | 264,892 | 0 |
 | db/force_weapon.parquet | unique key (force_id, weapon_type, caliber, description) holds | 58,329 | 0 |
 | db/force_weapon.parquet | every `force_id` is in db/force.parquet | 58,329 | 0 |
 | db/military.parquet | `uid` is null or 16 lowercase hex characters | 406 | 0 |
@@ -317,6 +329,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/badge.parquet | observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows resolved by name with a star and a date | 31,646 | 0 |
 | db/stages/keyed/complaint_accused.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 148,063 | 0 |
 | db/stages/keyed/complaint_accused.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 84,122 | 0 |
+| db/force_status.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 264,892 | 0 |
+| db/force_status.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 217,373 | 0 |
 | db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 311,313 | 0 |
 | db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,990 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
@@ -370,6 +384,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/force_charge.parquet | 235,860 | — | — | — | 0 | — | — |
 | db/force_discharge.parquet | 10,525 | — | — | — | 0 | — | — |
 | db/force_review.parquet | 4,927 | — | — | — | 0 | — | — |
+| db/stages/raw/force_status.parquet | 265,003 | — | — | — | 0 | 0 | — |
+| db/force_status.parquet | 264,892 | — | 660 | — | 0 | 0 | 111 |
 | db/force_weapon.parquet | 58,329 | — | — | — | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
@@ -460,6 +476,18 @@ keeps the newest release of each record (`tally()` in `import/<name>.R`).
 | `force_discharge`: p456008: rows that take the description of p046360 | 52 |
 | `force_review`: p583646: rows read | 10,141 |
 | `force_review`: p583646: rows left out: report in no report file | 0 |
+| `force_status`: p583646: rows read | 41,430 |
+| `force_status`: p583646: rows left out: report in no report file | 0 |
+| `force_status`: p583646: rows with a redacted member | 648 |
+| `force_status`: p461899: rows read | 0 |
+| `force_status`: p461899: rows left out: report in no report file | 0 |
+| `force_status`: p461899: rows with a redacted member | 0 |
+| `force_status`: p456008: rows read | 223,657 |
+| `force_status`: p456008: rows left out: report in no report file | 85 |
+| `force_status`: p456008: rows with a redacted member | 0 |
+| `force_status`: p046360: rows read | 201,401 |
+| `force_status`: p046360: rows left out: report in no report file | 76 |
+| `force_status`: p046360: rows with a redacted member | 0 |
 | `force_weapon`: p583646: rows read | 7,060 |
 | `force_weapon`: p583646: rows left out: report in no report file | 0 |
 | `force_weapon`: p583646: descriptions set to null: a line break | 0 |
@@ -511,6 +539,17 @@ is the name-key `uid`.
 | `complaint_accused`: the rule returns one officer (coverage) | 84,122 (93.67%) |
 | `complaint_accused`: that officer is the name-key `uid` (precision) | 84,083 (99.95%) |
 | `complaint_accused`: least precision (`floor` in `proc/spec.R`) | 99.50% |
+| `force_status`: rows the name key leaves unresolved, with a star and a date | 264 |
+| `force_status`: resolved by star and date (`badge_date`) | 264 |
+| `force_status`: left unresolved: two or more holders | 0 |
+| `force_status`: left unresolved: a holder without a `uid` | 0 |
+| `force_status`: left unresolved: no holder | 0 |
+| `force_status`: left unresolved: no holder with the row's last name | 0 |
+| `force_status`: left unresolved: holder not among the name-key candidates | 0 |
+| `force_status`: rows resolved by name, with a star and a date | 222,305 |
+| `force_status`: the rule returns one officer (coverage) | 217,373 (97.78%) |
+| `force_status`: that officer is the name-key `uid` (precision) | 217,371 (100.00%) |
+| `force_status`: least precision (`floor` in `proc/spec.R`) | 99.50% |
 | `warrant`: rows the name key leaves unresolved, with a star and a date | 0 |
 | `warrant`: resolved by star and date (`badge_date`) | 0 |
 | `warrant`: left unresolved: two or more holders | 0 |
