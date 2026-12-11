@@ -9,10 +9,12 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 | arrest | 3,629,088 | 70.6% | 88.1% | 1.0% | 7.5% | 3.2% |
 | complaint_accused | 148,063 | 10.7% | 76.2% | 2.5% | 7.8% | 13.3% |
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 8.0% | 3.3% |
-| force | 647,454 | 33.6% | 89.3% | 1.0% | 6.0% | 3.5% |
+| force | 84,584 | 34.8% | 89.3% | 1.0% | 5.8% | 3.7% |
 | stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
 
 _Tied candidates (`db/tie.parquet`): 13,915 rows for 6,931 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
+
+_A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
 ## Accused officers of complaints
 
@@ -74,11 +76,11 @@ A candidate is a pair of UIDs that are the officer of one use-of-force report (f
 | differing field | star | force | activity | name | combined | total |
 |---|---:|---:|---:|---:|---:|---:|
 | `first_name` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `last_name` | 0 | 0 | 0 | 0 | 0 | 0 |
+| `last_name` | 0 | 3 | 0 | 0 | 0 | 3 |
 | `appointed` | 0 | 0 | 0 | 67 | 0 | 67 |
 | `yob` | 0 | 0 | 0 | 22 | 0 | 22 |
 | none | 0 | 0 | 0 | 1 | 0 | 1 |
-| several | 0 | 3 | 0 | 0 | 0 | 3 |
-| total | 0 | 3 | 0 | 90 | 0 | 93 |
+| several | 0 | 2 | 0 | 0 | 0 | 2 |
+| total | 0 | 5 | 0 | 90 | 0 | 95 |
 
-_UIDs in a candidate pair: 183._
+_UIDs in a candidate pair: 187._

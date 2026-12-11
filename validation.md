@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 296 checks pass.
+All 309 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -178,40 +178,53 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,229,824 | 0 |
 | contact stages | the raw stage has the importer's rows less the exact repeats removed | 4,235,178 | 0 |
 | contact stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 4,235,178 | 0 |
-| db/stages/raw/force.parquet | identifier `force_id` is never null | 650,699 | 0 |
-| db/stages/raw/force.parquet | no row repeats another row in every column | 650,699 | 0 |
-| db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 647,454 | 0 |
-| db/stages/keyed/force.parquet | `uid_status` is never null | 647,454 | 0 |
-| db/stages/keyed/force.parquet | `uid_reason` is never null | 647,454 | 0 |
-| db/stages/keyed/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 647,454 | 0 |
-| db/stages/keyed/force.parquet | every `uid` is in the officer lookup | 645,820 | 0 |
-| db/stages/keyed/force.parquet | identifier `force_id` is never null | 647,454 | 0 |
-| db/stages/keyed/force.parquet | no row with a non-null `uid` repeats another row in every column | 645,820 | 0 |
-| db/stages/keyed/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 645,820 | 0 |
-| db/force.parquet | `uid` is null or 16 lowercase hex characters | 647,454 | 0 |
-| db/force.parquet | `aid` is null or 24 lowercase hex characters | 647,454 | 0 |
-| db/force.parquet | `uid_status` is never null | 647,454 | 0 |
-| db/force.parquet | `uid_reason` is never null | 647,454 | 0 |
-| db/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 647,454 | 0 |
-| db/force.parquet | every `uid` is in the officer lookup | 645,820 | 0 |
-| db/force.parquet | every non-null `aid` is a shift in db/assignment.parquet | 196,527 | 0 |
-| db/force.parquet | the linked shift has the event's `uid` | 196,527 | 0 |
-| db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 196,527 | 0 |
-| db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 647,454 | 0 |
-| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 647,454 | 0 |
-| db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 448,823 | 0 |
-| db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 374,876 | 0 |
-| db/force.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 470 | 0 |
-| db/force.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 647,454 | 0 |
-| db/force.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 196,527 | 0 |
-| db/force.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 647,454 | 0 |
-| db/force.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 647,454 | 0 |
-| db/force.parquet | the linked shift is an eligible shift in db/assignment.parquet | 196,527 | 0 |
-| db/force.parquet | identifier `force_id` is never null | 647,454 | 0 |
-| db/force.parquet | no row with a non-null `uid` repeats another row in every column | 645,820 | 0 |
-| db/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 645,820 | 0 |
-| force stages | the raw stage has the importer's rows less the exact repeats removed | 650,699 | 0 |
-| force stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 650,699 | 0 |
+| db/stages/raw/force.parquet | identifier `force_id` is never null | 153,416 | 0 |
+| db/stages/raw/force.parquet | no row repeats another row in every column | 153,416 | 0 |
+| db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 84,584 | 0 |
+| db/stages/keyed/force.parquet | `uid_status` is never null | 84,584 | 0 |
+| db/stages/keyed/force.parquet | `uid_reason` is never null | 84,584 | 0 |
+| db/stages/keyed/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 84,584 | 0 |
+| db/stages/keyed/force.parquet | every `uid` is in the officer lookup | 84,371 | 0 |
+| db/stages/keyed/force.parquet | identifier `force_id` is never null | 84,584 | 0 |
+| db/stages/keyed/force.parquet | unique key (force_id, uid) holds among the rows with a non-null `uid` | 84,371 | 0 |
+| db/stages/keyed/force.parquet | no row with a non-null `uid` repeats another row in every column | 84,371 | 0 |
+| db/stages/keyed/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 84,371 | 0 |
+| db/force.parquet | `uid` is null or 16 lowercase hex characters | 84,584 | 0 |
+| db/force.parquet | `aid` is null or 24 lowercase hex characters | 84,584 | 0 |
+| db/force.parquet | `uid_status` is never null | 84,584 | 0 |
+| db/force.parquet | `uid_reason` is never null | 84,584 | 0 |
+| db/force.parquet | `uid` is non-null exactly when `uid_status` is resolved | 84,584 | 0 |
+| db/force.parquet | every `uid` is in the officer lookup | 84,371 | 0 |
+| db/force.parquet | every non-null `aid` is a shift in db/assignment.parquet | 26,617 | 0 |
+| db/force.parquet | the linked shift has the event's `uid` | 26,617 | 0 |
+| db/force.parquet | the event time is inside the linkage window (1 h before the shift start to 3 h after its end) | 26,617 | 0 |
+| db/force.parquet | `aid` is non-null exactly when `aid_match_status` is matched_loose or matched_strict | 84,584 | 0 |
+| db/force.parquet | `aid_match_status` is one of ambiguous_assignment, matched_loose, matched_strict, missing_event_time, no_assignment_records, no_eligible_assignment or unresolved_uid | 84,584 | 0 |
+| db/force.parquet | `aid_match_status` is no_assignment_records exactly on the rows with a `uid` that has no eligible shift in db/assignment.parquet, among the rows that are no_assignment_records or no_eligible_assignment | 57,701 | 0 |
+| db/force.parquet | every no_eligible_assignment row has a `uid` with at least one eligible shift in db/assignment.parquet | 48,198 | 0 |
+| db/force.parquet | every ambiguous_assignment row has `aid_candidate_count` rows in db/tie.parquet for its `uid` and `dt` | 53 | 0 |
+| db/force.parquet | `strict` is true exactly on the matched_strict rows, false exactly on the matched_loose rows and null on the others | 84,584 | 0 |
+| db/force.parquet | `strict` is true exactly when the event time is inside the strict window of the linked shift (1 h before the shift start to 1 h after its end) | 26,617 | 0 |
+| db/force.parquet | `aid_candidate_count` is never null, and 1 exactly when `aid` is non-null | 84,584 | 0 |
+| db/force.parquet | `aid_candidate_count` is above 1 exactly on the ambiguous_assignment rows | 84,584 | 0 |
+| db/force.parquet | the linked shift is an eligible shift in db/assignment.parquet | 26,617 | 0 |
+| db/force.parquet | identifier `force_id` is never null | 84,584 | 0 |
+| db/force.parquet | unique key (force_id, uid) holds among the rows with a non-null `uid` | 84,371 | 0 |
+| db/force.parquet | no row with a non-null `uid` repeats another row in every column | 84,371 | 0 |
+| db/force.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 84,371 | 0 |
+| force stages | the raw stage has the importer's rows less the exact repeats removed | 153,416 | 0 |
+| force stages | row count is equal at the raw, keyed and event stages, net of the rows that the release rule superseded and the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 153,416 | 0 |
+| db/stages/raw/force.parquet | `release` is one of `p583646`, `p461899`, `p456008` or `p046360` | 153,416 | 0 |
+| db/stages/raw/force.parquet | (`force_id`, `release`) is unique | 153,416 | 0 |
+| db/stages/raw/force.parquet | the rows of one `force_id` agree in `rd`, `cb`, `event`, `dt` and `beat`, null equal to null | 84,565 | 0 |
+| db/stages/keyed/force.parquet | every `force_id` of db/stages/raw/force.parquet has a row | 84,565 | 0 |
+| db/stages/keyed/force.parquet | a row with a null `uid` is the only row of its `force_id` | 213 | 0 |
+| db/force.parquet | every `force_id` of db/stages/raw/force.parquet has a row | 84,565 | 0 |
+| db/force.parquet | a row with a null `uid` is the only row of its `force_id` | 213 | 0 |
+| db/force_action.parquet | unique key (force_id, person, resistance_type, action) holds | 636,639 | 0 |
+| db/force_action.parquet | every `force_id` is in db/force.parquet | 636,639 | 0 |
+| db/force_charge.parquet | unique key (force_id, statute, description) holds | 235,860 | 0 |
+| db/force_charge.parquet | every `force_id` is in db/force.parquet | 235,860 | 0 |
 | db/military.parquet | `uid` is null or 16 lowercase hex characters | 406 | 0 |
 | db/military.parquet | `uid_status` is never null | 406 | 0 |
 | db/military.parquet | `uid_reason` is never null | 406 | 0 |
@@ -344,9 +357,11 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
 | db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | — | 0 | 0 | 0 |
 | db/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | 2,324,061 | 0 | — | — |
-| db/stages/raw/force.parquet | 650,699 | 85,901 | — | — | 0 | 0 | — |
-| db/stages/keyed/force.parquet | 647,454 | 85,901 | 1,634 | — | 0 | 2,609 | 636 |
-| db/force.parquet | 647,454 | 85,901 | 1,634 | 450,927 | 0 | — | — |
+| db/stages/raw/force.parquet | 153,416 | 84,565 | — | — | 0 | 0 | — |
+| db/stages/keyed/force.parquet | 84,584 | 84,565 | 213 | — | 0 | 0 | 0 |
+| db/force.parquet | 84,584 | 84,565 | 213 | 57,967 | 0 | — | — |
+| db/force_action.parquet | 636,639 | — | — | — | 0 | — | — |
+| db/force_charge.parquet | 235,860 | — | — | — | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
 | db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
@@ -389,18 +404,29 @@ distinct `uid` values, and their supporting sources are the sources in `uid_sour
 | aliases in no source, labelled `derived` | 29,148 |
 | aliases in no source, labelled `registry` | 0 |
 
-## Several rows per event
+## Releases
 
-A source that declares `actions` in `proc/spec.R` has one row per item of an event, such as
-each reported action of a use-of-force report, and no unique key. These facts count the
-identifiers with more than one `uid`, and those whose rows disagree in a column outside
-the action columns and the linkage columns, `uid` and those that follow from it, with null
-counting as a value.
+A source that declares `releases` in `proc/spec.R` has one row per record and release in its
+raw stage. At the keyed stage its release rule (`proc/releases.R`) keeps one row per record
+and `uid`, with the officer columns and the UID columns of the newest release that names the
+`uid` and the other columns of the newest release of the record, and one row with a null
+`uid` for a record that no release resolves. In the later stages, the release column gives
+the release of the columns other than the officer columns.
 
 | fact | value |
 |---|---:|
-| `force`: `force_id` values with more than one `uid` | 17 |
-| `force`: `force_id` values whose rows disagree in a column other than `person`, `resistance_type`, `action`, `description` and the linkage columns | 601 |
+| `force`: rows of db/stages/raw/force.parquet with `release` `p583646` | 10,141 |
+| `force`: rows of db/stages/raw/force.parquet with `release` `p461899` | 497 |
+| `force`: rows of db/stages/raw/force.parquet with `release` `p456008` | 75,759 |
+| `force`: rows of db/stages/raw/force.parquet with `release` `p046360` | 67,019 |
+| `force`: rows superseded by the release rule | 68,832 |
+| `force`: rows of db/force.parquet with `release` `p583646` | 10,144 |
+| `force`: rows of db/force.parquet with `release` `p461899` | 2 |
+| `force`: rows of db/force.parquet with `release` `p456008` | 74,438 |
+| `force`: rows of db/force.parquet with `release` `p046360` | 0 |
+| `force`: `force_id` values with 1 row in db/force.parquet | 84,546 |
+| `force`: `force_id` values with 2 rows in db/force.parquet | 19 |
+| `force`: rows of db/force.parquet with a null `uid` | 213 |
 
 ## Badge history and fallback
 
