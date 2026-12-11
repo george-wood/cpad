@@ -38,6 +38,9 @@
 #' the releases of one record and the rows the rule keeps, and counts its
 #' rows by release.
 #'
+#' A source that declares `tally` has its importer's counts, as `tally()`
+#' returns them, passed in as `tallies`, and the report lists them.
+#'
 #' The `sources` of the officer lookup name the sources in `proc/spec.R` or
 #' the labels `spec$officer_labels()`, and its `uid_sources` the sources only.
 #' Their checks and the officers by supporting sources are in
@@ -1069,13 +1072,14 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' and `keyed` stages, and the rows collapsed as `variants` at the raw stage
 #' and as `keyed_variants` at the keyed stage, as `repeats$tally()` returns,
 #' and for a source that declares `releases`, the rows its release rule
-#' `superseded`, as `releases$tally()` returns. Returns the `checks` (one row
-#' per check, with the rows checked and the violations, NA for a missing
-#' column), the `facts` of each table, the counts of `officers` by supporting
-#' sources, the `badge` facts and the facts of the sources that declare
-#' `releases`.
+#' `superseded`, as `releases$tally()` returns. `tallies` has, for each source
+#' declared `tally`, the named counts of its importer's `tally()`. Returns the
+#' `checks` (one row per check, with the rows checked and the violations, NA
+#' for a missing column), the `facts` of each table, the counts of `officers`
+#' by supporting sources, the `badge` facts, the facts of the sources that
+#' declare `releases` and the `tallies` of the sources that declare `tally`.
 #' @export
-check <- function(sources = spec$sources(), root = ".", removed = list()) {
+check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
   for (s in sources) {
     counts <- removed[[s$name]]
@@ -1084,7 +1088,15 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
     if (s$distinct && !all(tallied %in% names(counts))) {
       stop("The rows removed from distinct source ", s$name, " are not given.", call. = FALSE)
     }
+    if (s$tally && !is.numeric(tallies[[s$name]])) {
+      stop("The counts of source ", s$name, ", which declares `tally`, are not given.", call. = FALSE)
+    }
   }
+  counted <- Filter(function(s) s$tally, sources)
+  tally_facts <- do.call(rbind, lapply(counted, function(s) {
+    counts <- tallies[[s$name]]
+    data.frame(fact = sprintf("`%s`: %s", s$name, names(counts)), value = number(unname(counts)))
+  }))
   files <- spec$files(sources)
   of_table <- function(table) Filter(function(f) identical(f$table, table), files)
   officer <- of_table("officer")[[1L]]
@@ -1172,7 +1184,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
   supported <- check_officer_sources(officer$path, root, sources, spec$officer_labels())
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
-       officers = supported$facts, badge = badge_facts, releases = release_facts)
+       officers = supported$facts, badge = badge_facts, releases = release_facts, tallies = tally_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1270,6 +1282,18 @@ report <- function(result) {
       "| fact | value |",
       "|---|---:|",
       sprintf("| %s | %s |", result$releases$fact, result$releases$value)
+    ),
+    if (!is.null(result$tallies)) c(
+      "",
+      "## Importer counts",
+      "",
+      "The importer of a source that declares `tally` in `proc/spec.R` counts, by release, the rows",
+      "it reads from its files, the rows it leaves out and the values it changes by rule, before it",
+      "keeps the newest release of each record (`tally()` in `import/<name>.R`).",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$tallies$fact, result$tallies$value)
     ),
     if (!is.null(result$badge)) c(
       "",

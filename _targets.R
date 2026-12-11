@@ -38,13 +38,15 @@
 #' stage (`proc/releases.R`). For `proc/integrity.R`, the repeats_raw_<name>
 #' targets count the rows that the raw stage drops, from the importer alone,
 #' and the removed_<name> targets add those that the release rule supersedes
-#' and those that the keyed stage drops.
+#' and those that the keyed stage drops. The tally_<name> targets of the
+#' sources declared `tally` hold the counts of their importers' `tally()`.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
 #' stages that source goes through:
 #'   beat, complaint, complaint_allegation, complaint_force,
-#'   complaint_penalty, force_action, force_charge,
+#'   complaint_penalty, force_action, force_charge, force_discharge,
+#'   force_review, force_weapon,
 #'   roster                        (1 stage)   -> db/<name>.parquet
 #'   award, military, warrant      (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
@@ -146,6 +148,7 @@ sink_officer <- function(paths, complete, clear, supplemental, uid_key, registry
 #                           spec$event, shift iff spec$shift
 #   repeats_raw_<name>      iff spec$distinct
 #   removed_<name>          iff spec$distinct
+#   tally_<name>            iff spec$tally
 # once, from the badge roster source, badge_parquet (the badge history), and
 # once, from the event sources, tie_parquet (the tied candidates).
 #
@@ -361,6 +364,24 @@ repeats_targets <- unlist(lapply(distinct_specs, function(s) {
   )
 }), recursive = FALSE)
 
+# The counts of the importer of each source declared `tally`, for the facts
+# of proc/integrity.R: the rows it reads and leaves out and the values it
+# changes by rule, from the importer alone.
+tally_specs <- Filter(function(s) s$tally, specs)
+tally_targets <- lapply(tally_specs, function(s) {
+  tar_target_raw(
+    paste0("tally_", s$name),
+    substitute(
+      {
+        INPUT
+        MOD$tally()
+      },
+      list(INPUT = target_sym("input", s), MOD = as.symbol(s$name))
+    ),
+    format = "rds"
+  )
+})
+
 # The tied candidates of every event source, from the event tables and the
 # shift-level assignment table, with the ranking of the event links.
 event_specs <- spec$event_sources(specs)
@@ -408,7 +429,8 @@ diagnostics_target <- tar_target_raw(
 
 # Integrity checks of every db/ output and the officer lookup. Writes
 # validation.md and fails the build if any check fails. The rows removed
-# from distinct sources reconcile their row counts. The badge checks rerun
+# from distinct sources reconcile their row counts, and the counts of the
+# sources declared `tally` are among its facts. The badge checks rerun
 # the star + date rule on each consumer's raw stage. `integrity$check()`
 # reads the files of `spec$files()`; the block lists their targets, so the
 # checks rerun when one of them changes.
@@ -419,14 +441,15 @@ file_target <- function(f) {
 output_files <- spec$files(specs)
 outputs <- call_of("c", lapply(Filter(function(f) f$stage != "officer", output_files), file_target))
 removed <- call_of("list", targets_of(distinct_specs, "removed"))
+tallies <- call_of("list", targets_of(tally_specs, "tally"))
 validation_target <- tar_target_raw(
   "validation_md",
   substitute(
     {
       IN
-      integrity$validate("validation.md", removed = REMOVED)
+      integrity$validate("validation.md", removed = REMOVED, tallies = TALLIES)
     },
-    list(IN = call_of("c", lapply(output_files, file_target)), REMOVED = removed)
+    list(IN = call_of("c", lapply(output_files, file_target)), REMOVED = removed, TALLIES = tallies)
   )
 )
 
@@ -460,6 +483,7 @@ c(
   list(officer_target),
   badge_targets,
   repeats_targets,
+  tally_targets,
   tie_targets,
   list(diagnostics_target, validation_target),
   manifest_targets

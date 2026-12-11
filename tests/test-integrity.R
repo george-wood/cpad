@@ -772,6 +772,30 @@ test_that("a reference to another source fails on a value that source lacks, or 
   }
 })
 
+test_that("the importer counts of a source declared tally are required and listed, in their order", {
+  counted <- sources
+  counted[[3L]]$tally <- TRUE
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  expect_error(run(root, counted), "The counts of source beat, which declares `tally`, are not given.",
+               fixed = TRUE)
+  counts <- list(beat = c(`r2: rows read` = 3, `r2: rows left out` = 1, `r1: rows read` = 12345))
+  result <- integrity$check(counted, root = root, removed = removed, tallies = counts)
+  expect_identical(failures(result), character())
+  expect_identical(result$tallies$fact, c("`beat`: r2: rows read", "`beat`: r2: rows left out",
+                                          "`beat`: r1: rows read"))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = counted, root = root, removed = removed,
+                                           tallies = counts))
+  lines <- readLines(out)
+  expect_true(all(c("## Importer counts", "| `beat`: r2: rows left out | 1 |", "| `beat`: r1: rows read | 12,345 |")
+                  %in% lines))
+  # Without a source declared tally, there is no such section.
+  expect_identical(run(root)$tallies, NULL)
+  utils::capture.output(integrity$validate(out, sources = sources, root = root, removed = removed))
+  expect_true(!"## Importer counts" %in% readLines(out))
+})
+
 test_that("the force reports of complaint_force are checked on the rows from the force file only", {
   # The declared complaint_force reference to force, beside a force table
   # that only holds its identifier.

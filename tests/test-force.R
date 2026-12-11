@@ -1,41 +1,52 @@
 options(box.path = normalizePath(if (file.exists("proc/force_files.R")) "." else ".."))
 box::use(
   polars[pl], proc/force_files, proc/releases, proc/spec,
-  import/force, import/force_action, import/force_charge,
+  import/force, import/force_action, import/force_charge, import/force_discharge, import/force_review,
+  import/force_weapon,
   testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
 )
 
-# Synthetic TRR files: every report ID, RD, CB and event number, statute and
-# description is made up. No released report has an ID from 7700000 to
-# 7700099 or from 9700000 to 9700099.
+# Synthetic TRR files: every report ID, RD, CB and event number, statute,
+# description, make, model and caliber is made up. No released row of a TRR
+# file has an ID from 7700000 to 7700099 or from 9700000 to 9700099.
 
-# A CSV of `table` ("report", "action", "charge") with every raw column of
-# `proc/force_files.R` and one line per row of `rows`, lists of values named
-# by raw column. A value not given is blank.
-csv <- function(path, table, rows) {
-  header <- names(force_files$columns(table)[[1L]])
+# A CSV of `table` ("report", "action", "charge", "discharge", "weapon",
+# "review") with every raw column of `proc/force_files.R` but those of
+# `absent`, and one line per row of `rows`, lists of values named by raw
+# column. A value not given is blank.
+csv <- function(path, table, rows, absent = character()) {
+  header <- setdiff(names(force_files$columns(table)[[1L]]), absent)
   field <- function(x) if (is.null(x)) "" else paste0('"', gsub('"', '""', x, fixed = TRUE), '"')
   lines <- vapply(rows, function(r) paste(vapply(header, function(h) field(r[[h]]), ""), collapse = ","), "")
   writeLines(c(paste0('"', header, '"', collapse = ","), lines), path)
   path
 }
 
+# The raw columns that the files of p583646 lack.
+lacking <- list(discharge = c("WEAPON_TYPE_DESCR", "FIREARM_BARREL_LENGTH", "FIREARM_CALIBER"),
+                weapon = "FIREARM_CALIBER")
+
 # The files of `table` under `dir`, one per release of `rows` (rows named by
-# release), named as the packets name them.
+# release), named and laid out as the packets name and lay them out.
 release_files <- function(dir, table, rows) {
   vapply(names(rows), function(release) {
-    number <- switch(table, report = if (release == "p583646") "1" else "0", action = "2", charge = "4")
-    csv(file.path(dir, sprintf("%s_%s.csv", release, number)), table, rows[[release]])
+    number <- switch(table, report = if (release == "p583646") "1" else "0", action = "2", charge = "4",
+                     discharge = "3", weapon = "5", review = "7")
+    absent <- if (release == "p583646") lacking[[table]] else character()
+    csv(file.path(dir, sprintf("%s_%s.csv", release, number)), table, rows[[release]], absent)
   }, character(1), USE.NAMES = FALSE)
 }
 
-# The report, action and charge files of a new directory, as the importers'
-# `path()`.
-trr <- function(reports, actions = list(), charges = list()) {
+# The report, action and charge files of a new directory, and the files of
+# the tables of `...`, named by table, as the importers' `path()`.
+trr <- function(reports, actions = list(), charges = list(), ...) {
   dir <- tempfile("trr-")
   dir.create(dir)
-  list(report = release_files(dir, "report", reports), action = release_files(dir, "action", actions),
-       charge = release_files(dir, "charge", charges))
+  details <- list(...)
+  c(list(report = release_files(dir, "report", reports), action = release_files(dir, "action", actions),
+         charge = release_files(dir, "charge", charges)),
+    stats::setNames(lapply(names(details), function(table) release_files(dir, table, details[[table]])),
+                    names(details)))
 }
 
 # A report of `release` on 2018-01-05 at `time`, written as the release writes
@@ -314,4 +325,282 @@ test_that("a copy that differs from its p583646 report only in edge whitespace i
   expect_identical(paste(copies$force_id, copies$.original), c("9700001 7700001", "9700004 7700004"))
   got <- rows(force$build(files), "force_id", "release")
   expect_identical(got$rd[got$force_id == "7700001"], c("RD-T1", "RD-T1"))
+})
+
+# A subject weapon row of report `id`.
+weapon_row <- function(id, type = NULL, caliber = NULL, description = NULL) {
+  list(TRR_REPORT_ID = id, WEAPON_TYPE = type, FIREARM_CALIBER = caliber, WEAPON_DESCRIPTION = description)
+}
+
+hands <- "HANDS/FISTS"
+other <- "OTHER (SPECIFY)"
+
+# p583646 lists the hands of 7700001 twice and its other weapon twice, once
+# with a description of two lines, and the other weapon of 7700002 with a
+# description that a line break ends. The copy 9700001 lists another weapon,
+# and the copy 9700004 a weapon of 7700004, which p583646 does not list.
+# p456008 lists one weapon of 7700003 twice, with a description that differs
+# in edge whitespace, and p461899 no weapon. 7700009 is in no report file.
+weapons <- function() {
+  list(
+    p583646 = list(weapon_row("7700001", hands), weapon_row("7700001", hands),
+                   weapon_row("7700001", other, description = "SYNTHETIC LINE\nSYNTHETIC LINE"),
+                   weapon_row("7700001", other),
+                   weapon_row("7700002", other, description = "SYNTHETIC TEXT\n"),
+                   weapon_row("9700001", "KNIFE")),
+    p461899 = list(),
+    p456008 = list(weapon_row("9700001", "FIREARM", "CAL-T"), weapon_row("9700004", hands),
+                   weapon_row("9700002", "KNIFE"), weapon_row("7700003", "FIREARM", "CAL-T", "SYNTHETIC EDGE"),
+                   weapon_row("7700003", "FIREARM", "CAL-T", " SYNTHETIC EDGE\t"), weapon_row("7700009", hands)),
+    p046360 = list(weapon_row("7700005", other, description = "SYNTHETIC OLD"), weapon_row("7700009", hands))
+  )
+}
+
+test_that("a report's weapons come from the newest release that lists them, with their listings", {
+  files <- trr(reports(), weapon = weapons())
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  got <- rows(force_weapon$build(files), "force_id", "weapon_type", "caliber", "description")
+  expect_identical(names(got), c("force_id", "weapon_type", "caliber", "description", "listings"))
+  expect_identical(paste(got$force_id, got$weapon_type, got$caliber, got$description, got$listings), c(
+    "7700001 HANDS/FISTS NA NA 2", "7700001 OTHER (SPECIFY) NA NA 2",
+    "7700002 OTHER (SPECIFY) NA SYNTHETIC TEXT 1", "7700003 FIREARM CAL-T SYNTHETIC EDGE 2",
+    "7700004 HANDS/FISTS NA NA 1", "7700005 OTHER (SPECIFY) NA SYNTHETIC OLD 1", "9700001 KNIFE NA NA 1",
+    "9700002 KNIFE NA NA 1"
+  ))
+  expect_identical(class(got$listings), "integer")
+  expect_identical(spec$get("force_weapon")$unique, c("force_id", "weapon_type", "caliber", "description"))
+  # The rows read, the rows of 7700009 left out and the description of two
+  # lines set to null, by release, from the newest.
+  expect_identical(force_weapon$tally(files), c(
+    `p583646: rows read` = 6, `p583646: rows left out: report in no report file` = 0,
+    `p583646: descriptions set to null: a line break` = 1,
+    `p461899: rows read` = 0, `p461899: rows left out: report in no report file` = 0,
+    `p461899: descriptions set to null: a line break` = 0,
+    `p456008: rows read` = 6, `p456008: rows left out: report in no report file` = 1,
+    `p456008: descriptions set to null: a line break` = 0,
+    `p046360: rows read` = 2, `p046360: rows left out: report in no report file` = 1,
+    `p046360: descriptions set to null: a line break` = 0
+  ))
+})
+
+test_that("a weapon whose report only another release's report file lists stops the build", {
+  elsewhere <- weapons()
+  elsewhere$p046360 <- c(elsewhere$p046360, list(weapon_row("7700003", hands)))
+  files <- trr(reports(), weapon = elsewhere)
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  expect_error(force_weapon$build(files)$collect(),
+               "1 rows have a report that only the report file of another release lists", fixed = TRUE)
+})
+
+# A discharge row of report `id`, a firearm unless `...` says otherwise, with
+# values named by the names the columns take. A value set to NULL is blank.
+discharge_row <- function(id, ...) {
+  raw <- force_files$columns("discharge")[[1L]]
+  values <- utils::modifyList(list(
+    force_id = id, weapon_type = "FIREARM", make = "MAKE-T", model = "MODEL-T", barrel_length = "4",
+    caliber = "CAL-T", shots = "3", reloaded = "True", cartridges_reloaded = "0", handgun_worn = "WORN-T",
+    handgun_drawn = "DRAWN-T", reload_method = "RELOAD-T", sight_used = "False", protective_cover = "COVER-T",
+    distance = "DISTANCE-T", object_struck = "PERSON"
+  ), list(...))
+  stats::setNames(values, names(raw)[match(names(values), raw)])
+}
+
+# `row` as the p456008 file writes it: from the weapon type description on,
+# each column holds the value of the next, and the last is blank.
+shift <- function(row) {
+  raw <- names(force_files$columns("discharge")[[1L]])
+  moved <- raw[seq(match("WEAPON_TYPE_DESCR", raw), length(raw))]
+  shifted <- row[setdiff(names(row), moved)]
+  for (k in seq_len(length(moved) - 1L)) shifted[moved[[k]]] <- list(row[[moved[[k + 1L]]]])
+  Filter(Negate(is.null), shifted)
+}
+
+# p046360 and p456008 also hold reports 7700006, 7700007, 7700008 and
+# 7700010.
+detail_reports <- function() {
+  extra <- function(release) {
+    lapply(c("06", "07", "08", "10"), function(n) report_row(release, paste0("77000", n), paste0("RD-T", n)))
+  }
+  all <- reports()
+  all$p456008 <- c(all$p456008, extra("p456008"))
+  all$p046360 <- c(all$p046360, extra("p046360"))
+  all
+}
+
+# p583646 lists a Taser of 7700001, without the columns it lacks, and a model
+# of two lines. Its copy 9700001 lists a firearm. p456008, shifted as it is
+# released, lists a firearm of 7700003, which p046360 does not list, and one
+# of 7700006, 7700007, 7700008 and 7700010 each. p046360 lists the firearm
+# of 7700006 twice with one description, two firearms of 7700007 equal to
+# that of p456008 but for their descriptions, a firearm of 7700008 with other
+# shots, and two of 7700010, one with a description of two lines. 7700005
+# has two firearms in p046360 alone, equal but for their descriptions.
+discharges <- function() {
+  list(
+    p583646 = list(discharge_row("7700001", weapon_type = "TASER", make = "MAKE-T1", model = "SYNTHETIC\nMODEL",
+                                 barrel_length = NULL, caliber = NULL, shots = "2", reloaded = "False",
+                                 cartridges_reloaded = "1", sight_used = NULL, object_struck = "SUBJECT",
+                                 position = "POSITION-T")),
+    p461899 = list(),
+    p456008 = lapply(list(discharge_row("9700001"), discharge_row("7700003", position = "POSITION-T"),
+                          discharge_row("7700006"), discharge_row("7700007"), discharge_row("7700008", shots = "4"),
+                          discharge_row("7700010", make = "MAKE-T10")),
+                     shift),
+    p046360 = list(discharge_row("7700005", description = "SYNTHETIC D"),
+                   discharge_row("7700005", description = "SYNTHETIC E"),
+                   discharge_row("7700006", description = "SYNTHETIC A"),
+                   discharge_row("7700006", description = "SYNTHETIC A"),
+                   discharge_row("7700007", description = "SYNTHETIC B ONE"),
+                   discharge_row("7700007", description = "SYNTHETIC B TWO"),
+                   discharge_row("7700008", description = "SYNTHETIC C"),
+                   discharge_row("7700010", make = "MAKE-T10", description = "SYNTHETIC F"),
+                   discharge_row("7700010", make = "MAKE-T10", description = "SYNTHETIC\nLINES"))
+  )
+}
+
+test_that("the shifted p456008 discharges are shifted back, and take the description of p046360", {
+  files <- trr(detail_reports(), discharge = discharges())
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  got <- rows(force_discharge$build(files), "force_id", "description")
+  output <- unname(force_files$columns("discharge")[[1L]])
+  expect_identical(names(got), output)
+  expect_identical(spec$get("force_discharge")$unique, output)
+  expect_identical(got$force_id,
+                   c("7700001", "7700003", "7700005", "7700005", "7700006", "7700007", "7700008", "7700010"))
+  # The p456008 firearm of 7700003 is back in its columns, with no
+  # description: p046360 does not list it.
+  firearm <- got[got$force_id == "7700003", ]
+  expect_identical(
+    unname(unlist(firearm[c("weapon_type", "make", "model", "barrel_length", "caliber", "handgun_worn",
+                            "handgun_drawn", "reload_method", "protective_cover", "distance", "object_struck",
+                            "position")])),
+    c("FIREARM", "MAKE-T", "MODEL-T", "4", "CAL-T", "WORN-T", "DRAWN-T", "RELOAD-T", "COVER-T", "DISTANCE-T",
+      "PERSON", "POSITION-T"))
+  expect_identical(list(firearm$shots, firearm$reloaded, firearm$cartridges_reloaded, firearm$sight_used),
+                   list(3L, TRUE, 0L, FALSE))
+  # 7700006 takes the one description of its equal p046360 rows, 7700007 none
+  # of two, and 7700008 none, since no p046360 row equals it. 7700010 takes
+  # the description of one line: the line-break rule runs first. The rows of
+  # 7700005 keep their own.
+  expect_identical(got$description,
+                   c(NA, NA, "SYNTHETIC D", "SYNTHETIC E", "SYNTHETIC A", NA, NA, "SYNTHETIC F"))
+  expect_identical(got$shots, c(2L, 3L, 3L, 3L, 3L, 3L, 4L, 3L))
+  # p583646 lacks the description, barrel length and caliber, its model of
+  # two lines is null, and the copy 9700001 is superseded by 7700001.
+  taser <- got[got$force_id == "7700001", ]
+  expect_identical(unname(unlist(taser[c("weapon_type", "make", "model", "barrel_length", "caliber",
+                                         "object_struck", "position")])),
+                   c("TASER", "MAKE-T1", NA, NA, NA, "SUBJECT", "POSITION-T"))
+  expect_identical(list(taser$reloaded, taser$cartridges_reloaded, taser$sight_used), list(FALSE, 1L, NA))
+  expect_identical(force_discharge$tally(files), c(
+    `p583646: rows read` = 1, `p583646: rows left out: report in no report file` = 0,
+    `p583646: free-text values set to null: a line break` = 1,
+    `p461899: rows read` = 0, `p461899: rows left out: report in no report file` = 0,
+    `p461899: free-text values set to null: a line break` = 0,
+    `p456008: rows read` = 6, `p456008: rows left out: report in no report file` = 0,
+    `p456008: free-text values set to null: a line break` = 0,
+    `p046360: rows read` = 9, `p046360: rows left out: report in no report file` = 0,
+    `p046360: free-text values set to null: a line break` = 1,
+    `p456008: rows that take the description of p046360` = 2
+  ))
+  expect_identical(force_discharge$repair, list(release = "p456008", from = "description", source = "p046360"))
+})
+
+test_that("an exact repeat of a discharge is kept, so that it fails the unique key", {
+  twice <- discharges()
+  twice$p583646 <- c(twice$p583646, twice$p583646)
+  files <- trr(detail_reports(), discharge = twice)
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  got <- rows(force_discharge$build(files), "force_id")
+  expect_identical(sum(got$force_id == "7700001"), 2L)
+})
+
+test_that("a p456008 discharge file shifted other than the repair assumes stops the build", {
+  # Not shifted, with the last column filled on a row.
+  unshifted <- discharges()
+  unshifted$p456008 <- list(discharge_row("7700003", position = "POSITION-T"), discharge_row("7700006"))
+  # Shifted, with the column before the last blank on every row.
+  blank <- discharges()
+  blank$p456008 <- lapply(list(discharge_row("7700003"), discharge_row("7700006")), shift)
+  for (case in list(unshifted, blank)) {
+    files <- trr(detail_reports(), discharge = case)
+    expect_error(force_discharge$build(files),
+                 "the discharge file of p456008 is not shifted as its repair assumes", fixed = TRUE)
+    unlink(dirname(files$report[[1L]]), recursive = TRUE)
+  }
+  # Not shifted, with the last column blank: shifted back, the shots are in
+  # the reloaded column and the caliber in the shots.
+  unshifted$p456008 <- list(discharge_row("7700003"), discharge_row("7700006"))
+  files <- trr(detail_reports(), discharge = unshifted)
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  expect_error(force_discharge$build(files), paste("`reloaded`, `sight_used`, `shots`, `cartridges_reloaded` hold",
+                                                   "values that are not booleans or whole numbers"), fixed = TRUE)
+})
+
+test_that("a discharge boolean or count outside its tokens stops the build", {
+  cases <- list(list(field = "TOTAL_NUMBER_OF_SHOTS", value = "02", column = "`shots`"),
+                list(field = "TOTAL_NUMBER_OF_SHOTS", value = "-1", column = "`shots`"),
+                list(field = "NUMBER_OF_CATDRIDGE_RELOADED", value = "1.0", column = "`cartridges_reloaded`"),
+                list(field = "FIREARM_RELOADED", value = "TRUE", column = "`reloaded`"),
+                list(field = "SIGHT_USED", value = "Yes", column = "`sight_used`"))
+  for (case in cases) {
+    bad <- discharges()
+    bad$p046360[[1L]][[case$field]] <- case$value
+    files <- trr(detail_reports(), discharge = bad)
+    expect_error(force_discharge$build(files),
+                 paste(case$column, "hold values that are not booleans or whole numbers"), fixed = TRUE)
+    unlink(dirname(files$report[[1L]]), recursive = TRUE)
+  }
+})
+
+# A review row of report `id`, with lists named by raw column.
+review_row <- function(id, ...) list(TRR_REPORT_ID = id, ...)
+
+# 7700002 has no recommendation, and 7700009 is in no report file.
+reviews <- function() {
+  list(p583646 = list(
+    review_row("7700001", FRUREC = "Additional Training, Refer to FRU Panel", DISTRICT_MEM_RECOMMEND = "Other"),
+    review_row("7700002"),
+    review_row("9700001", FRURECEDUCATIONTRAIN = "Use of Force Policy/Law Review", REVPANELREC = "Other"),
+    review_row("7700004", FRURECDISTACTIONS = "Individual Debrief W/ Supervisor, Review Legal / Training Bulletin"),
+    review_row("7700009", FRUREC = "Additional Training")
+  ))
+}
+
+test_that("a review list splits into its declared options, and a report without one has no row", {
+  files <- trr(reports(), review = reviews())
+  on.exit(unlink(dirname(files$report[[1L]]), recursive = TRUE))
+  got <- rows(force_review$build(files), "force_id", "field", "recommendation")
+  expect_identical(names(got), c("force_id", "field", "recommendation"))
+  expect_identical(paste(got$force_id, got$field, got$recommendation, sep = " | "), c(
+    "7700001 | district_member | Other", "7700001 | fru | Additional Training", "7700001 | fru | Refer to FRU Panel",
+    "7700004 | fru_district_actions | Individual Debrief W/ Supervisor",
+    "7700004 | fru_district_actions | Review Legal / Training Bulletin",
+    "9700001 | fru_education_training | Use of Force Policy/Law Review", "9700001 | review_panel | Other"
+  ))
+  expect_identical(force_review$tally(files),
+                   c(`p583646: rows read` = 5, `p583646: rows left out: report in no report file` = 1))
+  expect_identical(names(force_review$recommendations),
+                   unname(force_files$columns("review")[[1L]])[-1L])
+  # No released option holds the separator, but the split reads one that
+  # does, and finds every way to read a list.
+  expect_true(!any(grepl(force_review$separator, unlist(force_review$recommendations), fixed = TRUE)))
+  expect_identical(force_review$splits("T1, T2, T3", c("T1, T2", "T3")), list(c("T1, T2", "T3")))
+  expect_identical(length(force_review$splits("T1, T2, T3", c("T1, T2", "T1", "T2", "T3"))), 2L)
+  expect_identical(force_review$splits("T1,T2", c("T1", "T2")), list())
+})
+
+test_that("a review list that is not a join of declared options in one way, each once, stops the build", {
+  # An option undeclared, or declared for another column, a separator
+  # without its space, and an option twice.
+  cases <- list(c(FRUREC = "Additional Training, Synthetic Option"), c(FRUREC = "Other"),
+                c(FRUREC = "Additional Training,Refer to FRU Panel"), c(DISTRICT_MEM_RECOMMEND = "Other, Other"))
+  for (case in cases) {
+    bad <- reviews()
+    bad$p583646[[2L]][[names(case)]] <- unname(case)
+    files <- trr(reports(), review = bad)
+    expect_error(force_review$build(files), "is not a join of its declared options in exactly one way",
+                 fixed = TRUE)
+    unlink(dirname(files$report[[1L]]), recursive = TRUE)
+  }
 })

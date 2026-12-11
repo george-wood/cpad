@@ -26,6 +26,10 @@ test_that("a source declares only the documented fields and every required one",
                  "source `plain` declares `lookup`, which must be TRUE, FALSE or \"complete\"",
                  fixed = TRUE)
   }
+  for (tally in list("yes", NA, c(TRUE, TRUE))) {
+    expect_error(spec$check_sources(list(modifyList(plain, list(tally = tally)))),
+                 "source `plain` declares `tally`, which must be TRUE or FALSE", fixed = TRUE)
+  }
 })
 
 test_that("a source declared lookup = \"complete\" feeds the lookup with its complete aliases only", {
@@ -72,8 +76,8 @@ test_that("a source with releases declares its rule with an identifier, a UID jo
 
 test_that("the defaults are filled once and the selectors read them", {
   filled <- spec$check_sources(list(plain, joined))
-  expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "vary", "keyed_vary")],
-                   list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE,
+  expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "tally", "vary", "keyed_vary")],
+                   list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE, tally = FALSE,
                         vary = character(), keyed_vary = character()))
   expect_null(filled[[1L]]$on)
   expect_identical(filled[[2L]]$on, officer$key())

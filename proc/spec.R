@@ -112,6 +112,10 @@ box::use(
 #'            `agree` names the columns in which the releases of one record
 #'            agree, null equal to null. `validation.md` checks the releases
 #'            and the agreement and counts the rows the rule supersedes.
+#'   tally    logical, optional (default FALSE). Whether the importer counts,
+#'            with `tally()`, the rows it reads and leaves out and the values
+#'            it changes by rule, as a named numeric vector. A tally_<name>
+#'            target holds the counts, and `validation.md` lists them.
 #'   references character or list, optional. Columns that refer to the rows
 #'            of other sources, named by source: each names the unique key of
 #'            that source, a single column, or its identifier. `validation.md`
@@ -127,6 +131,11 @@ box::use(
 sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
+  # The columns of the officer's weapon discharges, in the order of the
+  # discharge file of the older releases.
+  discharge <- c("force_id", "weapon_type", "description", "make", "model", "barrel_length", "caliber", "shots",
+                 "reloaded", "cartridges_reloaded", "handgun_worn", "handgun_drawn", "reload_method", "sight_used",
+                 "protective_cover", "distance", "object_struck", "position")
   # Arrest, force, stop and warrant have several rows per identifier, and
   # arrest and warrant also per identifier and role. The event sources and
   # warrant drop exact repeats. Stop also collapses an officer listed on one
@@ -138,7 +147,12 @@ sources <- function() {
   # and `uid` at the keyed stage, which makes it unique by identifier and
   # `uid` among the rows with a `uid`. A report has two rows only where two
   # releases name its officer under two UIDs. The actions and the charges of
-  # a force report are unique by report and action, and in every column.
+  # a force report are unique by report and action, and in every column. Its
+  # subject weapons are one row per report, weapon type, caliber and
+  # description, with a count of their listings, its weapon discharges are
+  # unique in every column, and its review recommendations by field and
+  # recommendation. Their importers count the rows they leave out and the
+  # values they set to null (`tally`).
   # Assignment keeps every released record in
   # `assignment_source_rows` instead. The sources declared `lookup` feed the
   # officer lookup. Beat has no officer names, contact no middle initial,
@@ -230,6 +244,16 @@ sources <- function() {
          order = c("force_id", "statute", "description"),
          unique = c("force_id", "statute", "description"),
          references = c(force = "force_id")),
+    list(name = "force_discharge", key = "none", event = FALSE, tally = TRUE,
+         order = discharge, unique = discharge, references = c(force = "force_id")),
+    list(name = "force_review", key = "none", event = FALSE, tally = TRUE,
+         order = c("force_id", "field", "recommendation"),
+         unique = c("force_id", "field", "recommendation"),
+         references = c(force = "force_id")),
+    list(name = "force_weapon", key = "none", event = FALSE, tally = TRUE,
+         order = c("force_id", "weapon_type", "caliber", "description"),
+         unique = c("force_id", "weapon_type", "caliber", "description"),
+         references = c(force = "force_id")),
     list(name = "military", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE, personnel = TRUE, lookup = TRUE,
@@ -263,7 +287,7 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "releases", "references")
+            "badge_consumer", "releases", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -293,7 +317,7 @@ check_sources <- function(sources) {
       length(x$column) == 1L && is.list(where) && length(where) > 0L && text(names(where)) &&
       !anyDuplicated(names(where)) && all(vapply(where, text, logical(1)))
   }
-  defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE,
+  defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE, tally = FALSE,
                    vary = character(), keyed_vary = character())
   rosters <- character()
   badged <- FALSE
@@ -315,7 +339,7 @@ check_sources <- function(sources) {
     if (identical(s$key, "asof") && is.null(s$by)) {
       fail(s$name, "lacks the field `by`, which an asof UID join requires.")
     }
-    for (field in c("event", "shift", "distinct", "personnel")) {
+    for (field in c("event", "shift", "distinct", "personnel", "tally")) {
       if (!is.null(s[[field]]) && !flag(s[[field]])) {
         fail(s$name, "declares `", field, "`, which must be TRUE or FALSE.")
       }

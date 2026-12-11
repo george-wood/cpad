@@ -2,14 +2,19 @@
 
 #' The use-of-force (TRR) files of the four releases, as the force importers
 #' read them: `import/force.R`, `import/force_action.R`,
-#' `import/force_charge.R` and, through `import/force.R`,
-#' `import/complaint_force.R`. Each release is one packet under `raw/trr/`,
-#' and each importer reads the report file (`report`), the action file
-#' (`action`) or the charge file (`charge`) of each release, or several of
-#' them. Every row takes the release of its file in `release`.
+#' `import/force_charge.R`, `import/force_weapon.R`,
+#' `import/force_discharge.R`, `import/force_review.R` and, through
+#' `import/force.R`, `import/complaint_force.R`. Each release is one packet
+#' under `raw/trr/`, and each importer reads the report file (`report`), the
+#' action file (`action`), the charge file (`charge`), the subject weapon file
+#' (`weapon`), the discharge file (`discharge`) or the review file (`review`)
+#' of each release, or several of them. Every row takes the release of its
+#' file in `release`.
 #'
 #' - The report file of each packet is `_0`, except in p583646, where it is
-#'   `_1`. The action file is `_2` and the charge file `_4`.
+#'   `_1`. The action file is `_2`, the discharge file `_3`, the charge file
+#'   `_4` and the subject weapon file `_5`. The review file is `_7` of
+#'   p583646 only: the `_7` of the older packets holds release notes.
 #' - The release order, from the newest to the oldest, is the `releases`
 #'   rule of the force source in `proc/spec.R`.
 #' - A boolean is true for the tokens of `true_tokens`, false for any other
@@ -20,6 +25,10 @@
 #' - p456008 holds reports of p583646 a second time, under the p583646 ID plus
 #'   2,000,000 (`copy`). Such a copy takes the ID of its p583646 report in
 #'   every force table: it is the same report in an older release.
+#' - A row of the weapon, discharge or review file whose report is in no
+#'   report file refers to no report and is left out (`reported()`).
+#' - A free-text value of these files that holds a line break is null
+#'   (`one_line()`).
 
 box::use(
   polars[pl],
@@ -37,7 +46,8 @@ releases <- rule$order
 
 # The packets of the releases and the file of each table in them.
 packets <- file.path("trr", sort(releases, method = "radix"))
-patterns <- c(report = "_0[.]csv$|^p583646_1[.]csv$", action = "_2[.]csv$", charge = "_4[.]csv$")
+patterns <- c(report = "_0[.]csv$|^p583646_1[.]csv$", action = "_2[.]csv$", charge = "_4[.]csv$",
+              discharge = "_3[.]csv$", weapon = "_5[.]csv$", review = "^p583646_7[.]csv$")
 
 # The raw columns of each table, with the names they take.
 raw_columns <- list(
@@ -106,6 +116,44 @@ raw_columns <- list(
     RD_NO = "rd",
     STATUTE = "statute",
     DESCR = "description"
+  ),
+  # In the order of the older releases' file. p583646 lacks
+  # `WEAPON_TYPE_DESCR`, `FIREARM_BARREL_LENGTH` and `FIREARM_CALIBER`.
+  discharge = c(
+    TRR_REPORT_ID = "force_id",
+    WEAPON_TYPE = "weapon_type",
+    WEAPON_TYPE_DESCR = "description",
+    FIREARM_MAKE = "make",
+    FIREARM_MODEL = "model",
+    FIREARM_BARREL_LENGTH = "barrel_length",
+    FIREARM_CALIBER = "caliber",
+    TOTAL_NUMBER_OF_SHOTS = "shots",
+    FIREARM_RELOADED = "reloaded",
+    NUMBER_OF_CATDRIDGE_RELOADED = "cartridges_reloaded",
+    HANDGUN_WORN_TYPE = "handgun_worn",
+    HANDGUN_DRAWN_TYPE = "handgun_drawn",
+    METHOD_USED_TO_RELOAD = "reload_method",
+    SIGHT_USED = "sight_used",
+    PROTECTIVE_COVER_USED = "protective_cover",
+    DISCHARGE_DISTANCE = "distance",
+    OBJECT_STRUCK_OF_DISCHARGE = "object_struck",
+    DISCHARGE_POSITION = "position"
+  ),
+  # p583646 lacks `FIREARM_CALIBER`.
+  weapon = c(
+    TRR_REPORT_ID = "force_id",
+    WEAPON_TYPE = "weapon_type",
+    FIREARM_CALIBER = "caliber",
+    WEAPON_DESCRIPTION = "description"
+  ),
+  review = c(
+    TRR_REPORT_ID = "force_id",
+    DISTRICT_MEM_RECOMMEND = "district_member",
+    DISTRICT_SUP_RECOMMEND = "district_supervisor",
+    FRUREC = "fru",
+    FRURECDISTACTIONS = "fru_district_actions",
+    FRURECEDUCATIONTRAIN = "fru_education_training",
+    REVPANELREC = "review_panel"
   )
 )
 
@@ -161,8 +209,8 @@ trimmed <- function(frame) {
 #' @export
 copy <- list(release = "p456008", of = "p583646", offset = 2000000L, agree = rule$agree)
 
-#' The files of `tables` ("report", "action", "charge") of every release, as
-#' an importer's `path()`.
+#' The files of `tables` ("report", "action", "charge", "discharge",
+#' "weapon", "review") of every release, as an importer's `path()`.
 #' @export
 path <- function(tables) {
   stats::setNames(lapply(tables, function(table) data_files(packets, patterns[[table]])), tables)
@@ -271,11 +319,77 @@ report_rows <- function(files) {
   event_rows(renumber(rows, copies(rows)), "force$build()")
 }
 
-#' The rows of the files `files` of `table` ("action", "charge") with
-#' `release`, trimmed (`trimmed()`), with the copies among the report rows
-#' `reports` (`reports()`) under the ID of their report in `copy$of`.
+#' The rows of the files `files` of `table` ("action", "charge", "discharge",
+#' "weapon", "review") with `release`, trimmed (`trimmed()`), with the copies
+#' among the report rows `reports` (`reports()`) under the ID of their report
+#' in `copy$of`.
 #' @export
 detail_rows <- function(files, table, reports) renumber(trimmed(scan(files, table)), copies(reports))
+
+#' `frame`, rows of `detail_rows()`, with `.listed`: true where the report
+#' file of the row's release lists its report, false where only the report
+#' file of another release does, and null where no report file of `reports`
+#' (`reports()`) does. Each copy has the ID of its report in `copy$of`.
+#' @export
+listed <- function(frame, reports) {
+  ids <- renumber(reports, copies(reports))$select("force_id", "release")$unique()
+  frame$
+    join(ids$with_columns(pl$lit(TRUE)$alias(".own")), on = c("force_id", "release"), how = "left")$
+    join(ids$select("force_id")$unique()$with_columns(pl$lit(FALSE)$alias(".other")), on = "force_id",
+         how = "left")$
+    with_columns(pl$coalesce(".own", ".other")$alias(".listed"))$
+    drop(".own", ".other")
+}
+
+#' The rows of `frame`, rows of `detail_rows()`, whose report is in a report
+#' file of `reports` (`reports()`). A row whose report is in no report file
+#' cannot refer to a report, so it is left out. Stops, naming `label`, when
+#' the report of a row is only in the report file of another release.
+#' @export
+reported <- function(frame, reports, label) {
+  rows <- listed(frame, reports)
+  elsewhere <- as.data.frame(rows$filter(!pl$col(".listed"))$select(pl$len())$collect())[[1L]]
+  if (elsewhere > 0) {
+    stop(sprintf("%s: %d rows have a report that only the report file of another release lists.", label,
+                 elsewhere), call. = FALSE)
+  }
+  rows$filter(pl$col(".listed"))$drop(".listed")
+}
+
+#' Counts of `frame`, rows of `listed()` from the files `files`, for an
+#' importer's `tally()`: for each release of `files`, from the newest, the rows
+#' read, the rows left out because their report is in no report file
+#' (`reported()`), and each count of `counts`, a list of expressions named by
+#' what they count. A named vector, each name the release and what it counts.
+#' @export
+tally <- function(frame, files, counts = list()) {
+  counts <- c(list(`rows read` = pl$len(), `rows left out: report in no report file` =
+                     pl$col(".listed")$is_null()$sum()), counts)
+  n <- as.data.frame(frame$group_by("release")$agg(!!!lapply(names(counts), function(name) {
+    counts[[name]]$cast(pl$Float64)$alias(name)
+  }))$collect())
+  read <- releases[releases %in% vapply(files, release, character(1))]
+  unlist(lapply(read, function(r) {
+    value <- vapply(names(counts), function(name) {
+      x <- n[[name]][n$release == r]
+      if (length(x)) x else 0
+    }, numeric(1))
+    stats::setNames(value, sprintf("%s: %s", r, names(counts)))
+  }))
+}
+
+#' Whether the text column `name` holds a line break, a line feed or a
+#' carriage return.
+#' @export
+broken <- function(name) pl$col(name)$str$contains("[\n\r]")
+
+#' `frame` with each column of `columns` null where its value holds a line
+#' break (`broken()`). Run on trimmed values (`trimmed()`), the rule nulls only
+#' a text of more than one line, not one that a line break merely ends.
+#' @export
+one_line <- function(frame, columns) {
+  frame$with_columns(!!!lapply(columns, function(name) pl$when(!broken(name))$then(pl$col(name))$alias(name)))
+}
 
 #' The rows of `frame`, with `force_id` and `release`, from the newest release
 #' of each report among its rows.
