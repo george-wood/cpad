@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 309 checks pass.
+All 315 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -225,6 +225,12 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force_action.parquet | every `force_id` is in db/force.parquet | 636,639 | 0 |
 | db/force_charge.parquet | unique key (force_id, statute, description) holds | 235,860 | 0 |
 | db/force_charge.parquet | every `force_id` is in db/force.parquet | 235,860 | 0 |
+| db/force_discharge.parquet | unique key (force_id, weapon_type, description, make, model, barrel_length, caliber, shots, reloaded, cartridges_reloaded, handgun_worn, handgun_drawn, reload_method, sight_used, protective_cover, distance, object_struck, position) holds | 10,525 | 0 |
+| db/force_discharge.parquet | every `force_id` is in db/force.parquet | 10,525 | 0 |
+| db/force_review.parquet | unique key (force_id, field, recommendation) holds | 4,927 | 0 |
+| db/force_review.parquet | every `force_id` is in db/force.parquet | 4,927 | 0 |
+| db/force_weapon.parquet | unique key (force_id, weapon_type, caliber, description) holds | 58,329 | 0 |
+| db/force_weapon.parquet | every `force_id` is in db/force.parquet | 58,329 | 0 |
 | db/military.parquet | `uid` is null or 16 lowercase hex characters | 406 | 0 |
 | db/military.parquet | `uid_status` is never null | 406 | 0 |
 | db/military.parquet | `uid_reason` is never null | 406 | 0 |
@@ -362,6 +368,9 @@ the copies agree and is `officer_aliases` where they differ.
 | db/force.parquet | 84,584 | 84,565 | 213 | 57,967 | 0 | — | — |
 | db/force_action.parquet | 636,639 | — | — | — | 0 | — | — |
 | db/force_charge.parquet | 235,860 | — | — | — | 0 | — | — |
+| db/force_discharge.parquet | 10,525 | — | — | — | 0 | — | — |
+| db/force_review.parquet | 4,927 | — | — | — | 0 | — | — |
+| db/force_weapon.parquet | 58,329 | — | — | — | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
 | db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
@@ -427,6 +436,42 @@ the release of the columns other than the officer columns.
 | `force`: `force_id` values with 1 row in db/force.parquet | 84,546 |
 | `force`: `force_id` values with 2 rows in db/force.parquet | 19 |
 | `force`: rows of db/force.parquet with a null `uid` | 213 |
+
+## Importer counts
+
+The importer of a source that declares `tally` in `proc/spec.R` counts, by release, the rows
+it reads from its files, the rows it leaves out and the values it changes by rule, before it
+keeps the newest release of each record (`tally()` in `import/<name>.R`).
+
+| fact | value |
+|---|---:|
+| `force_discharge`: p583646: rows read | 573 |
+| `force_discharge`: p583646: rows left out: report in no report file | 0 |
+| `force_discharge`: p583646: free-text values set to null: a line break | 0 |
+| `force_discharge`: p461899: rows read | 0 |
+| `force_discharge`: p461899: rows left out: report in no report file | 0 |
+| `force_discharge`: p461899: free-text values set to null: a line break | 0 |
+| `force_discharge`: p456008: rows read | 9,954 |
+| `force_discharge`: p456008: rows left out: report in no report file | 0 |
+| `force_discharge`: p456008: free-text values set to null: a line break | 0 |
+| `force_discharge`: p046360: rows read | 9,209 |
+| `force_discharge`: p046360: rows left out: report in no report file | 0 |
+| `force_discharge`: p046360: free-text values set to null: a line break | 0 |
+| `force_discharge`: p456008: rows that take the description of p046360 | 52 |
+| `force_review`: p583646: rows read | 10,141 |
+| `force_review`: p583646: rows left out: report in no report file | 0 |
+| `force_weapon`: p583646: rows read | 7,060 |
+| `force_weapon`: p583646: rows left out: report in no report file | 0 |
+| `force_weapon`: p583646: descriptions set to null: a line break | 0 |
+| `force_weapon`: p461899: rows read | 0 |
+| `force_weapon`: p461899: rows left out: report in no report file | 0 |
+| `force_weapon`: p461899: descriptions set to null: a line break | 0 |
+| `force_weapon`: p456008: rows read | 53,106 |
+| `force_weapon`: p456008: rows left out: report in no report file | 1 |
+| `force_weapon`: p456008: descriptions set to null: a line break | 2 |
+| `force_weapon`: p046360: rows read | 48,389 |
+| `force_weapon`: p046360: rows left out: report in no report file | 1 |
+| `force_weapon`: p046360: descriptions set to null: a line break | 2 |
 
 ## Badge history and fallback
 
