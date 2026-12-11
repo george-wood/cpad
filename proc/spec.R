@@ -6,8 +6,9 @@
 #' exact repeats are dropped, whether it lists personnel, where each of its
 #' stage outputs lives on disk, the row order of each output file, each
 #' source's identifier and unique key, the columns that refer to another
-#' source's rows, the sources that feed the badge history or take the star +
-#' date fallback, and the table of tied shift candidates.
+#' source's rows, the release rule of a source released more than once, the
+#' sources that feed the badge history or take the star + date fallback, and
+#' the table of tied shift candidates.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -99,11 +100,18 @@ box::use(
 #'            the rule returns one officer, on which that officer is the
 #'            name-key `uid`. `validation.md` fails the build below it. A
 #'            source cannot be both badge evidence and a badge consumer.
-#'   actions  character, optional. Columns that describe one item of an event
-#'            when the source has a row per item: for force, one per
-#'            reported action. `validation.md` counts the identifiers with
-#'            more than one `uid` and those whose rows disagree outside these
-#'            columns and the linkage columns.
+#'   releases list, optional, only with an `id`, a UID join and `distinct`.
+#'            The source has a row per record and release, its release in the
+#'            column `column`, and the keyed stage applies the release rule of
+#'            `proc/releases.R`: one row per record and non-null `uid`.
+#'            `order` lists the releases from the newest to the oldest. The
+#'            columns of `officer` and the UID columns come from the newest
+#'            release that names the `uid`, and the other columns from the
+#'            newest release of the record. A record that no release resolves
+#'            keeps one row, from its newest release, with a null `uid`.
+#'            `agree` names the columns in which the releases of one record
+#'            agree, null equal to null. `validation.md` checks the releases
+#'            and the agreement and counts the rows the rule supersedes.
 #'   references character or list, optional. Columns that refer to the rows
 #'            of other sources, named by source: each names the unique key of
 #'            that source, a single column, or its identifier. `validation.md`
@@ -113,8 +121,8 @@ box::use(
 #'            column: the check then covers only the rows whose value in each
 #'            such column is one of its values.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
-#' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary` and `references`
-#' in the built files.
+#' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary`, `releases` and
+#' `references` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -126,8 +134,12 @@ sources <- function() {
   # identifier and role. An officer listed twice in one role on an arrest or
   # a warrant becomes one row at the keyed stage, which makes them unique by
   # identifier, role and `uid` among the rows with a `uid`. Force has a row
-  # per reported action, and some reports have two UIDs, so it declares no
-  # unique key. Assignment keeps every released record in
+  # per report and release until its release rule keeps one row per report
+  # and `uid` at the keyed stage, which makes it unique by identifier and
+  # `uid` among the rows with a `uid`. A report has two rows only where two
+  # releases name its officer under two UIDs. The actions and the charges of
+  # a force report are unique by report and action, and in every column.
+  # Assignment keeps every released record in
   # `assignment_source_rows` instead. The sources declared `lookup` feed the
   # officer lookup. Beat has no officer names, contact no middle initial,
   # appointment date or birth year, and warrant the appointment year in
@@ -190,9 +202,34 @@ sources <- function() {
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
          unique = c("contact_id", "role")),
+    # A force report names one officer. Its officer columns are the fields of
+    # that officer, as the release that names the `uid` gives them: the middle
+    # initial, gender, race, age and appointment date, the assignment, rank
+    # and duty at the incident, and the current rank, unit and beat. They come
+    # with the `uid` they describe, so that a report whose newest release
+    # redacts or renames the officer keeps the fields of the officer that an
+    # older release names. The incident, its place, the notifications and the
+    # subject come from the newest release. The releases of one report agree
+    # in its RD, CB and event numbers, its time and its beat, which identify
+    # the incident.
     list(name = "force", key = "asof", by = c("last_name", "first_name", "appointed"),
          event = TRUE, distinct = TRUE, lookup = TRUE, order = c("dt", "force_id"), id = "force_id",
-         actions = c("person", "resistance_type", "action", "description")),
+         unique = c("force_id", "uid"),
+         releases = list(
+           column = "release", order = c("p583646", "p461899", "p456008", "p046360"),
+           officer = c("middle_initial", "gender", "race", "age", "appointed", "assigned_unit",
+                       "assigned_unit_detail", "assigned_beat", "rank", "duty_status", "officer_injured",
+                       "in_uniform", "current_rank", "current_unit", "current_beat"),
+           agree = c("rd", "cb", "event", "dt", "beat")
+         )),
+    list(name = "force_action", key = "none", event = FALSE,
+         order = c("force_id", "person", "resistance_type", "action"),
+         unique = c("force_id", "person", "resistance_type", "action"),
+         references = c(force = "force_id")),
+    list(name = "force_charge", key = "none", event = FALSE,
+         order = c("force_id", "statute", "description"),
+         unique = c("force_id", "statute", "description"),
+         references = c(force = "force_id")),
     list(name = "military", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = "uid", stages = list(raw = officer_name)),
     list(name = "roster", key = "none", event = FALSE, personnel = TRUE, lookup = TRUE,
@@ -226,14 +263,15 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "actions", "references")
+            "badge_consumer", "releases", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
 #' declares a field outside `fields`, lacks a required field, declares a
 #' logical field that is not TRUE or FALSE or a `lookup` that is not TRUE,
 #' FALSE or "complete", or declares `vary` or `keyed_vary` without
-#' `distinct`. Stops when a source declares `partition`
+#' `distinct`, or a malformed `releases` or one without an `id`, a UID join
+#' and `distinct`. Stops when a source declares `partition`
 #' without a regular UID join and a list of keys in `on` named by distinct
 #' values, or such a list without `partition`, and when a reference does not
 #' name another source's unique key or identifier. Stops when a source is both badge
@@ -302,6 +340,18 @@ check_sources <- function(sources) {
       }
     } else if (is.list(s$on)) {
       fail(s$name, "declares a list of keys in `on` without `partition`.")
+    }
+    rule <- s$releases
+    if (!is.null(rule)) {
+      if (!is.list(rule) || !setequal(names(rule), c("column", "order", "officer", "agree")) ||
+            length(rule) != 4L || !text(rule$column) || length(rule$column) != 1L || !text(rule$order) ||
+            anyDuplicated(rule$order) || !text(rule$officer) || !text(rule$agree)) {
+        fail(s$name, "declares `releases`, which must be a list of one `column`, distinct `order` ",
+             "values and the `officer` and `agree` columns.")
+      }
+      if (identical(s$key, "none") || is.null(s$id) || !isTRUE(s$distinct)) {
+        fail(s$name, "declares `releases` without an `id`, a UID join and `distinct = TRUE`.")
+      }
     }
     if (!is.null(s$references) && (!text(names(s$references)) ||
                                      !all(vapply(s$references, reference_ok, logical(1))))) {

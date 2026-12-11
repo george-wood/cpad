@@ -22,8 +22,9 @@ write_lookup <- function(rows, root) {
 write_badge <- function(rows, root) write_at(badge_rows(rows), root, spec$badge_path())
 
 # Event tables with `uid` and `dt`, and the force reports' `force_id`. The
-# other columns are those the diagnostics read, with the raw stage of the
-# accused officers of complaints and the other complaint tables, empty.
+# other columns are those the diagnostics read, with the raw stages of the
+# force reports, in one release, and of the accused officers of complaints,
+# and the other complaint tables, empty.
 write_events <- function(force, root, events = data.frame(uid = character(), dt = character())) {
   as_frame <- function(rows) {
     pl$DataFrame(!!!as.list(rows))$with_columns(
@@ -43,6 +44,9 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
   for (s in Filter(function(s) isTRUE(s$event), spec$sources())) {
     rows <- if (identical(s$name, "force")) force else events
     frame <- as_frame(rows)
+    if (identical(s$name, "force")) {
+      write_at(frame$select("force_id", pl$lit("p046360")$alias("release")), root, spec$stage_path(s, "raw"))
+    }
     if (identical(s$name, accused$name)) {
       frame <- frame$with_columns(
         pl$lit("clear")$alias("system"), pl$lit("officer_profile")$alias("uid_reason"),

@@ -163,3 +163,34 @@ test_that("the penalties and the pairs of a complaint and a force report are cou
   got <- text(specs[-3L])
   expect_true("| both | clear | 1 | 1 | — | — | 1 |" %in% got)
 })
+
+test_that("the force line counts the reports in both releases of the copy rule and the offset IDs kept", {
+  root <- tempfile("cpad-diagnostics-")
+  dir.create(file.path(root, "db/stages/raw"), recursive = TRUE)
+  on.exit(unlink(root, recursive = TRUE))
+  parsed(pl$DataFrame(aid = id24(1), dt_start = "2015-01-01 08:00", dt_end = "2020-12-31 16:00"),
+         c("dt_start", "dt_end"))$write_parquet(file.path(root, "db/assignment.parquet"))
+  parsed(pl$DataFrame(uid = character(), dt = character(), aid = character()), "dt")$
+    write_parquet(file.path(root, "db/tie.parquet"))
+  parsed(pl$DataFrame(uid = NA_character_, dt = "2016-01-01 10:00", aid = NA_character_, strict = NA,
+                      aid_match_status = aid$match_statuses[["no_records"]]), "dt")$
+    write_parquet(file.path(root, "db/force.parquet"))
+  # 7700001 is in both releases, so it counts as a copy and not as an ID of
+  # 2,000,000 or more. p456008 keeps 9700002, whose ID less the offset is a
+  # p583646 report, and 9700003, whose is not.
+  pl$DataFrame(force_id = c("7700001", "7700001", "7700002", "9700002", "9700003"),
+               release = c("p583646", "p456008", "p583646", "p456008", "p456008"))$
+    write_parquet(file.path(root, "db/stages/raw/force.parquet"))
+  force <- list(name = "force", key = "asof", by = "last_name", event = TRUE, distinct = TRUE,
+                order = c("dt", "force_id"), id = "force_id",
+                releases = list(column = "release", order = c("p583646", "p456008"), officer = "gender",
+                                agree = "dt"))
+  out <- tempfile("diagnostics-", tmpdir = root, fileext = ".md")
+  utils::capture.output(diagnostics$build(out, c(sources[1L], list(force)), root))
+  text <- paste(readLines(out), collapse = " ")
+  expect_true(grepl("A force row is a report and its officer's `uid`, not an action", text, fixed = TRUE))
+  expect_true(grepl(paste("Reports in both p583646 and p456008, which holds them as copies under an ID",
+                          "2,000,000 higher: 1."), text, fixed = TRUE))
+  expect_true(grepl(paste("Reports of p456008 with an ID of 2,000,000 or more that are no copy: 2, of which 1",
+                          "have a p583646 report at the ID 2,000,000 lower."), text, fixed = TRUE))
+})

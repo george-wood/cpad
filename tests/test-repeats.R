@@ -182,7 +182,8 @@ test_that("the event sources, the complaint tables and warrant are distinct, wit
   names <- vapply(sources, function(s) s$name, "")
   distinct <- vapply(sources, function(s) isTRUE(s$distinct), logical(1))
   events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
-  # The pairs of a complaint and a force report are unique by construction.
+  # The pairs of a complaint and a force report are unique by construction,
+  # and the actions and charges of a force report by their key.
   tables <- c("complaint", "complaint_allegation", "complaint_penalty", "warrant")
   expect_identical(distinct, events | names %in% tables)
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
@@ -196,15 +197,13 @@ test_that("the event sources, the complaint tables and warrant are distinct, wit
   expect_identical(spec$get("arrest")$keyed_vary, "race")
   expect_identical(spec$get("warrant")$keyed_vary, c("star", "unit", "beat_assignment"))
   # Arrest and warrant are unique by identifier, role and uid among the rows
-  # with a uid, from the keyed stage on. Force declares no key.
-  for (name in c("arrest", "warrant")) {
+  # with a uid, from the keyed stage on, and force by identifier and uid.
+  for (name in c("arrest", "warrant", "force")) {
     s <- spec$get(name)
-    expect_identical(s$unique, c(s$id, "role", "uid"))
+    expect_identical(s$unique, c(s$id, if (name != "force") "role", "uid"))
     expect_true(spec$resolved_key(s$unique))
     expect_identical(spec$unique_key(s, "raw"), NULL)
     expect_identical(spec$unique_key(s, "keyed"), s$unique)
   }
   expect_identical(spec$unique_key(stop, "raw"), stop$unique)
-  expect_identical(spec$get("force")$unique, NULL)
-  expect_identical(spec$get("force")$actions, c("person", "resistance_type", "action", "description"))
 })

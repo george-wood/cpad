@@ -17,7 +17,9 @@
 #'
 #' The rows that a distinct source drops as exact repeats or collapses as
 #' variants are counted when the pipeline runs (`repeats$tally()`) and passed
-#' in as `removed`. They reconcile the row counts of the source's stages.
+#' in as `removed`, with the rows that the release rule of a source declared
+#' with `releases` supersedes (`releases$tally()`). They reconcile the row
+#' counts of the source's stages.
 #'
 #' A source that declares `references` refers to the rows of other sources:
 #' every value of each such column in its last stage, among the rows that a
@@ -30,10 +32,11 @@
 #' the eligible shifts and the linkage window. Each event table's
 #' `ambiguous_assignment` rows must find `aid_candidate_count` candidates.
 #'
-#' A source that declares `actions` has a row per item of an event. Its facts,
-#' from `count_actions()`, are the identifiers with more than one `uid` and
-#' those whose rows disagree outside the action columns and the linkage
-#' columns.
+#' A source that declares `releases` has one row per record and release in
+#' its raw stage, and its release rule keeps one row per record and `uid` at
+#' the keyed stage. `check_releases()` checks the releases, the agreement of
+#' the releases of one record and the rows the rule keeps, and counts its
+#' rows by release.
 #'
 #' The `sources` of the officer lookup name the sources in `proc/spec.R` or
 #' the labels `spec$officer_labels()`, and its `uid_sources` the sources only.
@@ -64,11 +67,6 @@ box::use(
 
 # Identifier columns and their number of lowercase hexadecimal characters.
 formats <- c(uid = 16L, aid = 24L, assignment_row_id = 24L)
-
-# The officer and shift columns of an event row: `uid` and the linkage that
-# follows from it.
-linkage_columns <- c("uid", "uid_status", "uid_reason", "aid", "aid_candidate_count", "strict",
-                     "aid_match_status")
 
 # The column of a shift source's raw and keyed stages that lists the source
 # rows of each released record.
@@ -570,10 +568,11 @@ check_officer_sources <- function(path, root, sources, labels) {
 # Row counts must agree across the stages of a source that keep its rows.
 # A distinct source's raw stage has its importer's rows less the exact
 # repeats removed and the variants collapsed, and its keyed and event stages
-# have the raw rows less the rows with a non-null `uid` that the keyed stage
-# removed as exact repeats or collapsed as variants (`removed`, from
-# `repeats$tally()`). A shift stage has one row per non-null keyed AID plus
-# the keyed rows without an AID.
+# have the raw rows less the rows that its release rule superseded, if it
+# declares `releases`, and the rows with a non-null `uid` that the keyed
+# stage removed as exact repeats or collapsed as variants (`removed`, from
+# `releases$tally()` and `repeats$tally()`). A shift stage has one row per
+# non-null keyed AID plus the keyed rows without an AID.
 check_rows <- function(s, root, rows, removed = NULL) {
   stages <- spec$stages(s)
   kept <- setdiff(stages, "shift")
@@ -597,9 +596,12 @@ check_rows <- function(s, root, rows, removed = NULL) {
     check <- sprintf("row count is equal at the %s stages", and_list(kept))
     expected <- rep(counts[[1L]], length(counts))
     if (distinct) {
-      check <- paste0(check, ", net of the rows with a non-null `uid` that the keyed stage removed ",
-                      "as exact repeats or collapsed as variants")
-      expected[kept != "raw"] <- counts[[1L]] - removed[["keyed"]] - removed[["keyed_variants"]]
+      released <- !is.null(s$releases)
+      check <- paste0(check, ", net of ", if (released) "the rows that the release rule superseded and ",
+                      "the rows with a non-null `uid` that the keyed stage removed as exact repeats or ",
+                      "collapsed as variants")
+      superseded <- if (released) removed[["superseded"]] else 0
+      expected[kept != "raw"] <- counts[[1L]] - superseded - removed[["keyed"]] - removed[["keyed_variants"]]
     }
     checks[[length(checks) + 1L]] <- data.frame(
       table = label, check = check, checked = counts[[1L]], failed = sum(abs(counts - expected))
@@ -674,8 +676,84 @@ check_foreign_keys <- function(s, root, sources) {
   }))
 }
 
+# The release rule of `s` (`releases` in `proc/spec.R`). Its raw stage has
+# one row per record and release, of a release in the rule's `order`, and the
+# rows of one record agree in the `agree` columns, null equal to null. Each
+# later stage has every record of the raw stage, and a row with a null `uid`
+# only for a record without another row. The facts count the raw rows by
+# release, the rows the rule superseded (`superseded`), the rows of the last
+# stage by release, and in it the records by their number of rows and the
+# rows with a null `uid`.
+check_releases <- function(s, root, superseded) {
+  rule <- s$releases
+  id <- s$id
+  stages <- setdiff(spec$stages(s), "shift")
+  paths <- vapply(stages, function(stage) spec$stage_path(s, stage), character(1))
+  frames <- lapply(paths, function(path) pl$scan_parquet(file.path(root, path)))
+  release <- function(text) sprintf("`%s`", text)
+  raw_checks <- c(
+    sprintf("`%s` is one of %s", rule$column, and_list(release(rule$order), "or")),
+    sprintf("(`%s`, `%s`) is unique", id, rule$column),
+    sprintf("the rows of one `%s` agree in %s, null equal to null", id, and_list(release(rule$agree)))
+  )
+  later_checks <- c(sprintf("every `%s` of %s has a row", id, paths[["raw"]]),
+                    sprintf("a row with a null `uid` is the only row of its `%s`", id))
+  checks <- missing_checks(paths[["raw"]], raw_checks, c(id, rule$column, rule$agree),
+                           names(frames$raw$collect_schema()))
+  if (is.null(checks)) {
+    n <- collect_list(frames$raw$select(
+      pl$len()$alias("rows"),
+      pl$col(id)$n_unique()$alias("ids"),
+      (!in_set(rule$column, rule$order))$sum()$alias("unknown"),
+      distinct(c(id, rule$column))$alias("pairs")
+    ))
+    disagree <- count_rows(frames$raw$select(id, !!!rule$agree)$unique()$
+                             group_by(id)$agg(pl$len()$alias("n"))$filter(pl$col("n")$gt(1L)))
+    checks <- checks_of(paths[["raw"]], raw_checks, c(n$rows, n$rows, n$ids),
+                        c(n$unknown, n$rows - n$pairs, disagree))
+  }
+  ids <- frames$raw$select(id)$unique()
+  for (stage in setdiff(stages, "raw")) {
+    frame <- frames[[stage]]
+    later <- missing_checks(paths[[stage]], later_checks, c(id, "uid"), names(frame$collect_schema()))
+    if (is.null(later)) {
+      n <- collect_list(frame$select(
+        pl$col("uid")$is_null()$sum()$alias("unresolved"),
+        (pl$col("uid")$is_null() & pl$len()$over(id)$gt(1L))$sum()$alias("beside")
+      ))
+      lost <- count_rows(ids$join(frame$select(id), on = id, how = "anti"))
+      later <- checks_of(paths[[stage]], later_checks, c(count_rows(ids), n$unresolved), c(lost, n$beside))
+    }
+    checks <- rbind(checks, later)
+  }
+  # Facts.
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  by_release <- function(frame) {
+    counts <- as.data.frame(frame$group_by(rule$column)$agg(pl$len()$alias("n"))$collect())
+    n <- counts$n[match(rule$order, counts[[rule$column]])]
+    ifelse(is.na(n), 0, n)
+  }
+  last <- frames[[length(frames)]]
+  final <- paths[[length(paths)]]
+  rows_per_id <- as.data.frame(last$group_by(id)$agg(pl$len()$alias("rows"))$
+                                 group_by("rows")$agg(pl$len()$alias("n"))$sort("rows")$collect())
+  facts <- data.frame(
+    fact = label(c(
+      sprintf("rows of %s with `%s` %s", paths[["raw"]], rule$column, release(rule$order)),
+      "rows superseded by the release rule",
+      sprintf("rows of %s with `%s` %s", final, rule$column, release(rule$order)),
+      sprintf("`%s` values with %d row%s in %s", id, rows_per_id$rows, ifelse(rows_per_id$rows == 1L, "", "s"),
+              final),
+      sprintf("rows of %s with a null `uid`", final)
+    )),
+    value = number(c(by_release(frames$raw), superseded, by_release(last), rows_per_id$n,
+                     count_rows(last$filter(pl$col("uid")$is_null()))))
+  )
+  list(checks = checks, facts = facts)
+}
+
 # ---------------------------------------------------------------------------
-# Tied candidates and events with a row per item.
+# Tied candidates.
 # ---------------------------------------------------------------------------
 
 # The tied candidates of `entry`: their unique key, no nulls, each (`uid`,
@@ -724,31 +802,6 @@ check_tie <- function(entry, ctx, event_paths) {
       failed = c(n$null, orphan, shifted)
     )),
     facts = generic$facts
-  )
-}
-
-# Facts of a source that declares `actions`, from its last stage: the
-# identifiers with more than one non-null `uid`, and those whose rows
-# disagree in a column other than the action columns and the linkage
-# columns, null counting as a value.
-count_actions <- function(s, root) {
-  path <- spec$stage_path(s, utils::tail(spec$stages(s), 1L))
-  frame <- pl$scan_parquet(file.path(root, path))
-  report <- setdiff(names(frame$collect_schema()), c(s$id, s$actions, linkage_columns))
-  uids <- count_rows(frame$group_by(s$id)$agg(pl$col("uid")$drop_nulls()$n_unique()$alias("n"))$
-                       filter(pl$col("n")$gt(1L)))
-  disagree <- if (!length(report)) 0 else {
-    count_rows(frame$select(s$id, pl$struct(!!!report)$alias(".report"))$unique()$
-                 group_by(s$id)$agg(pl$len()$alias("n"))$filter(pl$col("n")$gt(1L)))
-  }
-  label <- function(text) sprintf("`%s`: %s", s$name, text)
-  data.frame(
-    fact = label(c(
-      sprintf("`%s` values with more than one `uid`", s$id),
-      sprintf("`%s` values whose rows disagree in a column other than %s", s$id,
-              and_list(c(sprintf("`%s`", s$actions), "the linkage columns")))
-    )),
-    value = number(c(uids, disagree))
   )
 }
 
@@ -1014,17 +1067,20 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' `removed` has, for each source declared distinct, a vector of its
 #' importer's rows (`source`), the rows removed as exact repeats at the `raw`
 #' and `keyed` stages, and the rows collapsed as `variants` at the raw stage
-#' and as `keyed_variants` at the keyed stage, as `repeats$tally()` returns.
-#' Returns the `checks` (one row per check, with the rows checked and the
-#' violations, NA for a missing column), the `facts` of each table, the
-#' counts of `officers` by supporting sources, the `badge` facts and the facts
-#' of the sources that declare `actions`.
+#' and as `keyed_variants` at the keyed stage, as `repeats$tally()` returns,
+#' and for a source that declares `releases`, the rows its release rule
+#' `superseded`, as `releases$tally()` returns. Returns the `checks` (one row
+#' per check, with the rows checked and the violations, NA for a missing
+#' column), the `facts` of each table, the counts of `officers` by supporting
+#' sources, the `badge` facts and the facts of the sources that declare
+#' `releases`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list()) {
   sources <- spec$check_sources(sources)
-  tallied <- c("source", "raw", "variants", "keyed", "keyed_variants")
   for (s in sources) {
     counts <- removed[[s$name]]
+    tallied <- c("source", "raw", "variants", if (!is.null(s$releases)) "superseded", "keyed",
+                 "keyed_variants")
     if (s$distinct && !all(tallied %in% names(counts))) {
       stop("The rows removed from distinct source ", s$name, " are not given.", call. = FALSE)
     }
@@ -1063,6 +1119,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
 
   checks <- list()
   facts <- list()
+  release_facts <- NULL
   for (s in sources) {
     rows <- numeric()
     distinct <- s$distinct
@@ -1084,6 +1141,11 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
       rows[entry$path] <- result$facts$rows
     }
     checks[[length(checks) + 1L]] <- check_rows(s, root, rows, removed[[s$name]])
+    if (!is.null(s$releases)) {
+      released <- check_releases(s, root, removed[[s$name]][["superseded"]])
+      checks[[length(checks) + 1L]] <- released$checks
+      release_facts <- rbind(release_facts, released$facts)
+    }
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
     if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
   }
@@ -1092,8 +1154,6 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
     checks[[length(checks) + 1L]] <- tied$checks
     facts[[length(facts) + 1L]] <- tied$facts
   }
-  actions <- do.call(rbind, lapply(Filter(function(s) length(s$actions) > 0L, sources), count_actions,
-                                   root = root))
   badge_facts <- NULL
   for (f in of_table("badge")) {
     history <- check_badge(f, ctx, sources)
@@ -1112,7 +1172,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list()) {
   supported <- check_officer_sources(officer$path, root, sources, spec$officer_labels())
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
-       officers = supported$facts, badge = badge_facts, actions = actions)
+       officers = supported$facts, badge = badge_facts, releases = release_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1196,19 +1256,20 @@ report <- function(result) {
       "|---|---:|",
       sprintf("| %s | %s |", result$officers$fact, number(result$officers$count))
     ),
-    if (!is.null(result$actions)) c(
+    if (!is.null(result$releases)) c(
       "",
-      "## Several rows per event",
+      "## Releases",
       "",
-      "A source that declares `actions` in `proc/spec.R` has one row per item of an event, such as",
-      "each reported action of a use-of-force report, and no unique key. These facts count the",
-      "identifiers with more than one `uid`, and those whose rows disagree in a column outside",
-      "the action columns and the linkage columns, `uid` and those that follow from it, with null",
-      "counting as a value.",
+      "A source that declares `releases` in `proc/spec.R` has one row per record and release in its",
+      "raw stage. At the keyed stage its release rule (`proc/releases.R`) keeps one row per record",
+      "and `uid`, with the officer columns and the UID columns of the newest release that names the",
+      "`uid` and the other columns of the newest release of the record, and one row with a null",
+      "`uid` for a record that no release resolves. In the later stages, the release column gives",
+      "the release of the columns other than the officer columns.",
       "",
       "| fact | value |",
       "|---|---:|",
-      sprintf("| %s | %s |", result$actions$fact, result$actions$value)
+      sprintf("| %s | %s |", result$releases$fact, result$releases$value)
     ),
     if (!is.null(result$badge)) c(
       "",

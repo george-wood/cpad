@@ -132,31 +132,36 @@ cms_accused <- function() {
   )
 }
 
-# Use-of-force reports, with the report columns of `import/force.R`. Report
-# 900001 names CLEAR log 1999901, which lists it too, report 900002 CMS log
-# 2099-0000001, report 900006 log 1999903, which only the accused file names,
-# and report 900003 a log that is no complaint. Report 900004, which CLEAR log
-# 1999902 lists, names no complaint, and its two rows give two CB numbers.
+# Use-of-force reports in two releases, with the report columns of
+# `import/force.R`. Report 900001 names CLEAR log 1999901, which lists it too,
+# report 900002 CMS log 2099-0000001, report 900006 log 1999903, which only
+# the accused file names, and report 900003 a log that is no complaint.
+# Report 900004, which CLEAR log 1999902 lists, names no complaint, and its
+# rows of the two releases give two CB numbers.
 force_reports <- function() {
   row <- function(id, ...) {
     modifyList(list(TRR_REPORT_ID = id, DATETIME = "2015-Jan-01 1000", POLAST = "ONE", POFIRST = "ALPHA",
                     RD_NO = sub("^9", "ZZ7", id), SUBJECT_CB_NO = sub("^9", "8000", id)), list(...))
   }
   list(
-    row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001"),
-    row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001",
-        POLAST = "TWO"),
-    row("900002", CR_NO_OBTAINED = "2099-0000001", SUBJECT_CB_NO = "0", RD_NO = NULL),
-    row("900003", CR_NO_OBTAINED = "1999999"),
-    row("900006", CR_NO_OBTAINED = "1999903"),
-    row("900004", SUBJECT_CB_NO = "80000004", RD_NO = "ZZ700004"),
-    row("900004", SUBJECT_CB_NO = "80000044", RD_NO = "ZZ700004", POLAST = "TWO")
+    p046360 = list(
+      row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001"),
+      row("900002", CR_NO_OBTAINED = "2099-0000001", SUBJECT_CB_NO = "0", RD_NO = NULL),
+      row("900003", CR_NO_OBTAINED = "1999999"),
+      row("900006", CR_NO_OBTAINED = "1999903"),
+      row("900004", SUBJECT_CB_NO = "80000004", RD_NO = "ZZ700004")
+    ),
+    p456008 = list(
+      row("900001", CR_NO_OBTAINED = "1999901", SUBJECT_CB_NO = "80000001", RD_NO = "ZZ700001",
+          POLAST = "TWO"),
+      row("900004", SUBJECT_CB_NO = "80000044", RD_NO = "ZZ700004", POLAST = "TWO")
+    )
   )
 }
 
-# The complaint files under a new directory, and with `reports` the force
-# report and action files, as an importer's `path()`. CMS files start with a
-# byte-order mark and end lines with CR LF.
+# The complaint files under a new directory, and with `reports`, rows named by
+# release, the force report file of each release, as an importer's `path()`.
+# CMS files start with a byte-order mark and end lines with CR LF.
 files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL) {
   dir <- tempfile("complaint-")
   dir.create(dir)
@@ -173,11 +178,10 @@ files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL
                         bom = TRUE, eol = "\r\n")
   )
   if (is.null(reports)) return(out)
-  tables <- force$columns()
-  c(out, list(
-    report = write_csv(file.path(dir, "p000000_0.csv"), names(tables$report), reports),
-    action = write_csv(file.path(dir, "p000000_2.csv"), names(tables$action), list())
-  ))
+  columns <- names(force$columns()$report)
+  c(out, list(report = vapply(names(reports), function(release) {
+    write_csv(file.path(dir, paste0(release, "_0.csv")), columns, reports[[release]])
+  }, character(1), USE.NAMES = FALSE)))
 }
 
 # An importer's rows, sorted, as a data frame, with `dt` as text.

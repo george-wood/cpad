@@ -32,6 +32,13 @@
 #' rows, their officer-time pairs, and the share of the pairs whose candidate
 #' shifts all have the same start and end.
 #'
+#' With a force source that declares `releases`, a line says that its rows
+#' are reports, one per report and officer `uid`, and counts from its raw
+#' stage the reports of the copy rule of `proc/force_files.R`: those in both
+#' the copying release and the release copied, and those of the copying
+#' release with an ID at the offset or above that are no copy, with those of
+#' them that the release copied has at the ID the offset lower.
+#'
 #' With the accused officers of complaints (`spec$accused_source()`), a table
 #' counts their rows by system: unnamed, with a placeholder name, with a
 #' `uid` and by star + date, without an event time and of those by the
@@ -56,6 +63,7 @@
 box::use(
   polars[pl],
   proc/aid[match_statuses],
+  proc/force_files,
   proc/identity,
   proc/spec
 )
@@ -358,9 +366,44 @@ tie_line <- function(ties) {
   )
 }
 
+# The line on the force reports of `source` under `root`: its rows are
+# reports, and the reports of the copy rule (`force_files$copy`) in its raw
+# stage, where each copy has the ID of its report: the reports in both
+# releases, and the reports of `copy$release` outside `copy$of` with an ID of
+# `copy$offset` or more. None without a force source that declares
+# `releases`.
+force_line <- function(source, root) {
+  if (is.null(source) || is.null(source$releases)) return(character())
+  copy <- force_files$copy
+  column <- source$releases$column
+  raw <- pl$scan_parquet(file.path(root, spec$stage_path(source, "raw")))
+  id <- pl$col("force_id")$cast(pl$Int64, strict = FALSE)
+  of <- raw$filter(pl$col(column)$eq(copy$of))
+  copying <- raw$filter(pl$col(column)$eq(copy$release))
+  offset <- copying$filter(id$ge(copy$offset))$join(of$select("force_id"), on = "force_id", how = "anti")
+  count <- function(frame) as.data.frame(frame$select(pl$len())$collect())[[1L]]
+  n <- c(
+    shared = count(copying$join(of$select("force_id"), on = "force_id", how = "semi")),
+    offset = count(offset),
+    unmatched = count(offset$select(id$sub(copy$offset)$alias(".id"))$
+                        join(of$select(id$alias(".id")), on = ".id", how = "semi"))
+  )
+  text <- function(x) format(x, big.mark = ",", trim = TRUE)
+  c(
+    "",
+    paste(sprintf("_A force row is a report and its officer's `uid`, not an action (`%s`).",
+                  spec$final_path("force_action")),
+          sprintf("Reports in both %s and %s, which holds them as copies under an ID %s higher: %s.",
+                  copy$of, copy$release, text(copy$offset), text(n[["shared"]])),
+          sprintf("Reports of %s with an ID of %s or more that are no copy: %s, of which %s have a %s",
+                  copy$release, text(copy$offset), text(n[["offset"]]), text(n[["unmatched"]]), copy$of),
+          sprintf("report at the ID %s lower._", text(copy$offset)))
+  )
+}
+
 # Write the report's lines to `path` and print them.
 write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL,
-                           accused = character(), complaints = character()) {
+                           accused = character(), complaints = character(), force = character()) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -377,6 +420,7 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
     vapply(rows, function(r) do.call(sprintf, c("| %s | %s | %s | %s | %s | %s | %s |",
                                                  as.list(unname(r)))), character(1)),
     tie_line(ties),
+    force,
     accused,
     complaints,
     identities
@@ -388,9 +432,9 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
 #' Build the diagnostics report from the files that `sources` lay out under
 #' `root`: the event tables, one row each in the order of the event sources,
 #' the shift stage (for the coverage bounds) and the tied candidates; the raw
-#' and event stages of the accused officers of complaints; the tables of
-#' `spec$complaint_sources()`; and for the probable split identities, the
-#' files of `identity$inputs()`.
+#' stage of the force source; the raw and event stages of the accused
+#' officers of complaints; the tables of `spec$complaint_sources()`; and for
+#' the probable split identities, the files of `identity$inputs()`.
 #'
 #' @param out_path Where to write the markdown file.
 #' @param sources The sources, as `spec$sources()` declares them.
@@ -416,6 +460,7 @@ build <- function(out_path, sources = spec$sources(), root = ".") {
   tables <- spec$complaint_sources(sources)
   complaints <- c(penalty_lines(tables$penalty, spec$accused_source(sources), root),
                   link_lines(tables$force_link, tables$complaint, event_paths, root))
-  write_markdown(out_path, bounds, rows, identities, ties, accused, complaints)
+  force <- force_line(spec$force_source(sources), root)
+  write_markdown(out_path, bounds, rows, identities, ties, accused, complaints, force)
   out_path
 }

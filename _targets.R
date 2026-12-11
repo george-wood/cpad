@@ -33,16 +33,19 @@
 #' rows in the raw stage, and collapse source rows that differ only in the
 #' columns a source declares in `vary`. The keyed stage makes one row of the
 #' rows with one non-null uid that differ only in `uid_reason` and the columns
-#' the source declares in `keyed_vary` (`proc/repeats.R`). For
-#' `proc/integrity.R`, the repeats_raw_<name> targets count the rows that the
-#' raw stage drops, from the importer alone, and the removed_<name> targets
-#' add those that the keyed stage drops.
+#' the source declares in `keyed_vary` (`proc/repeats.R`). A source declared
+#' with `releases` (force) first keeps one row per record and uid at the keyed
+#' stage (`proc/releases.R`). For `proc/integrity.R`, the repeats_raw_<name>
+#' targets count the rows that the raw stage drops, from the importer alone,
+#' and the removed_<name> targets add those that the release rule supersedes
+#' and those that the keyed stage drops.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
 #' stages that source goes through:
 #'   beat, complaint, complaint_allegation, complaint_force,
-#'   complaint_penalty, roster     (1 stage)   -> db/<name>.parquet
+#'   complaint_penalty, force_action, force_charge,
+#'   roster                        (1 stage)   -> db/<name>.parquet
 #'   award, military, warrant      (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
@@ -83,6 +86,7 @@ box::use(
   proc/integrity,
   proc/manifest,
   proc/parquet,
+  proc/releases,
   proc/repeats,
   proc/spec
 )
@@ -226,6 +230,13 @@ uid_join <- function(s) {
   }
 }
 
+# The release rule of a source with `releases` on the UID join `join`, as a
+# call, or `join` for any other source.
+release_rule <- function(s, join) {
+  if (is.null(s$releases)) return(join)
+  substitute(releases$keep(JOIN, ID, RULE), list(JOIN = join, ID = s$id, RULE = s$releases))
+}
+
 # Event links are selected from the shift-level intervals of the one source
 # with a shift stage.
 shift_sym <- target_sym("shift", spec$shift_source(specs))
@@ -234,10 +245,11 @@ shift_sym <- target_sym("shift", spec$shift_source(specs))
 #   raw    the importer's rows. A distinct source keeps one copy of each
 #          exact repeat and collapses the rows that differ only in its
 #          `vary` columns.
-#   keyed  the UID join of the raw stage. A distinct source makes one row of
-#          the rows with one non-null uid that differ only in `uid_reason`
-#          and its `keyed_vary` columns. A source with a shift stage then
-#          gets its AIDs, one row per released record.
+#   keyed  the UID join of the raw stage. A source with `releases` keeps one
+#          row per record and uid (`proc/releases.R`). A distinct source
+#          makes one row of the rows with one non-null uid that differ only in
+#          `uid_reason` and its `keyed_vary` columns. A source with a shift
+#          stage then gets its AIDs, one row per released record.
 #   shift  the keyed stage collapsed to one row per AID.
 #   event  the keyed stage with each event linked to the shifts.
 stage_rows <- function(s, stage) {
@@ -249,7 +261,7 @@ stage_rows <- function(s, stage) {
       else rows
     },
     keyed = {
-      rows <- uid_join(s)
+      rows <- release_rule(s, uid_join(s))
       if (s$distinct) {
         rows <- substitute(repeats$drop(ROWS, resolved = TRUE, vary = VARY),
                            list(ROWS = rows, VARY = s$keyed_vary))
@@ -312,7 +324,8 @@ badge_targets <- lapply(roster_specs, function(s) {
 # in proc/integrity.R. The stage targets only write files, so these targets
 # count from the same importer and UID join. repeats_raw_<name> counts the
 # importer's rows, the exact repeats that the raw stage drops and the
-# variants it collapses, from the importer alone. removed_<name> adds the
+# variants it collapses, from the importer alone. removed_<name> adds, for a
+# source with `releases`, the rows that the release rule supersedes, and the
 # exact repeats that the keyed stage drops and the variants it collapses,
 # from the UID join of the raw stage and the officer lookup, or none for a
 # source without a UID join.
@@ -322,7 +335,11 @@ repeats_targets <- unlist(lapply(distinct_specs, function(s) {
     quote(c(keyed = 0, keyed_variants = 0))
   } else {
     substitute(repeats$tally(JOIN, resolved = TRUE, vary = VARY),
-               list(JOIN = uid_join(s), VARY = s$keyed_vary))
+               list(JOIN = release_rule(s, uid_join(s)), VARY = s$keyed_vary))
+  }
+  if (!is.null(s$releases)) {
+    keyed <- substitute(c(releases$tally(JOIN, ID, RULE), KEYED),
+                        list(JOIN = uid_join(s), ID = s$id, RULE = s$releases, KEYED = keyed))
   }
   list(
     tar_target_raw(
@@ -358,17 +375,21 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 
 # Pipeline-health report. `diagnostics$build()` reads the files that
 # proc/spec.R lays out: the event tables, the shift-level assignment table
-# (for the coverage bounds) and the tied candidates; for the accused officers
-# of complaints by system, their raw stage; for the penalties and the pairs of
-# a complaint and a force report, their tables and the complaint table; and
-# for the probable split identities of proc/identity.R, the officer lookup,
-# the badge history and the event and shift tables. The block lists their
-# targets, so the report re-renders only when one of them changes. Runs last
-# in the DAG. The review sheet of `./make.sh identity-review` is not an input.
+# (for the coverage bounds) and the tied candidates; for the copied force
+# reports, the raw stage of a force source with `releases`; for the accused
+# officers of complaints by system, their raw stage; for the penalties and the
+# pairs of a complaint and a force report, their tables and the complaint
+# table; and for the probable split identities of proc/identity.R, the officer
+# lookup, the badge history and the event and shift tables. The block lists
+# their targets, so the report re-renders only when one of them changes. Runs
+# last in the DAG. The review sheet of `./make.sh identity-review` is not an
+# input.
 accused_spec <- spec$accused_source(specs)
+force_spec <- spec$force_source(specs)
 complaint_specs <- Filter(Negate(is.null), spec$complaint_sources(specs))
 diagnostics_inputs <- call_of("c", c(
   unname(targets_of(event_specs, "event")), shift_sym,
+  if (!is.null(force_spec$releases)) target_sym("raw", force_spec),
   if (!is.null(accused_spec)) target_sym("raw", accused_spec),
   lapply(unname(complaint_specs), function(s) target_sym(utils::tail(spec$stages(s), 1L), s)),
   if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),

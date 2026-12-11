@@ -48,6 +48,28 @@ test_that("only a distinct source declares vary and keyed_vary", {
   }
 })
 
+test_that("a source with releases declares its rule with an identifier, a UID join and distinct", {
+  rule <- list(column = "release", order = c("new", "old"), officer = "gender", agree = "dt")
+  released <- c(joined, list(id = "joined_id", distinct = TRUE, releases = rule))
+  expect_identical(spec$check_sources(list(released))[[1L]]$releases, rule)
+  malformed <- "source `joined` declares `releases`, which must be a list of one `column`"
+  for (bad in list(rule[-4L], c(rule, list(extra = "x")), modifyList(rule, list(order = c("new", "new"))),
+                   modifyList(rule, list(column = c("a", "b"))), modifyList(rule, list(officer = character())))) {
+    expect_error(spec$check_sources(list(c(joined, list(id = "joined_id", distinct = TRUE, releases = bad)))),
+                 malformed, fixed = TRUE)
+  }
+  without <- "source `joined` declares `releases` without an `id`, a UID join and `distinct = TRUE`"
+  for (field in c("id", "distinct")) {
+    expect_error(spec$check_sources(list(released[names(released) != field])), without, fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(modifyList(released, list(key = "none")))), without, fixed = TRUE)
+  # Force declares the rule, newest release first, and its officer and
+  # agreement columns are report columns.
+  force <- spec$get("force")
+  expect_identical(force$releases$order, c("p583646", "p461899", "p456008", "p046360"))
+  expect_identical(force$releases$agree, c("rd", "cb", "event", "dt", "beat"))
+})
+
 test_that("the defaults are filled once and the selectors read them", {
   filled <- spec$check_sources(list(plain, joined))
   expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "vary", "keyed_vary")],

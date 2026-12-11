@@ -686,33 +686,70 @@ test_that("a unique key with uid holds among the rows with a uid, from the keyed
                   specs = resolved, counts = counts)
 })
 
-test_that("a source with a row per action counts identifiers with several uids or report values", {
-  acting <- sources
-  acting[[2L]]$actions <- c("role", "dt")
-  district <- function(values) function(frame) frame$with_columns(pl$Series("district", values))
-  facts <- function(edits) {
-    root <- fixture(edits)
-    on.exit(unlink(root, recursive = TRUE))
-    result <- run(root, specs = acting)
-    expect_identical(failures(result), character())
-    out <- file.path(root, "validation.md")
-    utils::capture.output(integrity$validate(out, sources = acting, root = root, removed = removed))
-    expect_true("## Several rows per event" %in% readLines(out))
-    stats::setNames(result$actions$value, result$actions$fact)
+test_that("a source with releases checks its releases, their agreement and the rows its rule keeps", {
+  # The first card in releases r3 and r2, with two officers, and the others
+  # in r1, at the places `place`.
+  released <- sources
+  released[[2L]]$releases <- list(column = "release", order = c("r3", "r2", "r1"), officer = "role",
+                                  agree = "place")
+  counts <- list(contact = c(removed$contact, superseded = 0))
+  paths <- c("db/stages/raw/contact.parquet", "db/stages/keyed/contact.parquet", "db/contact.parquet")
+  stages <- function(edit = function(frame) frame, raw = edit) {
+    stats::setNames(list(raw, edit, edit), paths)
   }
-  several <- "`contact`: `contact_id` values with more than one `uid`"
-  disagree <- paste("`contact`: `contact_id` values whose rows disagree in a column other than `role`,",
-                    "`dt` and the linkage columns")
-  # The first card has two officers. Its rows agree outside the action and
-  # linkage columns, unless their district differs.
-  expect_identical(unname(facts(list("db/contact.parquet" = district(c("d1", "d1", "d2", "d3"))))[c(several, disagree)]),
-                   c("1", "0"))
-  expect_identical(unname(facts(list("db/contact.parquet" = district(c("d1", NA, "d2", "d3"))))[c(several, disagree)]),
-                   c("1", "1"))
-  expect_identical(unname(facts(list())[c(several, disagree)]), c("1", "0"))
-  root <- fixture()
+  with_release <- function(release = c("r3", "r2", "r1", "r1"), place = c("p1", "p1", "p2", "p3")) {
+    function(frame) frame$with_columns(pl$Series("release", release), pl$Series("place", place))
+  }
+  then <- function(first, second) function(frame) second(first(frame))
+  root <- fixture(stages(with_release()))
   on.exit(unlink(root, recursive = TRUE))
-  expect_identical(run(root)$actions, NULL)
+  result <- run(root, released, counts)
+  expect_identical(failures(result), character())
+  facts <- stats::setNames(result$releases$value, result$releases$fact)
+  expect_identical(unname(facts[c(
+    "`contact`: rows of db/stages/raw/contact.parquet with `release` `r1`",
+    "`contact`: rows superseded by the release rule",
+    "`contact`: rows of db/contact.parquet with `release` `r3`",
+    "`contact`: `contact_id` values with 1 row in db/contact.parquet",
+    "`contact`: `contact_id` values with 2 rows in db/contact.parquet",
+    "`contact`: rows of db/contact.parquet with a null `uid`"
+  )]), c("2", "0", "1", "2", "1", "1"))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = released, root = root, removed = counts))
+  expect_true("## Releases" %in% readLines(out))
+  # Without the rule, there are no release facts, and without the rows it
+  # superseded the checks cannot run.
+  expect_identical(run(root)$releases, NULL)
+  expect_error(run(root, released), "rows removed from distinct source contact are not given")
+
+  raw <- paths[[1L]]
+  agree <- paste(raw, "the rows of one `contact_id` agree in `place`, null equal to null", sep = ": ")
+  # A null place agrees with a null place, not with a value.
+  nulls <- fixture(stages(with_release(place = c(NA, NA, "p2", "p3"))))
+  expect_identical(failures(run(nulls, released, counts)), character())
+  unlink(nulls, recursive = TRUE)
+  expect_failures(stages(with_release(place = c(NA, "p1", "p2", "p3"))), agree, released, counts)
+  # A release outside the order, and a card twice in one release.
+  expect_failures(stages(with_release(c("r3", "r2", "r9", "r1"))),
+                  paste(raw, "`release` is one of `r3`, `r2` or `r1`", sep = ": "), released, counts)
+  expect_failures(stages(with_release(c("r3", "r3", "r1", "r1"))),
+                  paste(raw, "(`contact_id`, `release`) is unique", sep = ": "), released, counts)
+  # A card that the later stages lack.
+  renamed <- then(with_release(), set_value("contact_id", 4L, "c4"))
+  expect_failures(stages(renamed, with_release()),
+                  sprintf("%s: every `contact_id` of %s has a row", paths[-1L], raw), released, counts)
+  # The unresolved card is a third release of the first, beside its resolved rows.
+  beside <- then(with_release(place = c("p1", "p1", "p1", "p3")),
+                 then(set_value("contact_id", 3L, "c1"), set_value("role", 3L, "c")))
+  expect_failures(stages(beside),
+                  sprintf("%s: a row with a null `uid` is the only row of its `contact_id`", paths[-1L]),
+                  released, counts)
+  # The rows the rule superseded enter the row counts.
+  expect_failures(stages(with_release()),
+                  paste("contact stages: row count is equal at the raw, keyed and event stages, net of the",
+                        "rows that the release rule superseded and the rows with a non-null `uid` that the",
+                        "keyed stage removed as exact repeats or collapsed as variants"),
+                  released, list(contact = c(removed$contact, superseded = 1)))
 })
 
 test_that("a reference to another source fails on a value that source lacks, or a null", {
