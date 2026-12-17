@@ -419,7 +419,7 @@ test_that("list columns added to the officer lookup change no alias or UID", {
   expect_true(has(result$lines, "^VERDICT: PASS$"))
 })
 
-test_that("the script places the badge history, the tied candidates and the badge roster's stages", {
+test_that("the script places the badge history, the tied candidates, the officer table and stood-in stages", {
   skip_if(!nzchar(python), "no Python with DuckDB; set CPAD_PYTHON")
   star <- spec$get("star")
   code <- paste0(
@@ -429,7 +429,11 @@ test_that("the script places the badge history, the tied candidates and the badg
     "print(','.join(b.unique)); print(','.join(b.order)); print(repr(b.among)); ",
     "print(t.path); print(','.join(t.unique)); print(','.join(t.order)); print(repr(t.among)); ",
     "a = s.files[s.stage('arrest', 'raw')]; k = s.files[s.stage('arrest', 'keyed')]; ",
-    "print(repr(','.join(a.unique))); print(','.join(k.unique)); print(k.among)"
+    "print(repr(','.join(a.unique))); print(','.join(k.unique)); print(k.among); ",
+    "o = s.files[s.final('officer_table')]; print(s.final('roster')); print(o.path); print(o.stage); ",
+    "print(','.join(o.unique)); print(repr(o.among)); print(m['table_name'](o.path, s)); ",
+    "print(m['table_name']('db/roster.parquet', s)); print('officer_table' in s.sources); ",
+    "print('officer' in s.sources)"
   )
   lines <- system2(python, c("-I", "-c", shQuote(code)), stdout = TRUE)
   expect_identical(lines, c(spec$stage_path(star, "keyed"), spec$final_path("warrant"),
@@ -437,7 +441,11 @@ test_that("the script places the badge history, the tied candidates and the badg
                             paste(spec$badge_order(), collapse = ","), "''",
                             spec$tie_path(), paste(spec$tie_unique(), collapse = ","),
                             paste(spec$tie_order(), collapse = ","), "''",
-                            "''", paste(arrest$unique, collapse = ","), "uid"))
+                            "''", paste(arrest$unique, collapse = ","), "uid",
+                            # Roster's stage, under db/stages/; the officer table, keyed by uid on
+                            # every row; an older build's roster table, named by its file.
+                            spec$stage_path(spec$get("roster"), "raw"), spec$officer_table_path(),
+                            "officer_table", "uid", "''", "officer_table", "roster", "True", "False"))
 })
 
 test_that("a unique key with uid pairs only the rows with a uid", {

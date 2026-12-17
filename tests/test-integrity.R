@@ -84,7 +84,13 @@ tables <- function() {
                                       "no_eligible_assignment"))
     ),
     "db/tie.parquet" = naive(pl$DataFrame(uid = character(), dt = at(character()), aid = character()), "dt"),
-    "db/beat.parquet" = pl$DataFrame(beat = c("11", "11"), unit = c("1", "1"))
+    "db/beat.parquet" = pl$DataFrame(beat = c("11", "11"), unit = c("1", "1")),
+    # One row per issued UID, with the appointment date and birth year of its
+    # aliases: the third officer's alias has no birth year.
+    "db/officer.parquet" = pl$DataFrame(
+      uid = id16(1:3), appointed = as.Date(c("2000-01-01", "2001-01-01", "2002-01-01")),
+      yob = c(1970L, 1971L, NA)
+    )
   )
 }
 
@@ -207,10 +213,13 @@ test_that("uid_sources must be the union of the source names over the aliases of
                   union_rule)
   # An officer that no source supports has an empty list.
   expect_failures(setNames(list(set_sources(3L, "derived", "contact")), path), union_rule)
-  # Two aliases of one officer: the union covers both, without the label.
+  # Two aliases of one officer: the union covers both, without the label. The
+  # third officer is then no longer issued, and leaves the officer table.
   two <- function(frame) set_sources(3L, "derived", character())(set_value("uid", 3L, id16(2))(frame))
-  expect_failures(setNames(list(two), path), union_rule)
-  root <- fixture(setNames(list(function(frame) set_sources(3L, "derived", "contact")(two(frame))), path))
+  merged <- list("db/officer.parquet" = function(frame) frame$head(2L))
+  expect_failures(c(setNames(list(two), path), merged), union_rule)
+  root <- fixture(c(setNames(list(function(frame) set_sources(3L, "derived", "contact")(two(frame))), path),
+                    merged))
   on.exit(unlink(root, recursive = TRUE))
   result <- run(root)
   expect_identical(failures(result), character())
@@ -304,19 +313,117 @@ test_that("no_assignment_records marks exactly the events of officers without an
   expect_failures(setNames(list(instant), shifts), c(records_check, nearby_check, eligible_check))
 })
 
+in_officer_table <- paste("db/officer.parquet: every non-null `uid` of the other files under db/ is in",
+                          "db/officer.parquet")
+
 test_that("a malformed uid fails its format check", {
   expect_failures(
     list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, "ZZZZZZZZZZZZZZZZ")),
     c("db/stages/keyed/contact.parquet: `uid` is null or 16 lowercase hex characters",
-      "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup")
+      "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup", in_officer_table)
   )
 })
 
 test_that("a uid missing from the officer lookup fails the officer link", {
   expect_failures(
     list("db/stages/keyed/contact.parquet" = set_value("uid", 4L, id16(9))),
-    "db/stages/keyed/contact.parquet: every `uid` is in the officer lookup"
+    c("db/stages/keyed/contact.parquet: every `uid` is in the officer lookup", in_officer_table)
   )
+})
+
+table_check <- function(check) paste0("db/officer.parquet: ", check)
+issued_check <- table_check("the `uid` values are the distinct non-null `uid` values of private/officer.parquet")
+no_names <- table_check("no column holds officer names (`first_name`, `middle_initial` or `last_name`)")
+
+test_that("the officer table has exactly the issued uids, every other uid, and no names", {
+  path <- "db/officer.parquet"
+  root <- fixture()
+  on.exit(unlink(root, recursive = TRUE))
+  checks <- run(root)$checks
+  of_table <- checks[checks$table == path, ]
+  expect_identical(of_table$check, c(
+    "`uid` is null or 16 lowercase hex characters", "every `uid` is in the officer lookup",
+    "unique key uid holds", "`uid` is never null",
+    "the `uid` values are the distinct non-null `uid` values of private/officer.parquet",
+    "every non-null `uid` of the other files under db/ is in db/officer.parquet",
+    "no column holds officer names (`first_name`, `middle_initial` or `last_name`)"
+  ))
+  # Checked: 3 rows, 3 issued uids, the 11 rows with a uid in the keyed and
+  # final assignment and contact tables (3, 2, 3 and 3), and 3 columns.
+  expect_equal(of_table$checked, c(3, 3, 3, 3, 3, 11, 3))
+  # An issued uid without a row, which no other file has.
+  expect_failures(setNames(list(function(frame) frame$head(2L)), path), issued_check)
+  # A uid that the lookup never issued, in place of an issued one or beside
+  # them all.
+  never <- table_check("every `uid` is in the officer lookup")
+  expect_failures(setNames(list(set_value("uid", 3L, id16(9))), path), c(issued_check, never))
+  beside <- function(frame) pl$concat(frame, set_value("uid", 1L, id16(9))(frame$head(1L)))
+  expect_failures(setNames(list(beside), path), c(issued_check, never))
+  # The first officer, who has shifts and contacts, missing.
+  expect_failures(setNames(list(function(frame) frame$tail(2L)), path), c(issued_check, in_officer_table))
+  # A row without a uid, and a uid twice.
+  expect_failures(setNames(list(set_value("uid", 3L, NA_character_)), path),
+                  c(table_check("`uid` is never null"), issued_check))
+  expect_failures(setNames(list(set_value("uid", 3L, id16(2))), path),
+                  c(table_check("unique key uid holds"), issued_check))
+  # A name column.
+  expect_failures(setNames(list(function(frame) frame$with_columns(pl$lit("ONE")$alias("last_name"))), path),
+                  no_names)
+  # A uid in the tied candidates that the officer table lacks.
+  tie <- list("db/tie.parquet" = function(frame) {
+    naive(pl$DataFrame(uid = id16(9), dt = at("2020-03-01 12:00:00"), aid = id24(1)), "dt")
+  })
+  tied_root <- fixture(tie)
+  on.exit(unlink(tied_root, recursive = TRUE), add = TRUE)
+  expect_true(in_officer_table %in% failures(run(tied_root)))
+  # Without `uid`, the checks of uid report the missing column.
+  missing <- fixture(setNames(list(function(frame) frame$drop("uid")), path))
+  on.exit(unlink(missing, recursive = TRUE), add = TRUE)
+  missing_uid <- "^db/officer\\.parquet: .*\\(column `uid` is missing\\)$"
+  expect_identical(sum(grepl(missing_uid, failures(run(missing)))), 4L)
+})
+
+test_that("the officer table facts count nulls and disagreements, from the lookup and the roster", {
+  # A roster that gives race and gender: the first officer's two rows agree,
+  # once with a lowercase name; the second's disagree in race; the third has
+  # none; the unresolved alias's row gives nothing.
+  roster <- list(name = "roster", key = "none", event = FALSE, lookup = TRUE, demographics = c("race", "gender"),
+                 order = c("last_name", "first_name", "middle_initial", "appointed", "yob"))
+  specs <- c(sources, list(roster))
+  rows <- pl$DataFrame(
+    first_name = c("a", "A", "B", "B", "C"), middle_initial = c(NA, NA, "X", "X", "Y"),
+    last_name = c("one", "ONE", "TWO", "TWO", "THREE"),
+    appointed = as.Date(c("2000-01-01", "2000-01-01", "2001-01-01", "2001-01-01", "2002-01-01")),
+    yob = c(1970L, 1970L, 1971L, 1971L, NA), race = c("WHITE", "WHITE", "BLACK", "HISPANIC", "ASIAN"),
+    gender = c("M", "M", "F", "F", "M")
+  )
+  described <- list("db/officer.parquet" = function(frame) {
+    frame$with_columns(pl$Series("race", c("WHITE", NA, NA)), pl$Series("gender", c("M", "F", NA)))
+  })
+  root <- fixture(described)
+  on.exit(unlink(root, recursive = TRUE))
+  write_at(rows, root, "db/stages/raw/roster.parquet")
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  facts <- stats::setNames(result$officer_table$count, result$officer_table$fact)
+  expect_equal(unname(facts[c(
+    "officers (rows of db/officer.parquet)", "officers without a `roster` row",
+    "`appointed`: null", "`appointed`: officers whose aliases hold two or more values",
+    "`yob`: null", "`yob`: officers with an alias without one",
+    "`race`: null", "`race`: officers whose `roster` rows hold two or more values",
+    "`race`: officers with a `roster` row without one", "`gender`: null",
+    "`gender`: officers whose `roster` rows hold two or more values"
+  )]), c(3, 1, 0, 0, 1, 1, 2, 1, 0, 1, 0))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = specs, root = root, removed = removed))
+  report <- readLines(out)
+  expect_true(all(c("## Officer table", "| officers without a `roster` row | 1 |", "| `race`: null | 2 |")
+                  %in% report))
+  # Counts only: no names, and no race of an officer.
+  expect_true(!any(grepl("ONE|TWO|THREE|WHITE|BLACK|HISPANIC", report)))
+  # The roster has no final table: its raw stage, with names, is a stage.
+  expect_true("db/stages/raw/roster.parquet" %in% result$facts$table)
+  expect_true(!"db/roster.parquet" %in% result$facts$table)
 })
 
 test_that("a repeated AID in the shift stage fails uniqueness and the row count", {

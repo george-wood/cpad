@@ -15,7 +15,10 @@
 #'   db/tie.parquet               tied candidates: the shifts that share the
 #'                                best rank for a tied event's officer and
 #'                                time (`aid$ties()`)
-#'   private/officer.parquet      officer UID table, with the sources of
+#'   db/officer.parquet           officer table: one row per issued UID,
+#'                                without names (`proc/officer_table.R`)
+#'   private/officer.parquet      officer lookup: one row per officer alias,
+#'                                with names, its UID, and the sources of
 #'                                each alias and officer
 #'   diagnostics.md               event match rates
 #'   validation.md                integrity checks and table facts
@@ -47,20 +50,22 @@
 #' stages that source goes through:
 #'   beat, complaint, complaint_allegation, complaint_force,
 #'   complaint_penalty, force_action, force_charge, force_discharge,
-#'   force_review, force_weapon,
-#'   roster                        (1 stage)   -> db/<name>.parquet
+#'   force_review, force_weapon
+#'                                 (1 stage)   -> db/<name>.parquet
 #'   award, force_status, military, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
-#' The exception is star, the badge roster source: its two stages stay under
-#' db/stages/, and the badge history at db/badge.parquet takes the place of
-#' its final table. The badge history also reads the keyed stages of the
-#' observed badge evidence (assignment and stop), and the UID join of a
-#' badge consumer (complaint_accused, force_status and warrant) reads the
-#' badge history.
+#' The exceptions are star, the badge roster source, and roster, the source
+#' of the officers' demographics. Star's two stages stay under db/stages/, and
+#' the badge history at db/badge.parquet takes the place of its final table.
+#' The badge history also reads the keyed stages of the observed badge
+#' evidence (assignment and stop), and the UID join of a badge consumer
+#' (complaint_accused, force_status and warrant) reads the badge history.
+#' Roster's raw stage, with names, stays under db/stages/, and the officer
+#' table at db/officer.parquet takes the place of its final table.
 #'
 #' Source stages are generated from `spec$sources()` with one template, and
 #' each source's importer is the module import/<name>.R. Input file targets
@@ -84,6 +89,7 @@ options(box.path = getwd())
 box::use(
   fs[dir_create],
   proc/officer,
+  proc/officer_table,
   proc/uid,
   proc/aid,
   proc/badge,
@@ -152,8 +158,10 @@ sink_officer <- function(paths, complete, clear, supplemental, uid_key, registry
 #   repeats_raw_<name>      iff spec$distinct
 #   removed_<name>          iff spec$distinct
 #   tally_<name>            iff spec$tally
-# once, from the badge roster source, badge_parquet (the badge history), and
-# once, from the event sources, tie_parquet (the tied candidates).
+# once, from the badge roster source, badge_parquet (the badge history),
+# once, from the event sources, tie_parquet (the tied candidates), and once,
+# from the officer lookup and the source of the demographics,
+# officer_table_parquet (the officer table).
 #
 # Target names are bare symbols; tar_target_raw + substitute preserves the
 # symbols in each command so {targets} can see the edges via codetools.
@@ -214,6 +222,22 @@ officer_target <- tar_target_raw(
     list(PATHS = call_of("c", targets_of(spec$lookup_sources(specs), "raw")),
          COMPLETE = spec$complete_sources(specs),
          OUT = spec$officer_path(), KEY = spec$officer_order())
+  )
+)
+
+# The officer table, one row per issued UID of the officer lookup, with the
+# `demographics` columns of the raw stage of the source that declares them
+# (roster). It holds no names and takes the place of that source's final
+# table.
+demographics_spec <- spec$demographics_source(specs)
+officer_table_target <- tar_target_raw(
+  "officer_table_parquet",
+  substitute(
+    sink_lf(officer_table$build(officer_parquet, DEMOGRAPHICS), OUT, KEY),
+    list(DEMOGRAPHICS = if (!is.null(demographics_spec)) {
+      substitute(list(path = IN, columns = COLUMNS),
+                 list(IN = target_sym("raw", demographics_spec), COLUMNS = demographics_spec$demographics))
+    }, OUT = spec$officer_table_path(), KEY = spec$officer_table_order())
   )
 )
 
@@ -438,7 +462,7 @@ diagnostics_target <- tar_target_raw(
 # reads the files of `spec$files()`; the block lists their targets, so the
 # checks rerun when one of them changes.
 file_target <- function(f) {
-  if (f$stage %in% c("badge", "tie", "officer")) as.symbol(paste0(f$stage, "_parquet"))
+  if (f$stage %in% c("badge", "tie", "officer_table", "officer")) as.symbol(paste0(f$stage, "_parquet"))
   else as.symbol(paste0(f$stage, "_", f$table))
 }
 output_files <- spec$files(specs)
@@ -483,7 +507,7 @@ c(
   input_targets,
   stage_targets,
   officer_inputs,
-  list(officer_target),
+  list(officer_target, officer_table_target),
   badge_targets,
   repeats_targets,
   tally_targets,

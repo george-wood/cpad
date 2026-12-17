@@ -7,8 +7,9 @@
 #' stage outputs lives on disk, the row order of each output file, each
 #' source's identifier and unique key, the columns that refer to another
 #' source's rows, the release rule of a source released more than once, the
-#' sources that feed the badge history or take the star + date fallback, and
-#' the table of tied shift candidates.
+#' sources that feed the badge history or take the star + date fallback, the
+#' source of the officers' demographics, the table of tied shift candidates
+#' and the officer table.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -100,6 +101,14 @@ box::use(
 #'            the rule returns one officer, on which that officer is the
 #'            name-key `uid`. `validation.md` fails the build below it. A
 #'            source cannot be both badge evidence and a badge consumer.
+#'   demographics character, optional, only with `lookup`. Columns of the
+#'            source's raw stage that the officer table at
+#'            `officer_table_path()` takes for each `uid`, from the rows whose
+#'            alias has the `uid` in the officer lookup
+#'            (`proc/officer_table.R`). They cannot be `uid` or a column of
+#'            `officer$key()`, so the table holds no names. The officer table
+#'            stands in for the source's final table, so its stages are
+#'            written under db/stages/. At most one source declares it.
 #'   releases list, optional, only with an `id`, a UID join and `distinct`.
 #'            The source has a row per record and release, its release in the
 #'            column `column`, and the keyed stage applies the release rule of
@@ -275,7 +284,11 @@ sources <- function() {
          references = c(force = "force_id")),
     list(name = "military", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = "uid", stages = list(raw = officer_name)),
+    # The roster lists each officer with names, race and gender. Its race and
+    # gender give those of the officer table, which replaces its final table,
+    # so its rows with names stay in its raw stage.
     list(name = "roster", key = "none", event = FALSE, personnel = TRUE, lookup = TRUE,
+         demographics = c("race", "gender"),
          order = c("last_name", "first_name", "middle_initial", "appointed", "yob")),
     # Star holds the released star intervals of three roster files, one row
     # per interval. Its aliases repeat roster's, so they stay out of the
@@ -306,7 +319,7 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "releases", "tally", "references")
+            "badge_consumer", "demographics", "releases", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -319,7 +332,9 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' values, or such a list without `partition`, and when a reference does not
 #' name another source's unique key or identifier. Stops when a source is both badge
 #' evidence and a badge consumer, when a badge field is malformed, or when
-#' badge evidence or consumers lack exactly one roster.
+#' badge evidence or consumers lack exactly one roster. Stops when a source
+#' declares `demographics` without `lookup`, or naming `uid`, a column of
+#' `officer$key()` or a column twice, and when two sources declare it.
 #' @export
 check_sources <- function(sources) {
   fail <- function(name, ...) {
@@ -340,6 +355,7 @@ check_sources <- function(sources) {
                    vary = character(), keyed_vary = character())
   rosters <- character()
   badged <- FALSE
+  described <- character()
   for (i in seq_along(sources)) {
     s <- sources[[i]]
     if (!text(s$name) || length(s$name) != 1L) {
@@ -433,6 +449,17 @@ check_sources <- function(sources) {
         fail(s$name, "is a badge consumer whose `floor` is not a share in (0, 1].")
       }
     }
+    if (!is.null(s$demographics)) {
+      if (!text(s$demographics) || anyDuplicated(s$demographics) ||
+            any(s$demographics %in% c("uid", officer$key()))) {
+        fail(s$name, "declares `demographics`, which must name distinct columns other than `uid` and ",
+             "the officer key, so that the officer table holds no names.")
+      }
+      if (is.null(s$lookup) || isFALSE(s$lookup)) {
+        fail(s$name, "declares `demographics` without `lookup`, so its aliases are not in the officer lookup.")
+      }
+      described <- c(described, s$name)
+    }
     for (field in names(defaults)) {
       if (is.null(s[[field]])) s[[field]] <- defaults[[field]]
     }
@@ -442,6 +469,10 @@ check_sources <- function(sources) {
   if (badged && length(rosters) != 1L) {
     stop(sprintf("proc/spec.R: badge evidence and consumers need exactly one badge roster source, not %d.",
                  length(rosters)), call. = FALSE)
+  }
+  if (length(described) > 1L) {
+    stop(sprintf("proc/spec.R: at most one source declares `demographics`, not %d.", length(described)),
+         call. = FALSE)
   }
   declared <- vapply(sources, function(s) s$name, character(1))
   for (s in sources) {
@@ -545,6 +576,18 @@ badge_unique <- function() c("star", "dt_start", "uid", "badge_source", "dt_end"
 #' @export
 badge_roster <- function(s) identical(s$badge_evidence$kind, "roster")
 
+#' The source whose raw stage gives the officer table its `demographics`
+#' columns, or NULL without one.
+#' @export
+demographics_source <- function(specs = sources()) {
+  Find(function(s) !is.null(s$demographics), specs)
+}
+
+# Whether another table stands in for a source's final table: the badge
+# history for the badge roster source and the officer table for the source of
+# the demographics. Such a source writes all its stages under db/stages/.
+stood_in <- function(s) badge_roster(s) || !is.null(s$demographics)
+
 #' Path of the tied candidates: for each officer-time pair of the event
 #' sources whose best-ranked shifts are two or more distinct AIDs, one row per
 #' candidate AID (`aid$ties()`).
@@ -559,7 +602,22 @@ tie_order <- function() c("uid", "dt", "aid")
 #' @export
 tie_unique <- function() c("uid", "dt", "aid")
 
-#' Path of the officer lookup, one row per officer alias. It is private.
+#' Path of the officer table, one row per issued officer `uid`, without
+#' names, which `proc/officer_table.R` builds from the officer lookup and the
+#' source of the demographics. Every `uid` under db/ is in it.
+#' @export
+officer_table_path <- function() "db/officer.parquet"
+
+#' Leading sort key of the officer table.
+#' @export
+officer_table_order <- function() "uid"
+
+#' Unique key of the officer table.
+#' @export
+officer_table_unique <- function() "uid"
+
+#' Path of the officer lookup, one row per officer alias, with names. It is
+#' private.
 #' @export
 officer_path <- function() "private/officer.parquet"
 
@@ -595,7 +653,8 @@ stages <- function(s) {
 #' Output path of a source at one of its `stages()`. Its last stage writes
 #' its final table at `final_path()`, so the canonical output is at the same
 #' flat path however many stages the source has. The badge roster source has
-#' no final table: the badge history stands in for it. Every other stage
+#' no final table: the badge history stands in for it. Nor has the source of
+#' the demographics, for which the officer table stands in. Every other stage
 #' writes db/stages/<stage>/<name>.parquet.
 #' @export
 stage_path <- function(s, stage) {
@@ -603,7 +662,7 @@ stage_path <- function(s, stage) {
   if (length(stage) != 1L || !stage %in% written) {
     stop("unknown stage of source ", s$name, ": ", paste(stage, collapse = ", "))
   }
-  if (identical(stage, written[[length(written)]]) && !badge_roster(s)) final_path(s$name)
+  if (identical(stage, written[[length(written)]]) && !stood_in(s)) final_path(s$name)
   else paste0("db/stages/", stage, "/", s$name, ".parquet")
 }
 
@@ -617,7 +676,7 @@ sort_key <- function(s, stage) {
 
 #' Whether a source's unique key holds only among the rows with a non-null
 #' `uid`: a key that contains `uid`. The keys of the badge history, the tied
-#' candidates and the officer lookup hold on every row.
+#' candidates, the officer table and the officer lookup hold on every row.
 #' @export
 resolved_key <- function(key) "uid" %in% key
 
@@ -633,17 +692,20 @@ unique_key <- function(s, stage) {
 
 #' One entry per output file: each of the `stages()` of each source, in the
 #' order of `specs`, then the badge history when a source is the badge roster,
-#' the tied candidates when a source is an event source, and the officer
-#' lookup. Each entry has
+#' the tied candidates when a source is an event source, the officer table
+#' and the officer lookup. Each entry has
 #'   path     the file, relative to the project root.
-#'   table    the source's name, or "badge", "tie" or "officer".
-#'   stage    the source's stage, or "badge", "tie" or "officer".
+#'   table    the source's name, or "badge", "tie", "officer_table" (the
+#'            officer table, db/officer.parquet) or "officer" (the officer
+#'            lookup, private/officer.parquet).
+#'   stage    the source's stage, or "badge", "tie", "officer_table" or
+#'            "officer".
 #'   id       the source's `id`, or NULL. A shift stage has none.
 #'   unique   the unique key (`unique_key()`), or NULL.
 #'   resolved whether the unique key holds only among the rows with a
 #'            non-null `uid`: a source's key with `uid` (`resolved_key()`).
-#'            The keys of the badge history, the tied candidates and the
-#'            officer lookup hold on every row.
+#'            The keys of the badge history, the tied candidates, the
+#'            officer table and the officer lookup hold on every row.
 #'   order    the leading sort key (`sort_key()`).
 #' `proc/integrity.R` checks these files, `_targets.R` lists their targets,
 #' and `tests/verify-builds.py` compares them.
@@ -668,7 +730,9 @@ files <- function(specs = sources()) {
     if (length(event_sources(specs))) {
       list(entry(tie_path(), "tie", "tie", NULL, tie_unique(), tie_order()))
     },
-    list(entry(officer_path(), "officer", "officer", NULL, officer_unique(), officer_order()))
+    list(entry(officer_table_path(), "officer_table", "officer_table", NULL, officer_table_unique(),
+               officer_table_order()),
+         entry(officer_path(), "officer", "officer", NULL, officer_unique(), officer_order()))
   )
 }
 

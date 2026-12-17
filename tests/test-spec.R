@@ -101,6 +101,7 @@ test_that("the defaults are filled once and the selectors read them", {
   expect_identical(spec$accused_source()$name, "complaint_accused")
   expect_null(spec$accused_source(filled))
   expect_identical(spec$officer_path(), "private/officer.parquet")
+  expect_identical(spec$officer_table_path(), "db/officer.parquet")
   expect_identical(spec$registry_path(), "private/officer-uid-registry.csv")
 })
 
@@ -116,9 +117,11 @@ test_that("a source's last stage writes its final table and its other stages db/
   # An event stage before a shift stage is not the last stage.
   both <- spec$check_sources(list(modifyList(joined, list(shift = TRUE))))[[1L]]
   expect_identical(path(both)[3:4], c("db/stages/event/joined.parquet", "db/joined.parquet"))
-  # The badge history stands in for the badge roster's final table.
+  # The badge history stands in for the badge roster's final table, and the
+  # officer table for roster's.
   expect_identical(path(spec$get("star")),
                    c("db/stages/raw/star.parquet", "db/stages/keyed/star.parquet"))
+  expect_identical(path(spec$get("roster")), "db/stages/raw/roster.parquet")
   expect_error(spec$stage_path(filled[[1L]], "keyed"), "unknown stage of source plain: keyed",
                fixed = TRUE)
 })

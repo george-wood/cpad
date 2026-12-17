@@ -1,7 +1,7 @@
 options(box.path = normalizePath(if (file.exists("proc/badge.R")) "." else ".."))
 box::use(
-  polars[as_polars_df, as_polars_series, pl], proc/badge, proc/integrity, proc/repeats, proc/spec,
-  proc/uid,
+  polars[as_polars_df, as_polars_series, pl], proc/badge, proc/integrity, proc/officer_table, proc/repeats,
+  proc/spec, proc/uid,
   testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
 )
 
@@ -327,10 +327,12 @@ alias <- function(i) {
   frame[i, , drop = FALSE]
 }
 
-# The database of `check_sources`, built with `uid$join` and `badge$build`.
+# The database of `check_sources`, built with `uid$join`, `badge$build` and
+# `officer_table$build`.
 badge_db <- function() {
   root <- tempfile("cpad-badge-db-")
   officer <- write_at(officers(), root, "private/officer.parquet")
+  write_at(officer_table$build(officer)$collect(), root, spec$officer_table_path())
   star_spec <- check_sources[[3L]]
   seen_spec <- check_sources[[2L]]
   consumer_spec <- check_sources[[1L]]

@@ -46,6 +46,12 @@
 #' Their checks and the officers by supporting sources are in
 #' `check_officer_sources()`.
 #'
+#' The officer table (`spec$officer_table_path()`) has a row for exactly the
+#' issued UIDs of the officer lookup, every non-null `uid` of the other files
+#' under db/ is one of its rows, and it has no column with officer names, in
+#' `check_officer_table()`. Its facts count its nulls and the officers whose
+#' aliases or demographics rows disagree (`proc/officer_table.R`).
+#'
 #' The badge history (`spec$badge_path()`) is checked when a source declares
 #' badge evidence or a badge consumer: its values, its unique key, its
 #' `overlap` flag and its rows against the keyed stages it is built from, in
@@ -63,6 +69,7 @@ box::use(
   polars[as_polars_series, pl],
   proc/aid[eligible_shifts, match_statuses, matched_statuses, window_us],
   proc/badge,
+  proc/officer_table,
   proc/repeats,
   proc/spec,
   proc/uid
@@ -566,6 +573,97 @@ check_officer_sources <- function(path, root, sources, labels) {
   list(checks = data.frame(table = path, check = checks, checked = n$rows,
                            failed = c(n$any, n$sources, n$uid_sources, n$union)),
        facts = facts)
+}
+
+# The officer table of `entry`: a `uid` on every row, its `uid` values the
+# issued UIDs of the officer lookup at `lookup`, every non-null `uid` of the
+# other files of `files` among them, and no column with officer names. The
+# generic checks of `check_table()` cover the format of `uid`, its link to the
+# lookup and the unique key. The facts count the nulls of each column, the
+# officers whose aliases in the lookup, or whose rows in the raw stage of the
+# source of the demographics, hold two or more values or a row without one,
+# and the officers without such a row.
+check_officer_table <- function(entry, ctx, lookup, files, sources) {
+  path <- entry$path
+  root <- ctx$root
+  generic <- check_table(entry, ctx)
+  frame <- pl$scan_parquet(file.path(root, path))
+  columns <- names(frame$collect_schema())
+  named <- officer_table$name_columns()
+  checks <- c(
+    "`uid` is never null",
+    sprintf("the `uid` values are the distinct non-null `uid` values of %s", lookup),
+    sprintf("every non-null `uid` of the other files under db/ is in %s", path)
+  )
+  held <- sprintf("no column holds officer names (%s)", and_list(sprintf("`%s`", named), "or"))
+  out <- missing_checks(path, checks, "uid", columns)
+  if (is.null(out)) {
+    n <- collect_list(frame$select(pl$len()$alias("rows"), pl$col("uid")$is_null()$sum()$alias("null")))
+    listed <- frame$select("uid")$drop_nulls()$unique()
+    unlisted <- count_rows(ctx$officer_uids$join(listed, on = "uid", how = "anti"))
+    unissued <- count_rows(listed$join(ctx$officer_uids, on = "uid", how = "anti"))
+    others <- Filter(function(f) !f$stage %in% c("officer_table", "officer"), files)
+    scans <- lapply(others, function(f) pl$scan_parquet(file.path(root, f$path)))
+    scans <- Filter(function(scan) "uid" %in% names(scan$collect_schema()), scans)
+    linked <- list(rows = 0, orphans = 0)
+    if (length(scans)) {
+      uids <- pl$concat(!!!lapply(scans, function(scan) scan$select("uid")), how = "vertical")$drop_nulls()
+      linked <- collect_list(
+        uids$join(listed$with_columns(pl$lit(TRUE)$alias(".listed")), on = "uid", how = "left")$
+          select(pl$len()$alias("rows"), pl$col(".listed")$is_null()$sum()$alias("orphans"))
+      )
+    }
+    issued <- count_rows(ctx$officer_uids)
+    out <- checks_of(path, checks, c(n$rows, issued, linked$rows), c(n$null, unlisted + unissued, linked$orphans))
+  }
+  out <- rbind(out, checks_of(path, held, length(columns), length(intersect(named, columns))))
+
+  # Facts, from the officer lookup and the source of the demographics as
+  # `officer_table$values()` reads them.
+  source <- spec$demographics_source(sources)
+  demographics <- if (!is.null(source)) {
+    list(path = file.path(root, spec$stage_path(source, "raw")), columns = source$demographics)
+  }
+  derived <- c(officer_table$lookup_columns(), demographics$columns)
+  values <- officer_table$values(file.path(root, lookup), demographics)
+  counted <- collect_list(values$select(
+    !!!if (!is.null(source)) list(pl$col(".rows")$is_null()$sum()$alias("unlisted")),
+    !!!unlist(lapply(derived, function(column) list(
+      pl$col(paste0(".n_", column))$gt(1L)$fill_null(FALSE)$sum()$alias(paste0("several_", column)),
+      pl$col(paste0(".null_", column))$fill_null(FALSE)$sum()$alias(paste0("blank_", column))
+    )), recursive = FALSE)
+  ))
+  present <- intersect(derived, columns)
+  nulls <- if (length(present)) {
+    collect_list(frame$select(!!!lapply(present, function(column) pl$col(column)$is_null()$sum()$alias(column))))
+  } else {
+    list()
+  }
+  null_count <- function(column) if (column %in% present) nulls[[column]] else NA_real_
+  rows_of <- function(column) {
+    if (column %in% officer_table$lookup_columns()) c("aliases hold", "an alias") else {
+      c(sprintf("`%s` rows hold", source$name), sprintf("a `%s` row", source$name))
+    }
+  }
+  facts <- data.frame(
+    fact = c(
+      sprintf("officers (rows of %s)", path),
+      if (!is.null(source)) sprintf("officers without a `%s` row", source$name),
+      unlist(lapply(derived, function(column) {
+        c(sprintf("`%s`: null", column),
+          sprintf("`%s`: officers whose %s two or more values", column, rows_of(column)[[1L]]),
+          sprintf("`%s`: officers with %s without one", column, rows_of(column)[[2L]]))
+      }))
+    ),
+    count = c(
+      count_rows(frame),
+      if (!is.null(source)) counted$unlisted,
+      unlist(lapply(derived, function(column) {
+        c(null_count(column), counted[[paste0("several_", column)]], counted[[paste0("blank_", column)]])
+      }))
+    )
+  )
+  list(checks = rbind(generic$checks, out), facts = generic$facts, officer_table = facts)
 }
 
 # Row counts must agree across the stages of a source that keep its rows.
@@ -1076,8 +1174,9 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' declared `tally`, the named counts of its importer's `tally()`. Returns the
 #' `checks` (one row per check, with the rows checked and the violations, NA
 #' for a missing column), the `facts` of each table, the counts of `officers`
-#' by supporting sources, the `badge` facts, the facts of the sources that
-#' declare `releases` and the `tallies` of the sources that declare `tally`.
+#' by supporting sources, the counts of the `officer_table`, the `badge`
+#' facts, the facts of the sources that declare `releases` and the `tallies`
+#' of the sources that declare `tally`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1178,13 +1277,17 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       badge_facts <- rbind(badge_facts, consumer$facts)
     }
   }
+  table <- check_officer_table(of_table("officer_table")[[1L]], ctx, officer$path, files, sources)
+  checks[[length(checks) + 1L]] <- table$checks
+  facts[[length(facts) + 1L]] <- table$facts
   lookup <- check_table(officer, ctx)
   checks[[length(checks) + 1L]] <- lookup$checks
   facts[[length(facts) + 1L]] <- lookup$facts
   supported <- check_officer_sources(officer$path, root, sources, spec$officer_labels())
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
-       officers = supported$facts, badge = badge_facts, releases = release_facts, tallies = tally_facts)
+       officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
+       releases = release_facts, tallies = tally_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1267,6 +1370,21 @@ report <- function(result) {
       "| fact | count |",
       "|---|---:|",
       sprintf("| %s | %s |", result$officers$fact, number(result$officers$count))
+    ),
+    if (!is.null(result$officer_table)) c(
+      "",
+      "## Officer table",
+      "",
+      "The officer table has one row per issued `uid` of the officer lookup and no names. `appointed`",
+      "and `yob` come from the aliases of the `uid` in the lookup, and the columns that a source",
+      "declares as `demographics` in `proc/spec.R` from the rows of its raw stage whose alias has the",
+      "`uid` in the lookup (`proc/officer_table.R`). Each column keeps the value on which the rows",
+      "with a value agree, and is null where they hold two or more values or none. An alias or row",
+      "without a value leaves the others' value standing.",
+      "",
+      "| fact | count |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$officer_table$fact, number(result$officer_table$count))
     ),
     if (!is.null(result$releases)) c(
       "",

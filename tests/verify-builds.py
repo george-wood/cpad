@@ -45,8 +45,8 @@ class SpecError(Exception):
 
 class FileSpec(NamedTuple):
     path: str        # relative to the build root
-    source: str      # source name, "badge", "tie" or "officer"
-    stage: str       # raw, keyed, event, shift, badge, tie or officer
+    source: str      # source name, "badge", "tie", "officer_table" or "officer"
+    stage: str       # raw, keyed, event, shift, badge, tie, officer_table or officer
     id: tuple        # identifier column, if declared for this stage
     unique: tuple    # unique key, if declared for this stage
     order: tuple     # leading sort key of this file
@@ -59,8 +59,9 @@ class Spec(NamedTuple):
 
     def final(self, source):
         """The source's last stage: db/<name>.parquet, except for the badge
-        roster source, whose stages stay under db/stages/, and the badge
-        history."""
+        roster source and the source of the demographics (roster), whose
+        stages stay under db/stages/, and the badge history, the tied
+        candidates and the officer table."""
         return [f.path for f in self.files.values() if f.source == source][-1]
 
     def stage(self, source, stage):
@@ -71,9 +72,10 @@ class Spec(NamedTuple):
 
 
 # One tab-separated line per output file of `spec$files()`, as
-# proc/integrity.R checks them: path, table (the source, or "badge", "tie" or
-# "officer"), stage, identifier, unique key, sort key and whether the key
-# holds among the rows with a uid.
+# proc/integrity.R checks them: path, table (the source, or "badge", "tie",
+# "officer_table" for db/officer.parquet or "officer" for the officer lookup),
+# stage, identifier, unique key, sort key and whether the key holds among the
+# rows with a uid.
 spec_r = r"""
 options(box.path = getwd())
 box::use(proc/spec)
@@ -886,7 +888,8 @@ def diff_main(argv, builds=False):
         parser.add_argument("old", type=Path, metavar="OLD", help="build root before the change")
         parser.add_argument("new", type=Path, metavar="NEW", help="build root after the change")
         parser.add_argument("--allow", action="append", default=[], metavar="NAME[,NAME...]",
-                            help="tables (a source name, which covers its stages, or 'officer') or "
+                            help="tables (a source name, which covers its stages, 'officer_table' "
+                                 "for db/officer.parquet or 'officer' for the officer lookup) or "
                                  "files (a path such as db/stages/raw/stop.parquet) whose content "
                                  "may differ; every other file must have identical content "
                                  "(repeatable)")
@@ -896,7 +899,8 @@ def diff_main(argv, builds=False):
         parser.add_argument("--rename", action="append", default=[], type=parse_rename,
                             metavar="[TABLE:]OLD=NEW",
                             help="compare OLD's column OLD as NEW's column NEW, in TABLE (a "
-                                 "source name or 'officer') or in every table (repeatable)")
+                                 "source name, 'officer_table' or 'officer') or in every table "
+                                 "(repeatable)")
     parser.add_argument("--memory-limit", default="8GB",
                         help="DuckDB memory limit (default: %(default)s)")
     parser.add_argument("--threads", type=int, default=4, help="DuckDB threads (default: %(default)s)")
