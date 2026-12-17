@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 329 checks pass.
+All 336 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -333,6 +333,13 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/force_status.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 217,373 | 0 |
 | db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 311,313 | 0 |
 | db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,990 | 0 |
+| db/officer.parquet | `uid` is null or 16 lowercase hex characters | 35,951 | 0 |
+| db/officer.parquet | every `uid` is in the officer lookup | 35,951 | 0 |
+| db/officer.parquet | unique key uid holds | 35,951 | 0 |
+| db/officer.parquet | `uid` is never null | 35,951 | 0 |
+| db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,730,491 | 0 |
+| db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
 | private/officer.parquet | `uid_reason` is never null | 78,048 | 0 |
@@ -389,7 +396,7 @@ the copies agree and is `officer_aliases` where they differ.
 | db/force_weapon.parquet | 58,329 | — | — | — | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
-| db/roster.parquet | 39,518 | — | — | — | 0 | — | — |
+| db/stages/raw/roster.parquet | 39,518 | — | — | — | 0 | — | — |
 | db/stages/raw/star.parquet | 148,872 | — | — | — | 2 | — | — |
 | db/stages/keyed/star.parquet | 148,872 | — | 19 | — | 2 | — | — |
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
@@ -399,6 +406,7 @@ the copies agree and is `officer_aliases` where they differ.
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
 | db/tie.parquet | 13,915 | — | 0 | 0 | 0 | — | — |
 | db/badge.parquet | 83,296 | — | 17 | — | 0 | — | — |
+| db/officer.parquet | 35,951 | — | 0 | — | 0 | — | — |
 | private/officer.parquet | 78,048 | — | 651 | — | 0 | — | — |
 
 ## Officer sources
@@ -428,6 +436,32 @@ distinct `uid` values, and their supporting sources are the sources in `uid_sour
 | aliases in no source, labelled `clear` | 16 |
 | aliases in no source, labelled `derived` | 29,148 |
 | aliases in no source, labelled `registry` | 0 |
+
+## Officer table
+
+The officer table has one row per issued `uid` of the officer lookup and no names. `appointed`
+and `yob` come from the aliases of the `uid` in the lookup, and the columns that a source
+declares as `demographics` in `proc/spec.R` from the rows of its raw stage whose alias has the
+`uid` in the lookup (`proc/officer_table.R`). Each column keeps the value on which the rows
+with a value agree, and is null where they hold two or more values or none. An alias or row
+without a value leaves the others' value standing.
+
+| fact | count |
+|---|---:|
+| officers (rows of db/officer.parquet) | 35,951 |
+| officers without a `roster` row | 1,010 |
+| `appointed`: null | 48 |
+| `appointed`: officers whose aliases hold two or more values | 48 |
+| `appointed`: officers with an alias without one | 0 |
+| `yob`: null | 7 |
+| `yob`: officers whose aliases hold two or more values | 7 |
+| `yob`: officers with an alias without one | 12,008 |
+| `race`: null | 4,876 |
+| `race`: officers whose `roster` rows hold two or more values | 3,866 |
+| `race`: officers with a `roster` row without one | 0 |
+| `gender`: null | 1,013 |
+| `gender`: officers whose `roster` rows hold two or more values | 3 |
+| `gender`: officers with a `roster` row without one | 0 |
 
 ## Releases
 
