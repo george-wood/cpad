@@ -81,9 +81,15 @@ test_that("a source of changes declares four distinct columns and a UID join", {
   # It may select the rows that are changes.
   scoped <- c(rule, list(where = list(release = "new", kind = c("a", "b"))))
   expect_identical(spec$check_sources(list(c(joined, list(changes = scoped))))[[1L]]$changes, scoped)
+  # With `where`, it may close the open windows of the other rows, or say it
+  # does not.
+  for (close in c(TRUE, FALSE)) {
+    closing <- c(scoped, list(close = close))
+    expect_identical(spec$check_sources(list(c(joined, list(changes = closing))))[[1L]]$changes, closing)
+  }
   malformed <- paste("source `joined` declares `changes`, which must be a list of four distinct columns:",
                      "`date`, `end`, `from` and `to`, and optionally `where`, a list of values named by distinct",
-                     "columns.")
+                     "columns, and with it `close`, TRUE or FALSE.")
   for (bad in list(rule[-2L], c(rule, list(extra = "x")), unlist(rule), modifyList(rule, list(end = "dt_start")),
                    modifyList(rule, list(from = c("a", "b"))), modifyList(rule, list(to = "")),
                    stats::setNames(rule, c("date", "stop", "from", "to")),
@@ -91,7 +97,9 @@ test_that("a source of changes declares four distinct columns and a UID join", {
                    c(rule, list(where = list())), c(rule, list(where = list("new"))),
                    c(rule, list(where = list(release = character()))), c(rule, list(where = list(release = NA))),
                    c(rule, list(where = list(release = "a", release = "b"))),
-                   c(rule, list(where = list(release = "a"), where = list(release = "b"))))) {
+                   c(rule, list(where = list(release = "a"), where = list(release = "b"))),
+                   c(rule, list(close = TRUE)), c(scoped, list(close = NA)), c(scoped, list(close = "yes")),
+                   c(scoped, list(close = c(TRUE, TRUE))), c(scoped, list(close = TRUE, close = TRUE)))) {
     expect_error(spec$check_sources(list(c(joined, list(changes = bad)))), malformed, fixed = TRUE)
   }
   expect_error(spec$check_sources(list(modifyList(changing, list(key = "none")))),
@@ -121,7 +129,7 @@ test_that("a source of intervals declares three distinct columns, its as-of date
                    modifyList(rule, list(as_of = as.Date("2016-10-12"))),
                    stats::setNames(rule, c("start", "stop", "value", "as_of")),
                    c(rule, list(day_before = TRUE)), c(rule, list(where = "old")),
-                   c(rule, list(where = list(release = ""))))) {
+                   c(rule, list(where = list(release = ""))), c(scoped, list(close = TRUE)))) {
     expect_error(spec$check_sources(list(c(joined, list(intervals = bad)))), malformed, fixed = TRUE)
   }
   expect_error(spec$check_sources(list(modifyList(spanning, list(key = "none")))),

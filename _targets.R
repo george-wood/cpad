@@ -46,7 +46,9 @@
 #' counts of their importers' `tally()`. A source declared with `changes`
 #' (rank, and unit's p584936 rows) has its keyed stage end each change's
 #' window the day before the next later change of its `uid`
-#' (`proc/changes.R`).
+#' (`proc/changes.R`). With `close` (unit), it also ends each open window of
+#' the other rows, here p052262's, the day before the first change of its
+#' `uid`.
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -305,6 +307,7 @@ stage_rows <- function(s, stage) {
         rows <- substitute(changes$windows(ROWS, DATE, END),
                            list(ROWS = rows, DATE = s$changes$date, END = s$changes$end))
         if (!is.null(s$changes$where)) rows$where <- s$changes$where
+        if (isTRUE(s$changes$close)) rows$close <- TRUE
       }
       if (s$shift) substitute(aid$assign(ROWS), list(ROWS = rows)) else rows
     },

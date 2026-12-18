@@ -84,6 +84,52 @@ test_that("with where only the rows it selects are changes, and the other rows k
                "The windows need the column `release`.", fixed = TRUE)
 })
 
+# Made-up released windows of `old` and changes of `new`: the first officer
+# has a closed window, an open one and one without a start before its two
+# changes, the second two open windows before its change, the third an open
+# window and no change, and two rows have no uid.
+closable <- function() {
+  pl$DataFrame(
+    release = c("old", "old", "old", "new", "new", "old", "old", "new", "old", "old", "new"),
+    dt_start = as.Date(c("2001-01-01", "2003-01-01", NA, "2012-01-01", "2010-01-01", "2002-01-01", "2004-01-01",
+                         "2011-01-01", "2004-01-01", "2002-01-01", "2011-01-01")),
+    dt_end = as.Date(c("2002-12-31", NA, NA, NA, NA, NA, NA, NA, NA, NA, NA)),
+    uid = c("u1", "u1", "u1", "u1", "u1", "u2", "u2", "u2", "u3", NA, NA),
+    row = 1:11
+  )$lazy()
+}
+
+test_that("with close the first change of a uid ends its other open windows the day before", {
+  where <- list(release = "new")
+  windowed <- changes$windows(closable(), "dt_start", "dt_end", where = where, close = TRUE)
+  expect_identical(names(windowed$collect_schema()), names(closable()$collect_schema()))
+  out <- as.data.frame(windowed$sort("row")$collect())
+  # The open windows with a start of the first two officers end the day
+  # before their first change, both of the second officer's on one day; the
+  # closed window keeps its end, and the window without a start, the officer
+  # without a change and the rows without a uid stay open.
+  expect_equal(out$dt_end, as.Date(c("2002-12-31", "2009-12-31", NA, NA, "2011-12-31", "2010-12-31", "2010-12-31",
+                                     NA, NA, NA, NA)))
+  kept_columns <- c("release", "dt_start", "uid")
+  expect_identical(out[kept_columns], as.data.frame(closable()$collect())[kept_columns])
+  # Without close, the open windows stay open.
+  kept <- as.data.frame(changes$windows(closable(), "dt_start", "dt_end", where = where)$sort("row")$collect())
+  expect_equal(kept$dt_end, as.Date(c("2002-12-31", NA, NA, NA, "2011-12-31", NA, NA, NA, NA, NA, NA)))
+  # A window that starts the day before the first change closes on its start.
+  daily <- pl$DataFrame(release = c("old", "new"), dt_start = as.Date(c("2001-01-01", "2001-01-02")),
+                        dt_end = as.Date(c(NA, NA)), uid = "u1")$lazy()
+  closed <- changes$windows(daily, "dt_start", "dt_end", where = where, close = TRUE)
+  expect_equal(as.data.frame(closed$sort("dt_start")$collect())$dt_end, as.Date(c("2001-01-01", NA)))
+  # A window that would close before its start stops the build, and close
+  # needs where.
+  late <- closable()$with_columns(pl$when(pl$col("row")$eq(7L))$then(pl$lit(as.Date("2011-01-01")))$
+                                    otherwise(pl$col("dt_start"))$alias("dt_start"))
+  expect_error(changes$windows(late, "dt_start", "dt_end", where = where, close = TRUE),
+               "1 of the open windows would close before their `dt_start`.", fixed = TRUE)
+  expect_error(changes$windows(closable()$drop("dt_end"), "dt_start", "dt_end", close = TRUE),
+               "Only the windows of rows that `where` leaves out can close.", fixed = TRUE)
+})
+
 # A made-up export of the TITLE sheet, with its header.
 title_csv <- function(dates, file) {
   header <- "FIRST_NME,MIDDLE_INITIAL,LAST_NME,RACE,SEX,STAR,TITLE_FROM,TITLE_TO,EFFECTIVE_DATE"

@@ -124,12 +124,13 @@ test_that("the unit history joins each release on its key, outside the officer l
   expect_identical(s$distinct, FALSE)
   expect_identical(s$tally, TRUE)
   expect_null(s$badge_consumer)
-  # The windows of p052262 are kept as released, and those of p584936 end
-  # the day before the officer's next change.
+  # The windows of p052262 are kept as released, except the open ones, which
+  # the officer's first p584936 change closes, and those of p584936 end the
+  # day before the officer's next change.
   expect_identical(s$intervals, list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12",
                                      where = list(release = "p052262")))
   expect_identical(s$changes, list(date = "dt_start", end = "dt_end", from = "unit_from", to = "unit",
-                                   where = list(release = "p584936")))
+                                   where = list(release = "p584936"), close = TRUE))
   expect_identical(as.character(unit$bounds$after), s$intervals$as_of)
   expect_identical(s$unique, c("uid", "dt_start", "dt_end", "unit"))
   expect_identical(spec$stages(s), c("raw", "keyed"))
@@ -139,4 +140,15 @@ test_that("the unit history joins each release on its key, outside the officer l
   expect_identical(spec$sort_key(s, "raw"), c("last_name", "first_name", "appointed", "yob", "dt_start"))
   expect_identical(spec$unique_key(s, "raw"), NULL)
   expect_false("unit" %in% vapply(spec$lookup_sources(), function(x) x$name, character(1)))
+  # In the pipeline, the keyed stage derives the p584936 windows and closes
+  # the open p052262 windows, and rank's closes none.
+  home <- setwd(normalizePath(if (file.exists("_targets.R")) "." else ".."))
+  on.exit(setwd(home))
+  commands <- targets::tar_manifest(names = c("keyed_unit", "keyed_rank"))
+  command <- stats::setNames(gsub("[[:space:]]", "", commands$command), commands$name)
+  expect_true(grepl('changes$windows(', command[["keyed_unit"]], fixed = TRUE))
+  expect_true(grepl('"dt_start","dt_end",where=list(release="p584936"),close=TRUE)', command[["keyed_unit"]],
+                    fixed = TRUE))
+  expect_true(grepl('changes$windows(', command[["keyed_rank"]], fixed = TRUE))
+  expect_false(grepl("close", command[["keyed_rank"]], fixed = TRUE))
 })

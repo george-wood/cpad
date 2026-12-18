@@ -43,14 +43,16 @@
 #' that share a date, that do not start from the officer's previous value and
 #' that lack a value. With `where`, the changes are the rows it selects, and
 #' the facts also count how the first change of an officer follows the
-#' officer's other rows.
+#' officer's other rows. With `close`, it also checks that the first change of
+#' a `uid` leaves none of its other dated rows without an end.
 #'
 #' A source that declares `intervals` has its released windows, kept as
 #' released, at its keyed stage: with `where`, the rows it selects.
 #' `check_intervals()` checks that none starts or ends after the release's
-#' `as_of` and counts the windows without a start, an end or a value, those
-#' that end before or on their start, those that share a `uid` and start, and
-#' how each window of a `uid` meets the next.
+#' `as_of`, but the ends that the source's `changes` with `close` give, and
+#' counts the windows without a start, an end or a value, those that end
+#' before or on their start, those that share a `uid` and start, how each
+#' window of a `uid` meets the next, and those that `close` ends.
 #'
 #' A source that declares `tally` has its importer's counts, as `tally()`
 #' returns them, passed in as `tallies`, and the report lists them.
@@ -882,15 +884,18 @@ check_releases <- function(s, root, superseded) {
 # date of a change of its `uid`, found here by an asof join, and null on the
 # officer's last date and on the rows without a `uid` or a date. With
 # `where`, the changes are the rows it selects, and the check and the facts
-# cover them alone. The facts count the rows with a `uid` and with an end,
-# the changes that share their `uid` and date with another, and, of the
-# changes after an earlier one of their `uid`, those whose `from` is a `to`
-# of the changes on the previous date, those whose `from` differs and those
-# without one, and the rows without a `to` or a `from`. With `where`, they
-# first count the changes, and then the other rows with a `uid` and a date,
-# those of them without an end that a later change of their `uid` follows,
-# and the first changes of a `uid` after its other rows, by whether their
-# `from` is a `to` of its other rows on their latest date before the change.
+# cover them alone. With `close` as well, a second check covers the other
+# rows with a `uid` and a date whose `uid` has a change: none is without an
+# end, as the first change closes the open ones. The facts count the rows
+# with a `uid` and with an end, the changes that share their `uid` and date
+# with another, and, of the changes after an earlier one of their `uid`, those
+# whose `from` is a `to` of the changes on the previous date, those whose
+# `from` differs and those without one, and the rows without a `to` or a
+# `from`. With `where`, they first count the changes, and then the other rows
+# with a `uid` and a date, those of them without an end that a later change
+# of their `uid` follows, and the first changes of a `uid` after its other
+# rows, by whether their `from` is a `to` of its other rows on their latest
+# date before the change.
 check_changes <- function(s, root) {
   rule <- s$changes
   date <- rule$date
@@ -902,8 +907,14 @@ check_changes <- function(s, root) {
                          "null on the officer's last `%s` and on the rows without a `uid` or a `%s`"),
                    end, date, date, date)
   if (length(where)) check <- sprintf("%s, among the rows whose %s", check, where_text(where))
-  missing <- missing_checks(path, check, c("uid", date, end, rule$from, rule$to, names(where)),
-                            names(rows$collect_schema()))
+  closes <- isTRUE(rule$close)
+  close_check <- if (closes) {
+    sprintf(paste("every row with a `uid` and a `%s` that is not a change has a `%s` when its `uid` has a",
+                  "change, as the day before the first change closes an open window, the changes being the",
+                  "rows whose %s"), date, end, where_text(where))
+  }
+  missing <- missing_checks(path, c(check, close_check),
+                            c("uid", date, end, rule$from, rule$to, names(where)), names(rows$collect_schema()))
   if (!is.null(missing)) return(list(checks = missing, facts = NULL))
   frame <- rows$filter(in_where(where))
   dated <- pl$col("uid")$is_not_null() & pl$col(date)$is_not_null()
@@ -944,6 +955,13 @@ check_changes <- function(s, root) {
     pl$col(rule$to)$is_null()$sum()$alias("no_to"),
     pl$col(rule$from)$is_null()$sum()$alias("no_from")
   ))
+  if (closes) {
+    # The other rows with a `uid` and a date whose `uid` has a change.
+    closed <- collect_list(rows$filter(dated & !in_where(where))$
+      join(first_changes(rows, rule), on = "uid", how = "semi")$
+      select(pl$len()$alias("rows"), pl$col(end)$is_null()$sum()$alias("open")))
+    checks <- rbind(checks, checks_of(path, close_check, closed$rows, closed$open))
+  }
   label <- function(text) sprintf("`%s`: %s", s$name, text)
   facts <- data.frame(
     fact = label(c(
@@ -971,6 +989,13 @@ check_changes <- function(s, root) {
   list(checks = checks, facts = facts)
 }
 
+# The first date of a change of each `uid` of a source of changes, from all the
+# rows of its keyed stage `rows`, as the columns `uid` and `.first`.
+first_changes <- function(rows, rule) {
+  rows$filter(pl$col("uid")$is_not_null() & pl$col(rule$date)$is_not_null() & in_where(rule$where))$
+    group_by("uid")$agg(pl$col(rule$date)$min()$alias(".first"))
+}
+
 # How the changes of a source of changes with `where` follow its other rows,
 # from all the rows of its keyed stage `rows`: the other rows with a `uid` and
 # a date, those of them without an end that a later change of their `uid`
@@ -983,7 +1008,7 @@ followed_facts <- function(rows, rule, label) {
   dated <- pl$col("uid")$is_not_null() & pl$col(date)$is_not_null()
   changes <- rows$filter(dated & in_where(rule$where))
   others <- rows$filter(dated & !in_where(rule$where))
-  first <- changes$group_by("uid")$agg(pl$col(date)$min()$alias(".first"))
+  first <- first_changes(rows, rule)
   last_change <- changes$group_by("uid")$agg(pl$col(date)$max()$alias(".last"))
   open <- collect_list(others$join(last_change, on = "uid", how = "left")$select(
     pl$len()$alias("rows"),
@@ -1030,7 +1055,12 @@ followed_facts <- function(rows, rule, label) {
 # two or more rows; and the pairs of consecutive windows of one `uid`, in the
 # order of `start`, `end` (an open end last) and `value`, by whether the first
 # is open or the next starts on the day after its end, on its end, before it
-# or later.
+# or later. When the source's `changes` declare `close`, the first change of a
+# `uid` ends its open windows: an `end` after `as_of` is then allowed on a row
+# with a `uid` and a `start`, where it is the day before the first change of
+# the `uid`, recomputed here, and the facts also count
+# the rows with that end, those of them after `as_of`, their `uid`s and the
+# `uid`s with two or more.
 check_intervals <- function(s, root) {
   rule <- s$intervals
   start <- rule$start
@@ -1038,20 +1068,38 @@ check_intervals <- function(s, root) {
   value <- rule$value
   where <- rule$where
   path <- spec$stage_path(s, "keyed")
-  frame <- pl$scan_parquet(file.path(root, path))
+  rows <- pl$scan_parquet(file.path(root, path))
+  closes <- isTRUE(s$changes$close)
   check <- sprintf("no `%s` or `%s` is after %s, the `as_of` of the release", start, end, rule$as_of)
+  if (closes) {
+    check <- sprintf(paste("%s, but the `%s` of a row with a `uid` and a `%s`, the day before the first change",
+                           "of its `uid`"), check, end, start)
+  }
   if (length(where)) check <- sprintf("%s, among the rows whose %s", check, where_text(where))
-  missing <- missing_checks(path, check, c("uid", start, end, value, names(where)),
-                            names(frame$collect_schema()))
+  needed <- c("uid", start, end, value, names(where))
+  if (closes) needed <- c(needed, s$changes$date, names(s$changes$where))
+  missing <- missing_checks(path, check, unique(needed), names(rows$collect_schema()))
   if (!is.null(missing)) return(list(checks = missing, facts = NULL))
-  frame <- frame$filter(in_where(where))
+  frame <- rows$filter(in_where(where))
   first <- pl$col(start)
   last <- pl$col(end)
   as_of <- pl$lit(as.Date(rule$as_of))
+  # With `close`, the end that the first change of its `uid` gives a row with a
+  # `uid` and a start, recomputed from the changes. A change's own end is never
+  # that day, which is before its date.
+  closed <- pl$lit(FALSE)
+  if (closes) {
+    open <- pl$col("uid")$is_not_null() & first$is_not_null()
+    frame <- frame$join(first_changes(rows, s$changes), on = "uid", how = "left")$
+      with_columns(pl$when(open)$then(pl$col(".first")$dt$offset_by("-1d"))$alias(".closing"))
+    closed <- last$eq(pl$col(".closing"))$fill_null(FALSE)
+  }
   before <- last$lt(first)$fill_null(FALSE)
   totals <- collect_list(frame$select(
     pl$len()$alias("rows"),
-    (first$gt(as_of)$fill_null(FALSE) | last$gt(as_of)$fill_null(FALSE))$sum()$alias("late"),
+    (first$gt(as_of)$fill_null(FALSE) | (last$gt(as_of)$fill_null(FALSE) & !closed))$sum()$alias("late"),
+    closed$sum()$alias("closed"),
+    (closed & last$gt(as_of))$sum()$alias("closed_late"),
     pl$col("uid")$is_not_null()$sum()$alias("uid"),
     first$is_null()$sum()$alias("no_start"),
     last$is_null()$sum()$alias("no_end"),
@@ -1107,6 +1155,20 @@ check_intervals <- function(s, root) {
   if (length(where)) {
     facts <- rbind(data.frame(fact = label(sprintf("rows whose %s: the windows", where_text(where))),
                               value = number(totals$rows)), facts)
+  }
+  if (closes) {
+    officers <- collect_list(frame$filter(closed)$group_by("uid")$agg(pl$len()$alias("n"))$
+      select(pl$len()$alias("uids"), pl$col("n")$gt(1L)$sum()$alias("several")))
+    facts <- rbind(facts, data.frame(
+      fact = label(c(
+        sprintf("rows whose `%s` is the day before the first change of their `uid`: windows the change closes",
+                end),
+        sprintf("of them, `%s` is after %s, the `as_of`", end, rule$as_of),
+        "`uid`s with a window that their first change closes",
+        "of them, with two or more such windows"
+      )),
+      value = number(c(totals$closed, totals$closed_late, officers$uids, officers$several))
+    ))
   }
   list(checks = checks, facts = facts)
 }
@@ -1682,8 +1744,10 @@ report <- function(result) {
       "share their window, and leaves the officer's last date open (`proc/changes.R`). The previous",
       "date of a change is the latest earlier date of a change of its `uid`. With `where`, the changes",
       "are the rows it selects, the facts count them alone, and the other rows keep their released",
-      "end. The first changes of a `uid` after its other rows are its changes on its first date of a",
-      "change, when one of its other rows is dated before it.",
+      "end. With `close` as well, the first change of a `uid` closes its other rows with a date and",
+      "without an end, which then end the day before it. The first changes of a `uid` after its other",
+      "rows are its changes on its first date of a change, when one of its other rows is dated before",
+      "it.",
       "",
       "| fact | value |",
       "|---|---:|",
@@ -1696,10 +1760,11 @@ report <- function(result) {
       "A source that declares `intervals` in `proc/spec.R` has one row per released window of an",
       "officer's value, from its first to its last day, kept as released: a window without an end is",
       "open, and a window can end before it starts or share its start with another window of the",
-      "same officer. No start or end may be after the `as_of` date of the release. The consecutive",
-      "windows of one `uid` are its windows with a start in the order of their start, their end, an",
-      "open end last, and their value. With `where`, the windows are the rows it selects, and the",
-      "facts count them alone.",
+      "same officer. No start or end may be after the `as_of` date of the release, but an end that",
+      "the source's `changes` with `close` give an open window, the day before the first change of",
+      "its `uid`. The consecutive windows of one `uid` are its windows with a start in the order of",
+      "their start, their end, an open end last, and their value. With `where`, the windows are the",
+      "rows it selects, and the facts count them alone.",
       "",
       "| fact | value |",
       "|---|---:|",

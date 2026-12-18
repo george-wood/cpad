@@ -132,21 +132,27 @@ box::use(
 #'            list of values named by column, only the rows whose value in
 #'            each such column is one of its values are changes: `end` is
 #'            derived on them, from their dates alone, and the other rows keep
-#'            the value of `end` that the source gives them. `validation.md`
-#'            checks `end` and counts the changes that share a date, that do
-#'            not start from the officer's previous value, and that lack a
-#'            value, and with `where` how the first change of an officer
-#'            follows the officer's other rows.
+#'            the value of `end` that the source gives them. With `where`,
+#'            `close` TRUE (optional, default FALSE) ends each other row with
+#'            a `uid` and a date and without an `end`, whose `uid` has a
+#'            change, the day before the first change of the `uid`, which
+#'            must not be before its date. `validation.md` checks `end`, and
+#'            with `close` that no such row is left open, and counts the
+#'            changes that share a date, that do not start from the officer's
+#'            previous value, and that lack a value, and with `where` how the
+#'            first change of an officer follows the officer's other rows.
 #'   intervals list, optional, only with a UID join. Each row is a window of
 #'            an officer's value of the column `value`, released with its
 #'            first day in the column `start` and its last in the column `end`,
 #'            null for an open window. `as_of` is the date, "YYYY-MM-DD", on
-#'            which the release was drawn. The windows are kept as released.
+#'            which the release was drawn. The windows are kept as released,
+#'            except the open ones that the source's `changes` with `close` end.
 #'            With `where`, as in `changes`, only the rows it selects are
 #'            windows. `validation.md` checks that no `start` or `end` is after
-#'            `as_of` and counts the windows without a start, an end or a
-#'            value, those that end before or on their start, those that share
-#'            a `uid` and start, and how each window of a `uid` meets the next.
+#'            `as_of`, but an `end` that `close` gives, and counts the windows
+#'            without a start, an end or a value, those that end before or on
+#'            their start, those that share a `uid` and start, how each window
+#'            of a `uid` meets the next, and those that `close` ends.
 #'   tally    logical, optional (default FALSE). Whether the importer counts,
 #'            with `tally()`, the rows it reads and leaves out and the values
 #'            it changes by rule, as a named numeric vector. A tally_<name>
@@ -351,16 +357,19 @@ sources <- function() {
     # (`tally`). Its officers join on first name, middle initial and last name
     # alone, as rank's, and each change's window ends the day before the
     # officer's next p584936 change, as rank's do and as p052262's windows end
-    # the day before the next starts. The officers never feed the officer
-    # lookup, so that the lookup and the other tables stay as they are. Neither
-    # release has a star, so there is no star + date fallback. One officer's
-    # windows can share a start, and are unique by start, end and unit.
+    # the day before the next starts. The officer's first p584936 change
+    # closes the officer's open p052262 windows, which then end the day
+    # before it, after the as-of date of p052262 (`close`). The officers never
+    # feed the officer lookup, so that the lookup and the other tables stay as
+    # they are. Neither release has a star, so there is no star + date
+    # fallback. One officer's windows can share a start, and are unique by
+    # start, end and unit.
     list(name = "unit", key = "regular",
          on = list(p052262 = k, p584936 = c("first_name", "middle_initial", "last_name")),
          partition = "release", event = FALSE, lookup = FALSE, tally = TRUE, order = c("uid", "dt_start"),
          stages = list(raw = c(officer_name, "dt_start")), unique = c("uid", "dt_start", "dt_end", "unit"),
          changes = list(date = "dt_start", end = "dt_end", from = "unit_from", to = "unit",
-                        where = list(release = "p584936")),
+                        where = list(release = "p584936"), close = TRUE),
          intervals = list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12",
                           where = list(release = "p052262"))),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
@@ -488,9 +497,11 @@ check_sources <- function(sources) {
     changes <- s$changes
     if (!is.null(changes)) {
       columns <- c("date", "end", "from", "to")
-      if (!rule_ok(changes, columns, "where") || anyDuplicated(unlist(changes[columns]))) {
+      if (!rule_ok(changes, columns, c("where", "close")) || anyDuplicated(unlist(changes[columns])) ||
+            !is.null(changes$close) && !(flag(changes$close) && !is.null(changes$where))) {
         fail(s$name, "declares `changes`, which must be a list of four distinct columns: `date`, `end`, ",
-             "`from` and `to`, and optionally `where`, a list of values named by distinct columns.")
+             "`from` and `to`, and optionally `where`, a list of values named by distinct columns, and ",
+             "with it `close`, TRUE or FALSE.")
       }
       if (identical(s$key, "none")) fail(s$name, "declares `changes` without a UID join.")
     }

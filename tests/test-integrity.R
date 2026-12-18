@@ -1101,6 +1101,96 @@ test_that("a source of released windows and later changes checks and counts each
   unlink(missing, recursive = TRUE)
 })
 
+test_that("changes that close the released open windows check the closing and allow its ends", {
+  # The released windows of `old` and the changes of `new`. The first officer's
+  # open window closes the day before its first change, and its window
+  # without a start stays open; both open windows of the second officer close
+  # the day before its one change; the third officer has no change, and its
+  # open window stays open, as does the open window without a uid.
+  post <- list(name = "post", key = "regular", event = FALSE, order = c("uid", "dt_start"),
+               changes = list(date = "dt_start", end = "dt_end", from = "post_from", to = "post",
+                              where = list(release = "new"), close = TRUE),
+               intervals = list(start = "dt_start", end = "dt_end", value = "post", as_of = "2016-10-12",
+                                where = list(release = "old")))
+  specs <- c(sources, list(post))
+  keyed <- pl$DataFrame(
+    release = c("old", "old", "new", "new", "old", "old", "new", "old", "old", "old", "new"),
+    post_from = c(NA, NA, "B", "C", NA, NA, "X", NA, NA, NA, "A"),
+    post = c("A", "B", "C", "D", "A", "E", "F", "G", "H", "C", "B"),
+    dt_start = as.Date(c("2001-01-01", "2002-01-01", "2017-03-01", "2017-07-01", "2003-01-01", "2005-01-01",
+                         "2018-01-01", "2004-01-01", NA, "2001-01-01", "2018-05-01")),
+    dt_end = as.Date(c("2001-12-31", "2017-02-28", "2017-06-30", NA, "2017-12-31", "2017-12-31", NA, NA, NA, NA,
+                       NA)),
+    uid = c(id16(c(1, 1, 1, 1, 2, 2, 2, 3, 1)), NA, NA),
+    uid_status = c(rep("resolved", 9L), "unmatched", "unmatched"),
+    uid_reason = c(rep("officer_profile", 9L), rep("no_officer_candidate", 2L))
+  )
+  build <- function(edit = function(frame) frame) {
+    root <- fixture()
+    write_at(keyed$select("release", "post", "dt_start", pl$lit("ONE")$alias("last_name")), root,
+             "db/stages/raw/post.parquet")
+    write_at(edit(keyed), root, "db/post.parquet")
+    root
+  }
+  ends <- paste("db/post.parquet: `dt_end` is the day before the next later `dt_start` of a row with the row's",
+                "`uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a",
+                "`dt_start`, among the rows whose `release` is `new`")
+  closing <- paste("db/post.parquet: every row with a `uid` and a `dt_start` that is not a change has a `dt_end`",
+                   "when its `uid` has a change, as the day before the first change closes an open window, the",
+                   "changes being the rows whose `release` is `new`")
+  late <- paste("db/post.parquet: no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release, but",
+                "the `dt_end` of a row with a `uid` and a `dt_start`, the day before the first change of its `uid`,",
+                "among the rows whose `release` is `old`")
+  of_check <- function(result, check) {
+    checks <- result$checks
+    row <- checks[paste(checks$table, checks$check, sep = ": ") == check, ]
+    c(row$checked, row$failed)
+  }
+  root <- build()
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  expect_equal(of_check(result, ends), c(4, 0))
+  expect_equal(of_check(result, closing), c(4, 0))
+  expect_equal(of_check(result, late), c(7, 0))
+  # No other row is left open once a change follows it.
+  expect_identical(result$changes$value[14L], "0")
+  n <- length(result$intervals$value)
+  expect_identical(result$intervals$value[c(4L, n - 3L, n - 2L, n - 1L, n)], c("3", "3", "3", "2", "1"))
+  expect_identical(result$intervals$fact[(n - 3L):n], c(
+    "`post`: rows whose `dt_end` is the day before the first change of their `uid`: windows the change closes",
+    "`post`: of them, `dt_end` is after 2016-10-12, the `as_of`",
+    "`post`: `uid`s with a window that their first change closes",
+    "`post`: of them, with two or more such windows"
+  ))
+
+  # An open window that a change follows fails the closing check. An end after
+  # the as-of date fails on the change's own date, on a window without a start,
+  # of an officer without a change and of a row without a uid; an end on or
+  # before the as-of date passes as released.
+  cases <- list(
+    list(edit = set_value("dt_end", 2L, NA), failed = c(0, 1, 0)),
+    list(edit = set_value("dt_end", 6L, NA), failed = c(0, 1, 0)),
+    list(edit = set_value("dt_end", 2L, as.Date("2017-03-01")), failed = c(0, 0, 1)),
+    list(edit = set_value("dt_end", 9L, as.Date("2017-02-28")), failed = c(0, 0, 1)),
+    list(edit = set_value("dt_end", 8L, as.Date("2017-02-28")), failed = c(0, 0, 1)),
+    list(edit = set_value("dt_end", 10L, as.Date("2017-02-28")), failed = c(0, 0, 1)),
+    list(edit = set_value("dt_end", 2L, as.Date("2009-06-30")), failed = c(0, 0, 0))
+  )
+  for (case in cases) {
+    doctored <- build(case$edit)
+    result <- run(doctored, specs)
+    expect_identical(failures(result), c(ends, closing, late)[case$failed > 0])
+    expect_equal(c(of_check(result, ends)[[2L]], of_check(result, closing)[[2L]], of_check(result, late)[[2L]]),
+                 case$failed)
+    unlink(doctored, recursive = TRUE)
+  }
+  missing <- build(function(frame) frame$drop("release"))
+  expect_identical(failures(run(missing, specs)),
+                   paste(c(ends, closing, late), "(column `release` is missing)"))
+  unlink(missing, recursive = TRUE)
+})
+
 test_that("a reference to another source fails on a value that source lacks, or a null", {
   parent <- list(name = "parent", key = "none", event = FALSE, order = "parent_id", unique = "parent_id")
   child <- list(name = "child", key = "none", event = FALSE, order = c("parent_id", "item"),
