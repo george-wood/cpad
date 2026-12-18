@@ -173,6 +173,7 @@ sources <- function() {
   k <- officer$key()
   officer_name <- c("last_name", "first_name", "appointed", "yob")
   name_date <- c("first_name", "last_name", "appointed")
+  name_mi_date <- c("first_name", "middle_initial", "last_name", "appointed")
   # The columns of the officer's weapon discharges, in the order of the
   # discharge file of the older releases.
   discharge <- c("force_id", "weapon_type", "description", "make", "model", "barrel_length", "caliber", "shots",
@@ -205,8 +206,10 @@ sources <- function() {
   # place of the date.
   #
   # The complaint tables stack CLEAR and CMS by `system`. A complaint has one
-  # row per log, a stub for a log that only the accused file names, and its
-  # case rows that disagree in a place or status field have it null. CMS
+  # row per log, a stub for a log that only the accused file or a row of a
+  # file of the people of a complaint that records someone names, and its
+  # case rows that disagree in a place or status field have it null. Its
+  # importer counts the stubs and the logs listed only on empty rows. CMS
   # releases no usable appointment date, so its accused officers join on
   # name and birth year, and CLEAR's on the full key. Both then take the
   # star + date fallback at the incident dates. A CMS officer listed with
@@ -219,6 +222,20 @@ sources <- function() {
   # in every column. A complaint and a force report are paired by the CLEAR
   # case file or by the report's `cr`, and only the pairs from the force file
   # must name a report in the force table.
+  #
+  # The people of a complaint come from one file of each system each. The
+  # department witnesses join on the key of their system, as the accused
+  # officers do, and have no star. The investigators join on their names and
+  # appointment date in both systems: most CLEAR investigators have no birth
+  # year, and a key with it would resolve them only through an alias without
+  # one. Those the name leaves unresolved take the star + date fallback at the
+  # date of their assignment. Many investigators work for an agency outside
+  # the department and resolve to no officer. Neither feeds the officer
+  # lookup, so that the lookup and the other tables stay as they are. An
+  # investigator listed twice on one log, date and role with two stars is one
+  # row, with a null `star`. The complainants, subjects and civilian
+  # witnesses keep every row, as two identical rows can be two people, and
+  # have no unique key. Each importer counts the rows it leaves out (`tally`).
   check_sources(list(
     list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE,
          keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
@@ -235,7 +252,7 @@ sources <- function() {
          id = "award_id", unique = "award_id"),
     list(name = "beat", key = "none", event = FALSE,
          order = c("beat", "unit", "dt_start")),
-    list(name = "complaint", key = "none", event = FALSE, distinct = TRUE,
+    list(name = "complaint", key = "none", event = FALSE, distinct = TRUE, tally = TRUE,
          vary = c("city", "state", "beat", "location_code", "complainant_type", "biased_language",
                   "current_status"),
          order = c("complaint_date", "complaint_id"), id = "complaint_id", unique = "complaint_id"),
@@ -250,14 +267,33 @@ sources <- function() {
          vary = "recommended_finding", order = c("complaint_id", "accused_id", "category_code"),
          unique = c("accused_id", "category_code", "category"),
          references = c(complaint = "complaint_id", complaint_accused = "accused_id")),
+    list(name = "complaint_civilian_witness", key = "none", event = FALSE, tally = TRUE,
+         order = "complaint_id", references = c(complaint = "complaint_id")),
+    list(name = "complaint_complainant", key = "none", event = FALSE, tally = TRUE,
+         order = "complaint_id", references = c(complaint = "complaint_id")),
     list(name = "complaint_force", key = "none", event = FALSE,
          order = c("complaint_id", "force_id"), unique = c("complaint_id", "force_id"),
          references = list(complaint = "complaint_id",
                            force = list(column = "force_id", where = list(source = c("force", "both"))))),
+    list(name = "complaint_investigator", key = "regular",
+         on = list(clear = name_mi_date, cms = name_mi_date), partition = "system", event = FALSE,
+         distinct = TRUE, keyed_vary = "star", lookup = FALSE, tally = TRUE,
+         order = c("complaint_id", "assigned", "uid"),
+         stages = list(raw = c("complaint_id", "assigned", officer_name)),
+         unique = c("complaint_id", "uid", "assigned", "investigator_type"),
+         references = c(complaint = "complaint_id"),
+         badge_consumer = list(dates = "assigned", floor = 0.995)),
     list(name = "complaint_penalty", key = "none", event = FALSE, distinct = TRUE,
          order = c("complaint_id", "accused_id", "stage"),
          unique = c("accused_id", "complaint_id", "system", "stage", "penalty", "days", "status", "code"),
          references = c(complaint = "complaint_id", complaint_accused = "accused_id")),
+    list(name = "complaint_subject", key = "none", event = FALSE, tally = TRUE,
+         order = "complaint_id", references = c(complaint = "complaint_id")),
+    list(name = "complaint_witness", key = "regular",
+         on = list(clear = k, cms = c("first_name", "middle_initial", "last_name", "yob")),
+         partition = "system", event = FALSE, distinct = TRUE, lookup = FALSE, tally = TRUE,
+         order = c("complaint_id", "uid"), stages = list(raw = c("complaint_id", officer_name)),
+         unique = c("complaint_id", "uid"), references = c(complaint = "complaint_id")),
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
          unique = c("contact_id", "role")),

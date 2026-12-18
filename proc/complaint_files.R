@@ -6,7 +6,16 @@
 #' `import/complaint_force.R`. CLEAR holds the complaints made until
 #' 2019-02-10 and CMS those made from 2019-02-11. Each importer reads the
 #' case file (`case`), the accused file (`accused`), or both, of each system,
-#' and stacks the systems with the column `system`.
+#' and stacks the systems with the column `system`. The importers of the
+#' people of a complaint, `import/complaint_witness.R`,
+#' `import/complaint_investigator.R`, `import/complaint_complainant.R`,
+#' `import/complaint_subject.R` and `import/complaint_civilian_witness.R`,
+#' each read one file of each system (`listed`), its department witnesses
+#' (`witness`), investigators (`investigator`), complainants
+#' (`complainant`), subjects (`subject`) or civilian witnesses
+#' (`civilian_witness`). `import/complaint.R` also reads the logs of the
+#' accused file and of the rows of these files that record someone, for the
+#' complaints that the case file lacks.
 #'
 #' - Every column is read as text, with invalid UTF-8 replaced, and the CMS
 #'   null token `NULL` as null. polars drops the byte-order mark of the CMS
@@ -28,6 +37,11 @@
 #'   the vocabulary of the CLEAR penalties.
 #' - `accused_id` identifies one accused officer in one complaint, from the
 #'   fields `accused_fields` of its system.
+#' - The files of the people of a complaint list every log of their system,
+#'   and a log without such a person has one row with nothing but its log
+#'   number. A row with every column other than the log empty records no one
+#'   and is left out (`listed_rows()`). Their dates, birth years and ages
+#'   must parse, or the build stops.
 
 box::use(
   polars[pl],
@@ -41,13 +55,21 @@ box::use(
 systems <- c("clear", "cms")
 
 # The stem of each table's file name, after the system's prefix.
-stems <- c(case = "case_info", accused = "accused")
+stems <- c(case = "case_info", accused = "accused", witness = "cpd_witness", investigator = "investigator",
+           complainant = "complainant", subject = "subject", civilian_witness = "civilian_witness")
+
+#' The tables of the people of a complaint, each one file of each system.
+#' @export
+listed <- c("witness", "investigator", "complainant", "subject", "civilian_witness")
 
 # The raw columns of each file, with the names they take, by table and
-# system. The narrative, the days to closure and the CMS appointment date, a
-# corrupt constant, are not read. The TRR, CB and RD numbers of the CLEAR
-# case file are read by `import/complaint_force.R` alone, under the names
-# that `import/force.R` gives them.
+# system. The narrative, the days to closure and the CMS appointment date of
+# the accused and witness files, a corrupt constant, are not read. The TRR,
+# CB and RD numbers of the CLEAR case file are read by
+# `import/complaint_force.R` alone, under the names that `import/force.R`
+# gives them. The employee number of the CLEAR witness file is read only by
+# the officer lookup, as evidence (`proc/officer.R`). The people who are not
+# department members take the prefix `civilian_`, as in the other sources.
 raw_columns <- list(
   case = list(
     clear = c(
@@ -150,18 +172,105 @@ raw_columns <- list(
       RECOMMENDED_PENALTY = "recommended_penalty",
       FINAL_PENALTY = "final_penalty"
     )
+  ),
+  witness = list(
+    clear = c(
+      LOG_NO = "complaint_id",
+      FIRST_NAME = "first_name",
+      MIDDLE_NAME = "middle_initial",
+      LAST_NAME = "last_name",
+      RACE = "race",
+      GENDER = "gender",
+      BIRTH_YEAR = "yob",
+      APPOINTED_DATE = "appointed",
+      UNIT_ASSIGNED_AT_COMPLAINT = "unit_at_complaint",
+      CURRENT_UNIT_ASSIGNED = "current_unit",
+      POSITION_AT_COMPLAINT = "position_at_complaint",
+      CURRENT_POSITION = "current_position"
+    ),
+    cms = c(
+      LOG_NO = "complaint_id",
+      FIRST_NAME = "first_name",
+      MIDDLE_INITIAL = "middle_initial",
+      LAST_NAME = "last_name",
+      RACE = "race",
+      GENDER = "gender",
+      BIRTH_YEAR = "yob",
+      UNIT_ASSIGNED_AT_COMPLAINT = "unit_at_complaint",
+      CURRENT_UNIT_ASSIGNED = "current_unit",
+      POSITION_AT_COMPLAINT = "position_at_complaint",
+      CURRENT_POSITION = "current_position"
+    )
+  ),
+  investigator = list(
+    clear = c(
+      LOG_NO = "complaint_id",
+      FIRST_NAME = "first_name",
+      MIDDLE_INITIAL = "middle_initial",
+      LAST_NAME = "last_name",
+      STAR_NO = "star",
+      RACE = "race",
+      GENDER = "gender",
+      AGENCY = "agency",
+      BIRTH_YEAR = "yob",
+      UNIT_ASSIGNED_AT_COMPLAINT = "unit_at_complaint",
+      CURRENT_UNIT_ASSIGNED = "current_unit",
+      INVESTIGATOR_TYPE = "investigator_type",
+      CURRENT_POSITION = "current_position",
+      APPOINTED_DATE = "appointed",
+      ASSIGN_DATETIME = "assigned"
+    ),
+    cms = c(
+      LOG_NO = "complaint_id",
+      FIRST_NAME = "first_name",
+      MIDDLE_INITIAL = "middle_initial",
+      LAST_NAME = "last_name",
+      STAR_NO = "star",
+      RACE = "race",
+      GENDER = "gender",
+      AGENCY = "agency",
+      BIRTH_YEAR = "yob",
+      CURRENT_UNIT_ASSIGNED = "current_unit",
+      CURRENT_POSITION = "current_position",
+      APPOINTED_DATE = "appointed",
+      ASSIGN_DATETIME = "assigned"
+    )
+  ),
+  complainant = list(
+    clear = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+              BIRTH_YEAR = "civilian_yob"),
+    cms = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+            BIRTH_YEAR = "civilian_yob")
+  ),
+  subject = list(
+    clear = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+              BIRTH_YEAR = "civilian_yob", INJURY_CONDITION = "civilian_injury_condition"),
+    cms = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+            BIRTH_YEAR = "civilian_yob", INJURY_CONDITION = "civilian_injury_condition")
+  ),
+  civilian_witness = list(
+    clear = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+              BIRTH_YEAR = "civilian_yob", AGE = "civilian_age"),
+    cms = c(LOG_NO = "complaint_id", RACE = "civilian_race", GENDER = "civilian_gender",
+            BIRTH_YEAR = "civilian_yob", AGE = "civilian_age")
   )
 )
 
 # The format of each date column, by system. Incident times add
-# `time_format`.
+# `time_format`. The investigator's assignment (`ASSIGN_DATETIME`) is a date
+# in both systems, without a time of day.
 date_formats <- list(
   clear = c(incident_date = "%m/%d/%Y", complaint_date = "%d-%b-%y", closed_date = "%d-%b-%y",
-            suit_settled_date = "%d-%b-%y", appointed = "%d-%b-%y"),
+            suit_settled_date = "%d-%b-%y", appointed = "%d-%b-%y", assigned = "%d-%b-%y"),
   cms = c(incident_date = "%m/%d/%Y", complaint_date = "%m/%d/%Y", closed_date = "%m/%d/%Y",
-          suit_settled_date = "%m/%d/%Y")
+          suit_settled_date = "%m/%d/%Y", appointed = "%m/%d/%Y", assigned = "%m/%d/%Y")
 )
 time_format <- "%I:%M %p"
+
+# The columns of the people of a complaint that hold whole numbers: a birth
+# year or an age. The officer's birth year is normalized as the UID join
+# compares it (`officer$normalize()`), and the others are read as integers.
+whole_numbers <- c("yob", "civilian_yob", "civilian_age")
 
 #' The systems whose incident time of exactly 00:00 means an unknown time.
 #' @export
@@ -246,12 +355,35 @@ parsed_date <- function(name, format) {
   pl$when(date$gt(as.Date("2022-12-31")))$then(date$dt$offset_by("-100y"))$otherwise(date)$alias(name)
 }
 
+# Stop when a value of a date column of `dates`, in the format of `formats`,
+# or of a column of `whole_numbers` in `frame` does not parse, naming the
+# columns and the number of such values of `system`.
+check_parsed <- function(frame, dates, formats, system) {
+  wholes <- intersect(whole_numbers, names(frame$collect_schema()))
+  unparsed <- c(
+    lapply(dates, function(name) pl$col(name)$is_not_null() & parsed_date(name, formats[[name]])$is_null()),
+    lapply(wholes, function(name) pl$col(name)$is_not_null() & !pl$col(name)$str$contains("^[0-9]+$"))
+  )
+  if (!length(unparsed)) return(invisible(NULL))
+  columns <- c(dates, wholes)
+  n <- unlist(as.data.frame(frame$select(!!!unname(Map(function(x, name) x$sum()$alias(name), unparsed,
+                                                       columns)))$collect()))
+  if (any(n > 0)) {
+    stop(sprintf("proc/complaint_files.R: %s of %s do not parse.",
+                 paste(sprintf("%d values of `%s`", n[n > 0], names(n)[n > 0]), collapse = " and "), system),
+         call. = FALSE)
+  }
+  invisible(NULL)
+}
+
 # The rows of the CSV files `files` of `system` with the raw columns of
 # `columns`, under the names they take, trimmed, with the system in `system`
 # and the date columns parsed. With the incident date and time, the incident
 # datetime is in `.incident_dt` where the time is known, and `.midnight`
 # marks the rows whose time of exactly 00:00 the midnight rule makes unknown.
-scan <- function(files, columns, system) {
+# With `strict`, a date, birth year or age that does not parse stops the
+# build (`check_parsed()`).
+scan <- function(files, columns, system, strict = FALSE) {
   null_values <- if (identical(system, "cms")) "NULL"
   frame <- scan_columns(files, columns, infer_schema = FALSE, encoding = "utf8-lossy",
                         null_values = null_values)
@@ -266,6 +398,7 @@ scan <- function(files, columns, system) {
   }
   formats <- date_formats[[system]]
   dates <- intersect(names(formats), names)
+  if (strict) check_parsed(frame, dates, formats, system)
   timed <- list()
   if (all(c("incident_date", "incident_time") %in% names)) {
     dt <- pl$concat_str(pl$col("incident_date"), pl$lit(" "), pl$col("incident_time"))$
@@ -286,11 +419,12 @@ scan <- function(files, columns, system) {
 }
 
 # The files of `table` of every system in `files`, read with the columns of
-# `tables` (shaped like an importer's `columns()`) and stacked.
-stacked <- function(files, tables, table) {
+# `tables` (shaped like an importer's `columns()`) and stacked, with `strict`
+# as in `scan()`.
+stacked <- function(files, tables, table, strict = FALSE) {
   frames <- lapply(systems, function(system) {
     element <- paste0(system, "_", table)
-    scan(files[[element]], tables[[element]], system)
+    scan(files[[element]], tables[[element]], system, strict = strict)
   })
   pl$concat(!!!frames, how = "diagonal")
 }
@@ -327,8 +461,85 @@ incidents <- function(case) {
 #' `system`. The names and birth year are normalized, and a placeholder name
 #' is null with `name_placeholder` true.
 #' @export
-accused_rows <- function(files, tables) {
-  frame <- stacked(files, tables, "accused")
+accused_rows <- function(files, tables) officer_rows(stacked(files, tables, "accused"))
+
+#' The logs that the files of `table` of every system in `files` name, read
+#' with the columns of `tables` (shaped like an importer's `columns()`), each
+#' once, by `system` and `complaint_id`. A row with nothing but its log
+#' number names its log.
+#' @export
+named_logs <- function(files, tables, table) {
+  stacked(files, tables, table)$
+    select("system", "complaint_id")$
+    filter(pl$col("complaint_id")$is_not_null())$
+    unique()
+}
+
+#' The logs of the rows of the files of `table`, one of `listed`, of every
+#' system in `files` that record someone, read with the columns of `tables`
+#' (shaped like an importer's `columns()`): the logs of the rows that
+#' `listed_rows()` keeps, each once, by `system` and `complaint_id`.
+#' @export
+valued_logs <- function(files, tables, table) {
+  frame <- stacked(files, tables, table)
+  frame$
+    filter(!empty_row(names(frame$collect_schema())) & pl$col("complaint_id")$is_not_null())$
+    select("system", "complaint_id")$
+    unique()
+}
+
+# Whether every column of a row of the files of the people of a complaint
+# with the columns `names`, other than the log and the system, is null: a row
+# that records no one.
+empty_row <- function(names) {
+  pl$all_horizontal(!!!lapply(setdiff(names, c("complaint_id", "system")), function(name) {
+    pl$col(name)$is_null()
+  }))
+}
+
+#' The rows of the files of `table`, one of `listed`, of every system in
+#' `files`, with the columns of `tables` (shaped like an importer's
+#' `columns()`), stacked with `system`, the dates parsed and a civilian's
+#' birth year and age as integers. A date, birth year or age that does not
+#' parse stops the build. A row whose columns other than the log are all
+#' empty records no one and is left out. The names and birth year of an
+#' officer are normalized, and a placeholder name is null with
+#' `name_placeholder` true, as in `accused_rows()`.
+#' @export
+listed_rows <- function(files, tables, table) {
+  frame <- stacked(files, tables, table, strict = TRUE)
+  names <- names(frame$collect_schema())
+  frame <- frame$filter(!empty_row(names))$
+    with_columns(!!!lapply(intersect(setdiff(whole_numbers, "yob"), names), function(name) {
+      pl$col(name)$cast(pl$Int32)
+    }))
+  if ("first_name" %in% names) officer_rows(frame) else frame
+}
+
+#' Counts for `validation.md` of the files of `table`, one of `listed`, by
+#' system: the rows read and the rows left out because every column other
+#' than the log is empty (`listed_rows()`). A named vector, each name the
+#' system and what it counts.
+#' @export
+listed_tally <- function(files, tables, table) {
+  frame <- stacked(files, tables, table)
+  names <- names(frame$collect_schema())
+  n <- as.data.frame(frame$group_by("system")$
+    agg(pl$len()$cast(pl$Float64)$alias("read"), empty_row(names)$sum()$cast(pl$Float64)$alias("empty"))$
+    collect())
+  count <- function(system, column) as.numeric(sum(n[[column]][n$system == system]))
+  stats::setNames(
+    unlist(lapply(systems, function(system) c(count(system, "read"), count(system, "empty")))),
+    unlist(lapply(systems, function(system) {
+      sprintf("%s: %s", system, c("rows read", "rows left out: nothing but the log number"))
+    }))
+  )
+}
+
+# `frame` with the officer's names and birth year normalized as the UID join
+# compares them (`officer$normalize()`), and a name whose first and last
+# names are both `placeholder_words` null, with `name_placeholder` true.
+officer_rows <- function(frame) {
   names <- names(frame$collect_schema())
   frame <- officer$normalize(frame, intersect(c("first_name", "middle_initial", "last_name", "yob"), names))
   if (!all(c("first_name", "last_name") %in% names)) return(frame)

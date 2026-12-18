@@ -135,7 +135,10 @@ cms_accused <- function() {
 # Use-of-force reports in two releases, with the report columns of
 # `import/force.R`. Report 900001 names CLEAR log 1999901, which lists it too,
 # report 900002 CMS log 2099-0000001, report 900006 log 1999903, which only
-# the accused file names, and report 900003 a log that is no complaint.
+# the accused file names, report 900007 log 1999911, which only a file of the
+# people of a complaint names, report 900008 log 1999912, which these files
+# list only on rows with nothing but the log number, and report 900003 a log
+# that is no complaint.
 # Report 900004, which CLEAR log 1999902 lists, names no complaint, and its
 # rows of the two releases give two CB numbers.
 force_reports <- function() {
@@ -149,6 +152,8 @@ force_reports <- function() {
       row("900002", CR_NO_OBTAINED = "2099-0000001", SUBJECT_CB_NO = "0", RD_NO = NULL),
       row("900003", CR_NO_OBTAINED = "1999999"),
       row("900006", CR_NO_OBTAINED = "1999903"),
+      row("900007", CR_NO_OBTAINED = "1999911"),
+      row("900008", CR_NO_OBTAINED = "1999912"),
       row("900004", SUBJECT_CB_NO = "80000004", RD_NO = "ZZ700004")
     ),
     p456008 = list(
@@ -159,10 +164,37 @@ force_reports <- function() {
   )
 }
 
+# Rows of the files of the people of a complaint, by system and table. Each
+# lists every case log of its system with nothing but its log number, as the
+# released files do. The CLEAR witness file also lists log 1999903, which the
+# accused file names, with a witness. Four logs only these files name: CLEAR
+# log 1999911, with a complainant and a subject, CMS log 2099-0000004, with a
+# witness and a row with
+# nothing but the log number in the subject file, and CLEAR log 1999912 and
+# CMS log 2099-0000003, only on rows with nothing but the log number.
+people <- function() {
+  logs <- list(clear = c("1999901", "1999902", "999901"), cms = c("2099-0000001", "2099-0000002"))
+  rows <- lapply(stats::setNames(nm = complaint_files$systems), function(system) {
+    lapply(stats::setNames(nm = complaint_files$listed), function(table) {
+      lapply(logs[[system]], function(log) list(LOG_NO = log))
+    })
+  })
+  rows$clear$witness <- c(rows$clear$witness, list(list(LOG_NO = "1999903", GENDER = "MALE")))
+  rows$clear$complainant <- c(rows$clear$complainant, list(list(LOG_NO = "1999911", RACE = "WHITE")))
+  rows$clear$civilian_witness <- c(rows$clear$civilian_witness, list(list(LOG_NO = "1999912")))
+  rows$clear$subject <- c(rows$clear$subject,
+                          list(list(LOG_NO = "1999912"), list(LOG_NO = "1999911", GENDER = "FEMALE")))
+  rows$cms$investigator <- c(rows$cms$investigator, list(list(LOG_NO = "2099-0000003")))
+  rows$cms$witness <- c(rows$cms$witness, list(list(LOG_NO = "2099-0000004", GENDER = "M")))
+  rows$cms$subject <- c(rows$cms$subject, list(list(LOG_NO = "2099-0000004")))
+  rows
+}
+
 # The complaint files under a new directory, and with `reports`, rows named by
 # release, the force report file of each release, as an importer's `path()`.
-# CMS files start with a byte-order mark and end lines with CR LF.
-files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL) {
+# The files of the people of a complaint hold `listed`, rows by system and
+# table. CMS files start with a byte-order mark and end lines with CR LF.
+files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL, listed = people()) {
   dir <- tempfile("complaint-")
   dir.create(dir)
   write <- function(name, rows, table, system, extra, ...) {
@@ -177,6 +209,15 @@ files <- function(accused = clear_accused(), cms = cms_accused(), reports = NULL
     cms_accused = write("cms_accused.csv", cms, "accused", "cms", "APPOINTED_DATE",
                         bom = TRUE, eol = "\r\n")
   )
+  for (system in complaint_files$systems) {
+    for (table in complaint_files$listed) {
+      stem <- if (identical(table, "witness")) "cpd_witness" else table
+      cms_file <- identical(system, "cms")
+      out[[paste0(system, "_", table)]] <- write(sprintf("%s_%s.csv", system, stem), listed[[system]][[table]],
+                                                 table, system, character(), bom = cms_file,
+                                                 eol = if (cms_file) "\r\n" else "\n")
+    }
+  }
   if (is.null(reports)) return(out)
   columns <- names(force$columns()$report)
   c(out, list(report = vapply(names(reports), function(release) {
@@ -191,19 +232,41 @@ built <- function(mod, ...) {
   as.data.frame(frame$sort(pl$all(), nulls_last = TRUE))
 }
 
-test_that("the case files give a row per case row and a stub per log only the accused files name", {
+test_that("the case files give a row per case row and a stub per log only the other files name", {
   got <- built(complaint, files())
-  expect_equal(nrow(got), 10L)
+  expect_equal(nrow(got), 12L)
   # The CMS year prefix stays, and LOG_NO is trimmed text.
   expect_identical(sort(unique(got$complaint_id)),
-                   c("1999901", "1999902", "1999903", "2099-0000001", "2099-0000002", "999901"))
-  expect_identical(table(got$system)[["cms"]], 2L)
-  stub <- got[got$complaint_id == "1999903", ]
-  expect_identical(nrow(stub), 1L)
-  expect_false(stub$in_case_file)
-  expect_true(all(got$in_case_file[got$complaint_id != "1999903"]))
+                   c("1999901", "1999902", "1999903", "1999911", "2099-0000001", "2099-0000002", "2099-0000004",
+                     "999901"))
+  expect_identical(table(got$system)[["cms"]], 3L)
+  # A stub for the log of the accused file, named by a witness file too, and
+  # for the logs with a row of the people files that records someone, beside
+  # a row with nothing but the log number or not. A log that these files list
+  # only on rows with nothing but the log number has none.
+  stubs <- c("1999903", "1999911", "2099-0000004")
+  expect_false(any(c("1999912", "2099-0000003") %in% got$complaint_id))
+  stub <- got[got$complaint_id %in% stubs, ]
+  expect_identical(nrow(stub), 3L)
+  expect_identical(stub$system[order(stub$complaint_id)], c("clear", "clear", "cms"))
+  expect_false(any(stub$in_case_file))
+  expect_true(all(got$in_case_file[!got$complaint_id %in% stubs]))
   outside <- setdiff(names(got), c("complaint_id", "system", "in_case_file"))
-  expect_true(all(vapply(stub[outside], is.na, logical(1))))
+  expect_true(all(vapply(stub[outside], function(x) all(is.na(x)), logical(1))))
+  # Without the people files' logs, only the accused file's log has a stub.
+  bare <- lapply(people(), function(system) lapply(system, function(rows) rows[1]))
+  accused_only <- built(complaint, files(listed = bare))
+  expect_identical(accused_only$complaint_id[!accused_only$in_case_file], "1999903")
+  # The importer counts the stubs and the logs that have none, by system.
+  expect_true(spec$get("complaint")$tally)
+  expect_equal(complaint$tally(files()), c(
+    `clear: logs without a case row: a row, named by the accused file` = 1,
+    `clear: logs without a case row: a row, named only by the people files` = 1,
+    `clear: logs without a case row: no row, only rows with nothing but the log number` = 1,
+    `cms: logs without a case row: a row, named by the accused file` = 0,
+    `cms: logs without a case row: a row, named only by the people files` = 1,
+    `cms: logs without a case row: no row, only rows with nothing but the log number` = 1
+  ))
 
   early <- got[got$complaint_id == "999901", ]
   expect_identical(early$city, "CHI�CAGO")
@@ -214,7 +277,7 @@ test_that("the case files give a row per case row and a stub per log only the ac
   expect_equal(unique(first$closed_date), as.Date("2016-02-10"))
   expect_identical(sort(unique(first$beat)), c("1111", "1112"))
   # The CMS null token is null, and the byte-order mark leaves LOG_NO named.
-  cms <- got[got$system == "cms", ]
+  cms <- got[got$system == "cms" & got$in_case_file, ]
   expect_true(all(is.na(cms$eeoc_no) & is.na(cms$closed_date)))
   expect_equal(cms$complaint_date, as.Date(c("2020-03-02", "2020-03-02")))
 })
@@ -502,17 +565,17 @@ test_that("complaint_force pairs a complaint and a report from the case file, th
   got <- force_links()
   rownames(got) <- NULL
   expect_identical(names(got), c("complaint_id", "system", "force_id", "cb", "rd", "source"))
-  expect_identical(got$complaint_id, c("1999901", "1999901", "1999902", "1999903", "2099-0000001"))
-  expect_identical(got$force_id, c("900001", "900005", "900004", "900006", "900002"))
-  expect_identical(got$system, c("clear", "clear", "clear", "clear", "cms"))
-  expect_identical(got$source, c("both", "complaint", "complaint", "force", "force"))
+  expect_identical(got$complaint_id, c("1999901", "1999901", "1999902", "1999903", "1999911", "2099-0000001"))
+  expect_identical(got$force_id, c("900001", "900005", "900004", "900006", "900007", "900002"))
+  expect_identical(got$system, c("clear", "clear", "clear", "clear", "clear", "cms"))
+  expect_identical(got$source, c("both", "complaint", "complaint", "force", "force", "force"))
   # The force file's numbers when it has the report, null where its rows
   # disagree, and otherwise those of the case row. `0` stays, as in force.
-  expect_identical(got$cb, c("80000001", "0", NA, "800000006", "0"))
-  expect_identical(got$rd, c("ZZ700001", "ZZ700005", "ZZ700004", "ZZ700006", NA))
+  expect_identical(got$cb, c("80000001", "0", NA, "800000006", "800000007", "0"))
+  expect_identical(got$rd, c("ZZ700001", "ZZ700005", "ZZ700004", "ZZ700006", "ZZ700007", NA))
   # A report whose `cr` is no complaint, or that names none, gives no row
-  # from the force file.
-  expect_false(any(got$force_id == "900003"))
+  # from the force file, nor does one whose log has no stub.
+  expect_false(any(got$force_id %in% c("900003", "900008")))
   expect_identical(anyDuplicated(got[c("complaint_id", "force_id")]), 0L)
 })
 
