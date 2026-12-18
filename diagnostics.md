@@ -11,8 +11,9 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 8.0% | 3.3% |
 | force | 84,584 | 34.8% | 89.3% | 1.0% | 5.8% | 3.7% |
 | stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
+| ticket | 28,286,791 | 12.9% | 93.8% | 0.7% | 1.1% | 4.3% |
 
-_Tied candidates (`db/tie.parquet`): 13,915 rows for 6,931 officer-time pairs whose events are `ambiguous_assignment`. In 64.2% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 23,375 rows for 11,658 officer-time pairs whose events are `ambiguous_assignment`. In 66.6% of the pairs, every candidate shift has the same start and end._
 
 _A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
@@ -24,6 +25,42 @@ The rows of `db/complaint_accused.parquet` by system. _Unnamed_ counts the rows 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | clear | 142,232 | 34,582 | 0 | 104,185 | 15,881 | 15,958 | 14,304 | 15,334 |
 | cms | 5,831 | 987 | 985 | 4,061 | 87 | 822 | 0 | 5,217 |
+
+## Parking tickets
+
+The rows of `db/ticket.parquet` by year of issue and by agency. A ticket names its officer by star alone, so _with uid_ is the share that the star + date rule resolves (`badge_date`) and _ambiguous_ the share whose star two or more officers held on the day. _In timeframe_ counts the tickets with a `uid` and a time in the assignment window. Among them, _with aid_ is the share linked to a shift, which _strict match_ and _loose match_ split as in the first table, and _no assignment records_ and _no shift near ticket_ are the shares without a link, by cause.
+
+| year | rows | with uid | ambiguous | in timeframe | with aid | strict match | loose match | no assignment records | no shift near ticket |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1996 | 26 | 50.0% | 0.0% | 0 | — | — | — | — | — |
+| 1997 | 326 | 23.9% | 0.3% | 0 | — | — | — | — | — |
+| 1998 | 473,476 | 86.1% | 0.1% | 0 | — | — | — | — | — |
+| 1999 | 1,516,489 | 88.5% | 0.1% | 0 | — | — | — | — | — |
+| 2000 | 1,607,706 | 89.3% | 0.1% | 0 | — | — | — | — | — |
+| 2001 | 2,374,978 | 89.2% | 0.1% | 0 | — | — | — | — | — |
+| 2002 | 2,196,954 | 88.9% | 0.1% | 0 | — | — | — | — | — |
+| 2003 | 2,186,227 | 89.3% | 0.2% | 0 | — | — | — | — | — |
+| 2004 | 2,089,389 | 89.5% | 0.2% | 0 | — | — | — | — | — |
+| 2005 | 1,825,016 | 89.2% | 0.1% | 0 | — | — | — | — | — |
+| 2006 | 1,746,799 | 90.6% | 0.1% | 0 | — | — | — | — | — |
+| 2007 | 1,718,078 | 89.9% | 0.1% | 0 | — | — | — | — | — |
+| 2008 | 1,514,710 | 88.8% | 0.1% | 0 | — | — | — | — | — |
+| 2009 | 1,328,911 | 84.0% | 0.1% | 0 | — | — | — | — | — |
+| 2010 | 1,070,469 | 81.7% | 0.1% | 0 | — | — | — | — | — |
+| 2011 | 998,406 | 85.5% | 0.1% | 0 | — | — | — | — | — |
+| 2012 | 859,674 | 95.8% | 0.1% | 0 | — | — | — | — | — |
+| 2013 | 1,029,871 | 95.9% | 0.1% | 0 | — | — | — | — | — |
+| 2014 | 1,013,452 | 96.5% | 0.2% | 977,643 | 93.6% | 92.9% | 0.8% | 1.0% | 5.3% |
+| 2015 | 958,221 | 97.1% | 0.1% | 930,822 | 94.9% | 94.2% | 0.7% | 0.8% | 4.2% |
+| 2016 | 805,259 | 98.6% | 0.1% | 794,014 | 94.4% | 93.7% | 0.7% | 1.6% | 3.9% |
+| 2017 | 732,301 | 98.5% | 0.1% | 721,093 | 94.7% | 94.1% | 0.6% | 1.2% | 4.0% |
+| 2018 | 240,053 | 98.7% | 0.2% | 236,863 | 95.2% | 94.8% | 0.4% | 0.9% | 3.3% |
+
+| agency | rows | with uid | ambiguous | in timeframe | with aid | strict match | loose match | no assignment records | no shift near ticket |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| CPD | 27,669,739 | 90.0% | 0.1% | 3,359,841 | 94.7% | 94.1% | 0.6% | 1.0% | 4.2% |
+| CPD-Airport | 259,054 | 93.9% | 0.0% | 78,278 | 93.7% | 93.1% | 0.5% | 0.0% | 6.1% |
+| CPD-Other | 357,998 | 94.3% | 0.5% | 222,316 | 90.3% | 88.8% | 1.5% | 3.0% | 6.3% |
 
 ## Penalties of accused officers
 
