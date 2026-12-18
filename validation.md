@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 358 checks pass.
+All 359 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -260,7 +260,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/rank.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 38,466 | 0 |
 | rank stages | the raw stage has the importer's rows less the exact repeats removed | 39,459 | 0 |
 | rank stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 39,458 | 0 |
-| db/rank.parquet | `dt_end` is the next later `dt_start` of a row with the row's `uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start` | 39,458 | 0 |
+| db/rank.parquet | `dt_end` is the day before the next later `dt_start` of a row with the row's `uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start` | 39,458 | 0 |
 | db/stages/keyed/star.parquet | `uid` is null or 16 lowercase hex characters | 148,872 | 0 |
 | db/stages/keyed/star.parquet | `uid_status` is never null | 148,872 | 0 |
 | db/stages/keyed/star.parquet | `uid_reason` is never null | 148,872 | 0 |
@@ -305,14 +305,15 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 1,725,702 | 0 |
 | stop stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `star` variants | 1,729,582 | 0 |
 | stop stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 1,725,729 | 0 |
-| db/unit.parquet | `uid` is null or 16 lowercase hex characters | 115,987 | 0 |
-| db/unit.parquet | `uid_status` is never null | 115,987 | 0 |
-| db/unit.parquet | `uid_reason` is never null | 115,987 | 0 |
-| db/unit.parquet | `uid` is non-null exactly when `uid_status` is resolved | 115,987 | 0 |
-| db/unit.parquet | every `uid` is in the officer lookup | 115,896 | 0 |
-| db/unit.parquet | unique key (uid, dt_start, dt_end, unit) holds among the rows with a non-null `uid` | 115,896 | 0 |
-| unit stages | row count is equal at the raw and keyed stages | 115,987 | 0 |
-| db/unit.parquet | no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release | 115,987 | 0 |
+| db/unit.parquet | `uid` is null or 16 lowercase hex characters | 127,743 | 0 |
+| db/unit.parquet | `uid_status` is never null | 127,743 | 0 |
+| db/unit.parquet | `uid_reason` is never null | 127,743 | 0 |
+| db/unit.parquet | `uid` is non-null exactly when `uid_status` is resolved | 127,743 | 0 |
+| db/unit.parquet | every `uid` is in the officer lookup | 127,337 | 0 |
+| db/unit.parquet | unique key (uid, dt_start, dt_end, unit) holds among the rows with a non-null `uid` | 127,337 | 0 |
+| unit stages | row count is equal at the raw and keyed stages | 127,743 | 0 |
+| db/unit.parquet | `dt_end` is the day before the next later `dt_start` of a row with the row's `uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start`, among the rows whose `release` is `p584936` | 11,756 | 0 |
+| db/unit.parquet | no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release, among the rows whose `release` is `p052262` | 115,987 | 0 |
 | db/stages/raw/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | db/stages/raw/warrant.parquet | no row repeats another row in every column | 312,178 | 0 |
 | db/warrant.parquet | `uid` is null or 16 lowercase hex characters | 311,313 | 0 |
@@ -360,7 +361,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/officer.parquet | unique key uid holds | 35,951 | 0 |
 | db/officer.parquet | `uid` is never null | 35,951 | 0 |
 | db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
-| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,884,853 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,896,294 | 0 |
 | db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
@@ -426,8 +427,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
 | db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | 0 |
 | db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,390 | 0 | — | — |
-| db/stages/raw/unit.parquet | 115,987 | — | — | — | 0 | — | — |
-| db/unit.parquet | 115,987 | — | 91 | — | 1 | — | — |
+| db/stages/raw/unit.parquet | 127,743 | — | — | — | 0 | — | — |
+| db/unit.parquet | 127,743 | — | 406 | — | 20 | — | — |
 | db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | 3 | — |
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
 | db/tie.parquet | 13,915 | — | 0 | 0 | 0 | — | — |
@@ -517,10 +518,13 @@ the release of the columns other than the officer columns.
 
 A source that declares `changes` in `proc/spec.R` has one row per released change of an
 officer's value, from one value to another on one date. Its keyed stage ends the window of
-each change with a `uid` on the next later date of a change of that `uid`, so the changes of
-one `uid` on one date share their window, and leaves the officer's last date open
-(`proc/changes.R`). The previous date of a change is the latest earlier date of a change of
-its `uid`.
+each change with a `uid` on the day before the next later date of a change of that `uid`, so
+the next window starts on the day after the end and the changes of one `uid` on one date
+share their window, and leaves the officer's last date open (`proc/changes.R`). The previous
+date of a change is the latest earlier date of a change of its `uid`. With `where`, the changes
+are the rows it selects, the facts count them alone, and the other rows keep their released
+end. The first changes of a `uid` after its other rows are its changes on its first date of a
+change, when one of its other rows is dated before it.
 
 | fact | value |
 |---|---:|
@@ -535,6 +539,24 @@ its `uid`.
 | `rank`: of them, without a `rank_from` | 345 |
 | `rank`: rows without a `rank` | 442 |
 | `rank`: rows without a `rank_from` | 24,874 |
+| `unit`: rows whose `release` is `p584936`: the changes | 11,756 |
+| `unit`: rows with a `uid` | 11,441 |
+| `unit`: rows with a `dt_end`: a later change of the `uid` ends the window | 4,060 |
+| `unit`: rows with a `uid` and a `dt_start`, without a `dt_end`: the officer's last date | 7,381 |
+| `unit`: rows that share their `uid` and `dt_start` with another row | 2 |
+| `unit`: pairs of `uid` and `dt_start` with two or more rows | 1 |
+| `unit`: changes after an earlier change of their `uid` | 4,059 |
+| `unit`: of them, `unit_from` is a `unit` of the changes on the previous date | 4,059 |
+| `unit`: of them, `unit_from` differs from every `unit` of the changes on the previous date | 0 |
+| `unit`: of them, without a `unit_from` | 0 |
+| `unit`: rows without a `unit` | 0 |
+| `unit`: rows without a `unit_from` | 3,135 |
+| `unit`: other rows with a `uid` and a `dt_start` | 113,799 |
+| `unit`: of them, without a `dt_end` and followed by a later change of their `uid` | 4,272 |
+| `unit`: first changes of a `uid` after its other rows: the changes on its first `dt_start` of a change | 4,272 |
+| `unit`: of them, `unit_from` is a `unit` of the `uid`'s other rows on their latest `dt_start` before the change | 4,262 |
+| `unit`: of them, `unit_from` differs from every such `unit` | 10 |
+| `unit`: of them, without a `unit_from` | 0 |
 
 ## Intervals
 
@@ -543,10 +565,12 @@ officer's value, from its first to its last day, kept as released: a window with
 open, and a window can end before it starts or share its start with another window of the
 same officer. No start or end may be after the `as_of` date of the release. The consecutive
 windows of one `uid` are its windows with a start in the order of their start, their end, an
-open end last, and their value.
+open end last, and their value. With `where`, the windows are the rows it selects, and the
+facts count them alone.
 
 | fact | value |
 |---|---:|
+| `unit`: rows whose `release` is `p052262`: the windows | 115,987 |
 | `unit`: rows with a `uid` | 115,896 |
 | `unit`: rows without a `dt_start` | 2,103 |
 | `unit`: rows without a `dt_end`: open windows | 32,001 |
@@ -567,8 +591,8 @@ open end last, and their value.
 ## Importer counts
 
 The importer of a source that declares `tally` in `proc/spec.R` counts, by release, the rows
-it reads from its files, the rows it leaves out and the values it changes by rule, before it
-keeps the newest release of each record (`tally()` in `import/<name>.R`).
+it reads from its files, the rows it leaves out and the values it changes by rule, before any
+rule that keeps the newest release of each record (`tally()` in `import/<name>.R`).
 
 | fact | value |
 |---|---:|
@@ -611,6 +635,12 @@ keeps the newest release of each record (`tally()` in `import/<name>.R`).
 | `force_weapon`: p046360: rows read | 48,389 |
 | `force_weapon`: p046360: rows left out: report in no report file | 1 |
 | `force_weapon`: p046360: descriptions set to null: a line break | 2 |
+| `unit`: p052262: rows read | 115,987 |
+| `unit`: p584936: rows read | 117,796 |
+| `unit`: p584936: rows left out: dated before 1930, a placeholder date | 677 |
+| `unit`: p584936: rows left out: dated from 1930 to 2016-10-12, the query date of p052262 | 105,362 |
+| `unit`: p584936: rows left out: dated after 2020-06-25, the as-of date | 1 |
+| `unit`: p584936: rows left out: without a date | 0 |
 
 ## Badge history and fallback
 
