@@ -303,6 +303,16 @@ sources <- function() {
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
          unique = c("contact_id", "role")),
+    # The education sheet of p606699, beside its military sheet: one row per
+    # released record of a college that a member attended. Its officers join
+    # on the full key, as military's do, but never feed the officer lookup,
+    # so that the lookup and the other tables stay as they are. The release
+    # repeats no record, so the source is not distinct. An officer can have
+    # several records of one college, and of one college and degree type,
+    # but one of a college, degree type and major.
+    list(name = "education", key = "regular", on = k, event = FALSE, lookup = FALSE,
+         order = "uid", stages = list(raw = officer_name),
+         unique = c("uid", "college", "degree_type", "major")),
     # A force report names one officer. Its officer columns are the fields of
     # that officer, as the release that names the `uid` gives them: the middle
     # initial, gender, race, age and appointment date, the assignment, rank

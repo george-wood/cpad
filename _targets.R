@@ -57,7 +57,7 @@
 #'   complaint_penalty, force_action, force_charge, force_discharge,
 #'   force_review, force_weapon
 #'                                 (1 stage)   -> db/<name>.parquet
-#'   award, force_status, military, rank, unit, warrant
+#'   award, education, force_status, military, rank, unit, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop, ticket
 #'                                 (3 stages)  -> db/<name>.parquet
