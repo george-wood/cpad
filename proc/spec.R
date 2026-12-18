@@ -7,9 +7,10 @@
 #' stage outputs lives on disk, the row order of each output file, each
 #' source's identifier and unique key, the columns that refer to another
 #' source's rows, the release rule of a source released more than once, the
-#' windows of a source of changes, the sources that feed the badge history or
-#' take the star + date fallback, the source of the officers' demographics,
-#' the table of tied shift candidates and the officer table.
+#' windows of a source of changes, the released windows of a source of
+#' intervals, the sources that feed the badge history or take the star + date
+#' fallback, the source of the officers' demographics, the table of tied shift
+#' candidates and the officer table.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -129,6 +130,15 @@ box::use(
 #'            and without a `uid` (`proc/changes.R`). `validation.md` checks
 #'            `end` and counts the changes that share a date, that do not
 #'            start from the officer's previous value, and that lack a value.
+#'   intervals list, optional, only with a UID join. Each row is a window of
+#'            an officer's value of the column `value`, released with its
+#'            first day in the column `start` and its last in the column `end`,
+#'            null for an open window. `as_of` is the date, "YYYY-MM-DD", on
+#'            which the release was drawn. The windows are kept as released.
+#'            `validation.md` checks that no `start` or `end` is after `as_of`
+#'            and counts the windows without a start, an end or a value, those
+#'            that end before or on their start, those that share a `uid` and
+#'            start, and how each window of a `uid` meets the next.
 #'   tally    logical, optional (default FALSE). Whether the importer counts,
 #'            with `tally()`, the rows it reads and leaves out and the values
 #'            it changes by rule, as a named numeric vector. A tally_<name>
@@ -143,7 +153,7 @@ box::use(
 #'            such column is one of its values.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary`, `releases`,
-#' `changes` and `references` in the built files.
+#' `changes`, `intervals` and `references` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -325,6 +335,16 @@ sources <- function() {
          lookup = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
          unique = c("stop_id", "role"),
          badge_evidence = list(kind = "observed", date = "dt")),
+    # The unit history of p052262, one row per released assignment window of
+    # an officer, from its start to its end as released, drawn on 2016-10-12.
+    # Its officers join on the full key, but never feed the officer lookup, so
+    # that the lookup and the other tables stay as they are. It has no star,
+    # so no star + date fallback. One officer's windows can share a start,
+    # and are unique by start, end and unit.
+    list(name = "unit", key = "regular", on = k, event = FALSE, lookup = FALSE,
+         order = c("uid", "dt_start"), stages = list(raw = c(officer_name, "dt_start")),
+         unique = c("uid", "dt_start", "dt_end", "unit"),
+         intervals = list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12")),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.
@@ -342,7 +362,7 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "demographics", "releases", "changes", "tally", "references")
+            "badge_consumer", "demographics", "releases", "changes", "intervals", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -350,7 +370,8 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' logical field that is not TRUE or FALSE or a `lookup` that is not TRUE,
 #' FALSE or "complete", or declares `vary` or `keyed_vary` without
 #' `distinct`, or a malformed `releases` or one without an `id`, a UID join
-#' and `distinct`, or a malformed `changes` or one without a UID join. Stops
+#' and `distinct`, or a malformed `changes` or one without a UID join, or a
+#' malformed `intervals` or one without a UID join. Stops
 #' when a source declares `partition`
 #' without a regular UID join and a list of keys in `on` named by distinct
 #' values, or such a list without `partition`, and when a reference does not
@@ -445,6 +466,20 @@ check_sources <- function(sources) {
              "`from` and `to`.")
       }
       if (identical(s$key, "none")) fail(s$name, "declares `changes` without a UID join.")
+    }
+    intervals <- s$intervals
+    if (!is.null(intervals)) {
+      one <- function(x) text(x) && length(x) == 1L
+      if (!is.list(intervals) || length(intervals) != 4L ||
+            !setequal(names(intervals), c("start", "end", "value", "as_of")) ||
+            !all(vapply(intervals, one, logical(1))) ||
+            anyDuplicated(unlist(intervals[c("start", "end", "value")])) ||
+            !grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", intervals$as_of) ||
+            is.na(as.Date(intervals$as_of, format = "%Y-%m-%d"))) {
+        fail(s$name, "declares `intervals`, which must be a list of three distinct columns, `start`, `end` ",
+             "and `value`, and the date `as_of` as \"YYYY-MM-DD\".")
+      }
+      if (identical(s$key, "none")) fail(s$name, "declares `intervals` without a UID join.")
     }
     if (!is.null(s$references) && (!text(names(s$references)) ||
                                      !all(vapply(s$references, reference_ok, logical(1))))) {

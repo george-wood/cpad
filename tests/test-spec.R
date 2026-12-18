@@ -95,6 +95,24 @@ test_that("a source of changes declares four distinct columns and a UID join", {
   expect_identical(spec$stage_path(rank, "keyed"), "db/rank.parquet")
 })
 
+test_that("a source of intervals declares three distinct columns, its as-of date and a UID join", {
+  rule <- list(start = "dt_start", end = "dt_end", value = "post", as_of = "2016-10-12")
+  spanning <- c(joined, list(intervals = rule))
+  expect_identical(spec$check_sources(list(spanning))[[1L]]$intervals, rule)
+  malformed <- paste("source `joined` declares `intervals`, which must be a list of three distinct columns,",
+                     "`start`, `end` and `value`, and the date `as_of` as \"YYYY-MM-DD\"")
+  for (bad in list(rule[-4L], c(rule, list(extra = "x")), unlist(rule), modifyList(rule, list(end = "dt_start")),
+                   modifyList(rule, list(value = c("a", "b"))), modifyList(rule, list(start = "")),
+                   modifyList(rule, list(as_of = "2016/10/12")), modifyList(rule, list(as_of = "2016-02-30")),
+                   modifyList(rule, list(as_of = "2016-10-12 x")),
+                   modifyList(rule, list(as_of = as.Date("2016-10-12"))),
+                   stats::setNames(rule, c("start", "stop", "value", "as_of")))) {
+    expect_error(spec$check_sources(list(c(joined, list(intervals = bad)))), malformed, fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(modifyList(spanning, list(key = "none")))),
+               "source `joined` declares `intervals` without a UID join", fixed = TRUE)
+})
+
 test_that("the defaults are filled once and the selectors read them", {
   filled <- spec$check_sources(list(plain, joined))
   expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "tally", "vary", "keyed_vary")],

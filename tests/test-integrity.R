@@ -928,6 +928,83 @@ test_that("a source of changes checks the end of each window and counts its chan
   unlink(missing, recursive = TRUE)
 })
 
+test_that("a source of intervals checks its as-of date and counts its released windows", {
+  # The first officer's windows meet the next on the day after, on the end
+  # day and before the end, one ends the day before it starts and shares its
+  # start with an open window; the second has a one-day window, a gap, an
+  # open window without a value and a later window; one row has no uid and no
+  # dates, one no start, and two without a uid share a start. The rows are
+  # out of order.
+  post <- list(name = "post", key = "regular", event = FALSE, order = c("uid", "dt_start"),
+               intervals = list(start = "dt_start", end = "dt_end", value = "post", as_of = "2016-10-12"))
+  specs <- c(sources, list(post))
+  keyed <- pl$DataFrame(
+    post = c("C", "A", "D", NA, "B", "A", "C", "B", "A", "E", "A", "B"),
+    dt_start = as.Date(c("2002-06-30", "2001-01-01", "2002-12-01", "2007-01-01", "2002-01-01", "2005-01-01",
+                         "2002-12-01", "2008-01-01", NA, NA, "2001-01-01", "2001-01-01")),
+    dt_end = as.Date(c("2002-12-31", "2001-12-31", NA, NA, "2002-06-30", "2005-01-01", "2002-11-30",
+                       "2009-01-01", NA, "2003-01-01", "2001-06-30", NA)),
+    uid = c(id16(c(1, 1, 1, 2, 1, 2, 1, 2)), NA, id16(3), NA, NA),
+    uid_status = c(rep("resolved", 8L), "unmatched", "resolved", "unmatched", "unmatched"),
+    uid_reason = c(rep("officer_profile", 8L), "no_officer_candidate", "officer_profile",
+                   rep("no_officer_candidate", 2L))
+  )
+  build <- function(edit = function(frame) frame) {
+    root <- fixture()
+    write_at(keyed$select("post", "dt_start", "dt_end", pl$lit("ONE")$alias("last_name")), root,
+             "db/stages/raw/post.parquet")
+    write_at(edit(keyed), root, "db/post.parquet")
+    root
+  }
+  check <- "db/post.parquet: no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release"
+  of_check <- function(result) {
+    checks <- result$checks
+    row <- checks[paste(checks$table, checks$check, sep = ": ") == check, ]
+    c(row$checked, row$failed)
+  }
+  root <- build()
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  expect_equal(of_check(result), c(12, 0))
+  expect_identical(result$intervals$value,
+                   c("9", "2", "4", "1", "1", "1", "1", "1", "2", "1", "6", "1", "2", "1", "1", "1"))
+  expect_identical(result$intervals$fact[c(3L, 7L, 11L, 16L)],
+                   c("`post`: rows without a `dt_end`: open windows",
+                     "`post`: of them, `dt_end` is the day before `dt_start`",
+                     "`post`: pairs of consecutive windows of one `uid`, by `dt_start`",
+                     "`post`: of them, the next starts later than the day after the first's `dt_end`"))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = specs, root = root, removed = removed))
+  expect_true(all(c("## Intervals", "| `post`: rows with a `uid` | 9 |",
+                    "| `post`: pairs of `uid` and `dt_start` with two or more rows | 1 |") %in% readLines(out)))
+  # Without a source of intervals, there are no interval facts.
+  expect_identical(run(root)$intervals, NULL)
+
+  # A start after the as-of date, an end after it, and both on one row.
+  cases <- list(
+    list(edit = set_value("dt_start", 10L, as.Date("2016-10-13")), failed = 1),
+    list(edit = set_value("dt_end", 8L, as.Date("2017-01-01")), failed = 1),
+    list(edit = function(frame) {
+      set_value("dt_end", 4L, as.Date("2020-01-01"))(set_value("dt_start", 4L, as.Date("2019-01-01"))(frame))
+    }, failed = 1)
+  )
+  for (case in cases) {
+    doctored <- build(case$edit)
+    result <- run(doctored, specs)
+    expect_identical(failures(result), check)
+    expect_equal(of_check(result), c(12, case$failed))
+    unlink(doctored, recursive = TRUE)
+  }
+  # The as-of date itself is not after it.
+  edge <- build(set_value("dt_end", 8L, as.Date("2016-10-12")))
+  expect_identical(failures(run(edge, specs)), character())
+  unlink(edge, recursive = TRUE)
+  missing <- build(function(frame) frame$drop("post"))
+  expect_identical(failures(run(missing, specs)), paste(check, "(column `post` is missing)"))
+  unlink(missing, recursive = TRUE)
+})
+
 test_that("a reference to another source fails on a value that source lacks, or a null", {
   parent <- list(name = "parent", key = "none", event = FALSE, order = "parent_id", unique = "parent_id")
   child <- list(name = "child", key = "none", event = FALSE, order = c("parent_id", "item"),

@@ -43,6 +43,12 @@
 #' that share a date, that do not start from the officer's previous value and
 #' that lack a value.
 #'
+#' A source that declares `intervals` has its released windows, kept as
+#' released, at its keyed stage. `check_intervals()` checks that none starts
+#' or ends after the release's `as_of` and counts the windows without a start,
+#' an end or a value, those that end before or on their start, those that
+#' share a `uid` and start, and how each window of a `uid` meets the next.
+#'
 #' A source that declares `tally` has its importer's counts, as `tally()`
 #' returns them, passed in as `tallies`, and the report lists them.
 #'
@@ -935,6 +941,88 @@ check_changes <- function(s, root) {
   list(checks = checks, facts = facts)
 }
 
+# The released windows of a source of intervals `s` (`intervals` in
+# `proc/spec.R`) in its keyed stage, kept as released. No `start` or `end` is
+# after the release's `as_of`. The facts count the rows with a `uid`, the
+# rows without a `start`, an `end`, both, or a `value`, the rows that end
+# before their start, of them those that end the day before, and those that
+# end on their start; among the rows with a `uid` and a `start`, the rows
+# that share both with another row and the pairs with two or more rows; and
+# the pairs of consecutive windows of one `uid`, in the order of `start`,
+# `end` (an open end last) and `value`, by whether the first is open or the
+# next starts on the day after its end, on its end, before it or later.
+check_intervals <- function(s, root) {
+  rule <- s$intervals
+  start <- rule$start
+  end <- rule$end
+  value <- rule$value
+  path <- spec$stage_path(s, "keyed")
+  frame <- pl$scan_parquet(file.path(root, path))
+  check <- sprintf("no `%s` or `%s` is after %s, the `as_of` of the release", start, end, rule$as_of)
+  missing <- missing_checks(path, check, c("uid", start, end, value), names(frame$collect_schema()))
+  if (!is.null(missing)) return(list(checks = missing, facts = NULL))
+  first <- pl$col(start)
+  last <- pl$col(end)
+  as_of <- pl$lit(as.Date(rule$as_of))
+  before <- last$lt(first)$fill_null(FALSE)
+  totals <- collect_list(frame$select(
+    pl$len()$alias("rows"),
+    (first$gt(as_of)$fill_null(FALSE) | last$gt(as_of)$fill_null(FALSE))$sum()$alias("late"),
+    pl$col("uid")$is_not_null()$sum()$alias("uid"),
+    first$is_null()$sum()$alias("no_start"),
+    last$is_null()$sum()$alias("no_end"),
+    (first$is_null() & last$is_null())$sum()$alias("neither"),
+    pl$col(value)$is_null()$sum()$alias("no_value"),
+    before$sum()$alias("before"),
+    (before & last$dt$offset_by("1d")$eq(first))$sum()$alias("day_before"),
+    last$eq(first)$fill_null(FALSE)$sum()$alias("same_day")
+  ))
+  checks <- checks_of(path, check, totals$rows, totals$late)
+
+  dated <- frame$filter(pl$col("uid")$is_not_null() & first$is_not_null())
+  shared <- collect_list(dated$group_by("uid", start)$agg(pl$len()$alias("n"))$
+    filter(pl$col("n")$gt(1L))$select(pl$len()$alias("pairs"), pl$col("n")$sum()$alias("rows")))
+  # Each window of a `uid` beside the start of the next.
+  following <- dated$select("uid", start, end, value)$
+    sort("uid", start, end, value, nulls_last = TRUE)$
+    with_columns(first$shift(-1L)$over("uid")$alias(".next"))$
+    filter(pl$col(".next")$is_not_null())
+  day_after <- last$dt$offset_by("1d")
+  meets <- collect_list(following$select(
+    pl$len()$alias("pairs"),
+    last$is_null()$sum()$alias("open"),
+    pl$col(".next")$eq(day_after)$fill_null(FALSE)$sum()$alias("next_day"),
+    pl$col(".next")$eq(last)$fill_null(FALSE)$sum()$alias("end_day"),
+    pl$col(".next")$lt(last)$fill_null(FALSE)$sum()$alias("overlap"),
+    pl$col(".next")$gt(day_after)$fill_null(FALSE)$sum()$alias("gap")
+  ))
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  facts <- data.frame(
+    fact = label(c(
+      "rows with a `uid`",
+      sprintf("rows without a `%s`", start),
+      sprintf("rows without a `%s`: open windows", end),
+      sprintf("rows with neither a `%s` nor a `%s`", start, end),
+      sprintf("rows without a `%s`", value),
+      sprintf("rows whose `%s` is before their `%s`", end, start),
+      sprintf("of them, `%s` is the day before `%s`", end, start),
+      sprintf("rows whose `%s` is their `%s`", end, start),
+      sprintf("rows with a `uid` that share their `uid` and `%s` with another row", start),
+      sprintf("pairs of `uid` and `%s` with two or more rows", start),
+      sprintf("pairs of consecutive windows of one `uid`, by `%s`", start),
+      sprintf("of them, the first has no `%s`", end),
+      sprintf("of them, the next starts on the day after the first's `%s`", end),
+      sprintf("of them, the next starts on the first's `%s`", end),
+      sprintf("of them, the next starts before the first's `%s`", end),
+      sprintf("of them, the next starts later than the day after the first's `%s`", end)
+    )),
+    value = number(c(totals$uid, totals$no_start, totals$no_end, totals$neither, totals$no_value,
+                     totals$before, totals$day_before, totals$same_day, shared$rows, shared$pairs,
+                     meets$pairs, meets$open, meets$next_day, meets$end_day, meets$overlap, meets$gap))
+  )
+  list(checks = checks, facts = facts)
+}
+
 # ---------------------------------------------------------------------------
 # Tied candidates.
 # ---------------------------------------------------------------------------
@@ -1257,8 +1345,8 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' `checks` (one row per check, with the rows checked and the violations, NA
 #' for a missing column), the `facts` of each table, the counts of `officers`
 #' by supporting sources, the counts of the `officer_table`, the `badge`
-#' facts, the facts of the sources that declare `releases` and `changes` and
-#' the `tallies` of the sources that declare `tally`.
+#' facts, the facts of the sources that declare `releases`, `changes` and
+#' `intervals` and the `tallies` of the sources that declare `tally`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1314,6 +1402,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   facts <- list()
   release_facts <- NULL
   change_facts <- NULL
+  interval_facts <- NULL
   for (s in sources) {
     rows <- numeric()
     distinct <- s$distinct
@@ -1345,6 +1434,11 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       checks[[length(checks) + 1L]] <- windows$checks
       change_facts <- rbind(change_facts, windows$facts)
     }
+    if (!is.null(s$intervals)) {
+      spans <- check_intervals(s, root)
+      checks[[length(checks) + 1L]] <- spans$checks
+      interval_facts <- rbind(interval_facts, spans$facts)
+    }
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
     if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
   }
@@ -1375,7 +1469,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
        officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
-       releases = release_facts, changes = change_facts, tallies = tally_facts)
+       releases = release_facts, changes = change_facts, intervals = interval_facts, tallies = tally_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1503,6 +1597,21 @@ report <- function(result) {
       "| fact | value |",
       "|---|---:|",
       sprintf("| %s | %s |", result$changes$fact, result$changes$value)
+    ),
+    if (!is.null(result$intervals)) c(
+      "",
+      "## Intervals",
+      "",
+      "A source that declares `intervals` in `proc/spec.R` has one row per released window of an",
+      "officer's value, from its first to its last day, kept as released: a window without an end is",
+      "open, and a window can end before it starts or share its start with another window of the",
+      "same officer. No start or end may be after the `as_of` date of the release. The consecutive",
+      "windows of one `uid` are its windows with a start in the order of their start, their end, an",
+      "open end last, and their value.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$intervals$fact, result$intervals$value)
     ),
     if (!is.null(result$tallies)) c(
       "",
