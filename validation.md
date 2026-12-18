@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 350 checks pass.
+All 358 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -305,6 +305,14 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stop.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 1,725,702 | 0 |
 | stop stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `star` variants | 1,729,582 | 0 |
 | stop stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 1,725,729 | 0 |
+| db/unit.parquet | `uid` is null or 16 lowercase hex characters | 115,987 | 0 |
+| db/unit.parquet | `uid_status` is never null | 115,987 | 0 |
+| db/unit.parquet | `uid_reason` is never null | 115,987 | 0 |
+| db/unit.parquet | `uid` is non-null exactly when `uid_status` is resolved | 115,987 | 0 |
+| db/unit.parquet | every `uid` is in the officer lookup | 115,896 | 0 |
+| db/unit.parquet | unique key (uid, dt_start, dt_end, unit) holds among the rows with a non-null `uid` | 115,896 | 0 |
+| unit stages | row count is equal at the raw and keyed stages | 115,987 | 0 |
+| db/unit.parquet | no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release | 115,987 | 0 |
 | db/stages/raw/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | db/stages/raw/warrant.parquet | no row repeats another row in every column | 312,178 | 0 |
 | db/warrant.parquet | `uid` is null or 16 lowercase hex characters | 311,313 | 0 |
@@ -352,7 +360,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/officer.parquet | unique key uid holds | 35,951 | 0 |
 | db/officer.parquet | `uid` is never null | 35,951 | 0 |
 | db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
-| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,768,957 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,884,853 | 0 |
 | db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
@@ -418,6 +426,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/stop.parquet | 1,725,729 | 611,941 | — | — | 0 | 2,502 | 1,351 |
 | db/stages/keyed/stop.parquet | 1,725,729 | 611,941 | 27 | — | 0 | 0 | 0 |
 | db/stop.parquet | 1,725,729 | 611,941 | 27 | 211,390 | 0 | — | — |
+| db/stages/raw/unit.parquet | 115,987 | — | — | — | 0 | — | — |
+| db/unit.parquet | 115,987 | — | 91 | — | 1 | — | — |
 | db/stages/raw/warrant.parquet | 312,178 | 21,045 | — | — | 0 | 3 | — |
 | db/warrant.parquet | 311,313 | 21,045 | 21,046 | — | 0 | 0 | 865 |
 | db/tie.parquet | 13,915 | — | 0 | 0 | 0 | — | — |
@@ -525,6 +535,34 @@ its `uid`.
 | `rank`: of them, without a `rank_from` | 345 |
 | `rank`: rows without a `rank` | 442 |
 | `rank`: rows without a `rank_from` | 24,874 |
+
+## Intervals
+
+A source that declares `intervals` in `proc/spec.R` has one row per released window of an
+officer's value, from its first to its last day, kept as released: a window without an end is
+open, and a window can end before it starts or share its start with another window of the
+same officer. No start or end may be after the `as_of` date of the release. The consecutive
+windows of one `uid` are its windows with a start in the order of their start, their end, an
+open end last, and their value.
+
+| fact | value |
+|---|---:|
+| `unit`: rows with a `uid` | 115,896 |
+| `unit`: rows without a `dt_start` | 2,103 |
+| `unit`: rows without a `dt_end`: open windows | 32,001 |
+| `unit`: rows with neither a `dt_start` nor a `dt_end` | 2,102 |
+| `unit`: rows without a `unit` | 842 |
+| `unit`: rows whose `dt_end` is before their `dt_start` | 6,860 |
+| `unit`: of them, `dt_end` is the day before `dt_start` | 5,957 |
+| `unit`: rows whose `dt_end` is their `dt_start` | 77 |
+| `unit`: rows with a `uid` that share their `uid` and `dt_start` with another row | 13,211 |
+| `unit`: pairs of `uid` and `dt_start` with two or more rows | 6,603 |
+| `unit`: pairs of consecutive windows of one `uid`, by `dt_start` | 83,906 |
+| `unit`: of them, the first has no `dt_end` | 332 |
+| `unit`: of them, the next starts on the day after the first's `dt_end` | 80,392 |
+| `unit`: of them, the next starts on the first's `dt_end` | 134 |
+| `unit`: of them, the next starts before the first's `dt_end` | 913 |
+| `unit`: of them, the next starts later than the day after the first's `dt_end` | 2,135 |
 
 ## Importer counts
 
