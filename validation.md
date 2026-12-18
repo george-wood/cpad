@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 360 checks pass.
+All 389 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -83,11 +83,11 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/award.parquet | identifier `award_id` is never null | 114,027 | 0 |
 | db/award.parquet | unique key award_id holds | 114,027 | 0 |
 | award stages | row count is equal at the raw and keyed stages | 114,027 | 0 |
-| db/complaint.parquet | identifier `complaint_id` is never null | 96,256 | 0 |
-| db/complaint.parquet | unique key complaint_id holds | 96,256 | 0 |
-| db/complaint.parquet | no row repeats another row in every column | 96,256 | 0 |
-| db/complaint.parquet | no two rows agree in every column other than `city`, `state`, `beat`, `location_code`, `complainant_type`, `biased_language` and `current_status` | 96,256 | 0 |
-| complaint stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `city`, `state`, `beat`, `location_code`, `complainant_type`, `biased_language` and `current_status` variants | 162,653 | 0 |
+| db/complaint.parquet | identifier `complaint_id` is never null | 127,576 | 0 |
+| db/complaint.parquet | unique key complaint_id holds | 127,576 | 0 |
+| db/complaint.parquet | no row repeats another row in every column | 127,576 | 0 |
+| db/complaint.parquet | no two rows agree in every column other than `city`, `state`, `beat`, `location_code`, `complainant_type`, `biased_language` and `current_status` | 127,576 | 0 |
+| complaint stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `city`, `state`, `beat`, `location_code`, `complainant_type`, `biased_language` and `current_status` variants | 193,973 | 0 |
 | db/stages/raw/complaint_accused.parquet | identifier `accused_id` is never null | 148,063 | 0 |
 | db/stages/raw/complaint_accused.parquet | unique key accused_id holds | 148,063 | 0 |
 | db/stages/raw/complaint_accused.parquet | no row repeats another row in every column | 148,063 | 0 |
@@ -133,14 +133,41 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | complaint_allegation stages | the raw stage has the importer's rows less the exact repeats removed and the rows collapsed as `recommended_finding` variants | 199,817 | 0 |
 | db/complaint_allegation.parquet | every `complaint_id` is in db/complaint.parquet | 199,777 | 0 |
 | db/complaint_allegation.parquet | every `accused_id` is in db/complaint_accused.parquet | 199,777 | 0 |
-| db/complaint_force.parquet | unique key (complaint_id, force_id) holds | 2,627 | 0 |
-| db/complaint_force.parquet | every `complaint_id` is in db/complaint.parquet | 2,627 | 0 |
-| db/complaint_force.parquet | every `force_id` is in db/force.parquet, among the rows whose `source` is `force` or `both` | 1,987 | 0 |
+| db/complaint_civilian_witness.parquet | every `complaint_id` is in db/complaint.parquet | 21,999 | 0 |
+| db/complaint_complainant.parquet | every `complaint_id` is in db/complaint.parquet | 73,332 | 0 |
+| db/complaint_force.parquet | unique key (complaint_id, force_id) holds | 6,113 | 0 |
+| db/complaint_force.parquet | every `complaint_id` is in db/complaint.parquet | 6,113 | 0 |
+| db/complaint_force.parquet | every `force_id` is in db/force.parquet, among the rows whose `source` is `force` or `both` | 5,473 | 0 |
+| db/stages/raw/complaint_investigator.parquet | no row repeats another row in every column | 227,510 | 0 |
+| db/complaint_investigator.parquet | `uid` is null or 16 lowercase hex characters | 227,508 | 0 |
+| db/complaint_investigator.parquet | `uid_status` is never null | 227,508 | 0 |
+| db/complaint_investigator.parquet | `uid_reason` is never null | 227,508 | 0 |
+| db/complaint_investigator.parquet | `uid` is non-null exactly when `uid_status` is resolved | 227,508 | 0 |
+| db/complaint_investigator.parquet | every `uid` is in the officer lookup | 119,256 | 0 |
+| db/complaint_investigator.parquet | unique key (complaint_id, uid, assigned, investigator_type) holds among the rows with a non-null `uid` | 119,256 | 0 |
+| db/complaint_investigator.parquet | no row with a non-null `uid` repeats another row in every column | 119,256 | 0 |
+| db/complaint_investigator.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` and `star` | 119,256 | 0 |
+| complaint_investigator stages | the raw stage has the importer's rows less the exact repeats removed | 230,631 | 0 |
+| complaint_investigator stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 227,510 | 0 |
+| db/complaint_investigator.parquet | every `complaint_id` is in db/complaint.parquet | 227,508 | 0 |
 | db/complaint_penalty.parquet | unique key (accused_id, complaint_id, system, stage, penalty, days, status, code) holds | 97,293 | 0 |
 | db/complaint_penalty.parquet | no row repeats another row in every column | 97,293 | 0 |
 | complaint_penalty stages | the raw stage has the importer's rows less the exact repeats removed | 97,293 | 0 |
 | db/complaint_penalty.parquet | every `complaint_id` is in db/complaint.parquet | 97,293 | 0 |
 | db/complaint_penalty.parquet | every `accused_id` is in db/complaint_accused.parquet | 97,293 | 0 |
+| db/complaint_subject.parquet | every `complaint_id` is in db/complaint.parquet | 73,238 | 0 |
+| db/stages/raw/complaint_witness.parquet | no row repeats another row in every column | 26,108 | 0 |
+| db/complaint_witness.parquet | `uid` is null or 16 lowercase hex characters | 26,108 | 0 |
+| db/complaint_witness.parquet | `uid_status` is never null | 26,108 | 0 |
+| db/complaint_witness.parquet | `uid_reason` is never null | 26,108 | 0 |
+| db/complaint_witness.parquet | `uid` is non-null exactly when `uid_status` is resolved | 26,108 | 0 |
+| db/complaint_witness.parquet | every `uid` is in the officer lookup | 24,833 | 0 |
+| db/complaint_witness.parquet | unique key (complaint_id, uid) holds among the rows with a non-null `uid` | 24,833 | 0 |
+| db/complaint_witness.parquet | no row with a non-null `uid` repeats another row in every column | 24,833 | 0 |
+| db/complaint_witness.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 24,833 | 0 |
+| complaint_witness stages | the raw stage has the importer's rows less the exact repeats removed | 26,110 | 0 |
+| complaint_witness stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 26,108 | 0 |
+| db/complaint_witness.parquet | every `complaint_id` is in db/complaint.parquet | 26,108 | 0 |
 | db/stages/raw/contact.parquet | identifier `contact_id` is never null | 4,235,178 | 0 |
 | db/stages/raw/contact.parquet | unique key (contact_id, role) holds | 4,235,178 | 0 |
 | db/stages/raw/contact.parquet | no row repeats another row in every column | 4,235,178 | 0 |
@@ -351,6 +378,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/badge.parquet | observed rows are the distinct (`uid`, `star`) pairs of each observed source's rows resolved by name with a star and a date | 31,646 | 0 |
 | db/stages/keyed/complaint_accused.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 148,063 | 0 |
 | db/stages/keyed/complaint_accused.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 84,122 | 0 |
+| db/complaint_investigator.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 227,508 | 0 |
+| db/complaint_investigator.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 72,386 | 0 |
 | db/force_status.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 264,892 | 0 |
 | db/force_status.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 217,373 | 0 |
 | db/rank.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 39,458 | 0 |
@@ -362,7 +391,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/officer.parquet | unique key uid holds | 35,951 | 0 |
 | db/officer.parquet | `uid` is never null | 35,951 | 0 |
 | db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
-| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,896,294 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 81,040,383 | 0 |
 | db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
@@ -398,13 +427,20 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/award.parquet | 114,027 | 114,027 | — | — | 0 | — | — |
 | db/award.parquet | 114,027 | 114,027 | 4 | — | 0 | — | — |
 | db/beat.parquet | 47,063 | — | — | — | 0 | — | — |
-| db/complaint.parquet | 96,256 | 96,256 | — | — | 0 | 64,612 | 1,785 |
+| db/complaint.parquet | 127,576 | 127,576 | — | — | 0 | 64,612 | 1,785 |
 | db/stages/raw/complaint_accused.parquet | 148,063 | 148,063 | — | — | 0 | 0 | 31 |
 | db/stages/keyed/complaint_accused.parquet | 148,063 | 148,063 | 39,817 | — | 0 | 0 | 0 |
 | db/complaint_accused.parquet | 148,063 | 148,063 | 39,817 | 136,516 | 0 | — | — |
 | db/complaint_allegation.parquet | 199,777 | — | — | — | 0 | 0 | 40 |
-| db/complaint_force.parquet | 2,627 | — | — | — | 0 | — | — |
+| db/complaint_civilian_witness.parquet | 21,999 | — | — | — | 1,697 | — | — |
+| db/complaint_complainant.parquet | 73,332 | — | — | — | 539 | — | — |
+| db/complaint_force.parquet | 6,113 | — | — | — | 0 | — | — |
+| db/stages/raw/complaint_investigator.parquet | 227,510 | — | — | — | 0 | 3,121 | — |
+| db/complaint_investigator.parquet | 227,508 | — | 108,252 | — | 15 | 0 | 2 |
 | db/complaint_penalty.parquet | 97,293 | — | — | — | 0 | 0 | — |
+| db/complaint_subject.parquet | 73,238 | — | — | — | 934 | — | — |
+| db/stages/raw/complaint_witness.parquet | 26,108 | — | — | — | 0 | 2 | — |
+| db/complaint_witness.parquet | 26,108 | — | 1,275 | — | 17 | 0 | 0 |
 | db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
 | db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | — | 0 | 0 | 0 |
 | db/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | 2,324,061 | 0 | — | — |
@@ -604,6 +640,32 @@ rule that keeps the newest release of each record (`tally()` in `import/<name>.R
 
 | fact | value |
 |---|---:|
+| `complaint`: clear: logs without a case row: a row, named by the accused file | 6 |
+| `complaint`: clear: logs without a case row: a row, named only by the people files | 31,320 |
+| `complaint`: clear: logs without a case row: no row, only rows with nothing but the log number | 136 |
+| `complaint`: cms: logs without a case row: a row, named by the accused file | 0 |
+| `complaint`: cms: logs without a case row: a row, named only by the people files | 0 |
+| `complaint`: cms: logs without a case row: no row, only rows with nothing but the log number | 0 |
+| `complaint_civilian_witness`: clear: rows read | 132,148 |
+| `complaint_civilian_witness`: clear: rows left out: nothing but the log number | 111,161 |
+| `complaint_civilian_witness`: cms: rows read | 3,970 |
+| `complaint_civilian_witness`: cms: rows left out: nothing but the log number | 2,958 |
+| `complaint_complainant`: clear: rows read | 127,183 |
+| `complaint_complainant`: clear: rows left out: nothing but the log number | 57,791 |
+| `complaint_complainant`: cms: rows read | 4,364 |
+| `complaint_complainant`: cms: rows left out: nothing but the log number | 424 |
+| `complaint_investigator`: clear: rows read | 219,540 |
+| `complaint_investigator`: clear: rows left out: nothing but the log number | 0 |
+| `complaint_investigator`: cms: rows read | 11,559 |
+| `complaint_investigator`: cms: rows left out: nothing but the log number | 468 |
+| `complaint_subject`: clear: rows read | 134,028 |
+| `complaint_subject`: clear: rows left out: nothing but the log number | 63,733 |
+| `complaint_subject`: cms: rows read | 4,029 |
+| `complaint_subject`: cms: rows left out: nothing but the log number | 1,086 |
+| `complaint_witness`: clear: rows read | 140,506 |
+| `complaint_witness`: clear: rows left out: nothing but the log number | 115,414 |
+| `complaint_witness`: cms: rows read | 4,226 |
+| `complaint_witness`: cms: rows left out: nothing but the log number | 3,208 |
 | `force_discharge`: p583646: rows read | 573 |
 | `force_discharge`: p583646: rows left out: report in no report file | 0 |
 | `force_discharge`: p583646: free-text values set to null: a line break | 0 |
@@ -688,6 +750,17 @@ is the name-key `uid`.
 | `complaint_accused`: the rule returns one officer (coverage) | 84,122 (93.67%) |
 | `complaint_accused`: that officer is the name-key `uid` (precision) | 84,083 (99.95%) |
 | `complaint_accused`: least precision (`floor` in `proc/spec.R`) | 99.50% |
+| `complaint_investigator`: rows the name key leaves unresolved, with a star and a date | 97,228 |
+| `complaint_investigator`: resolved by star and date (`badge_date`) | 43,913 |
+| `complaint_investigator`: left unresolved: two or more holders | 0 |
+| `complaint_investigator`: left unresolved: a holder without a `uid` | 0 |
+| `complaint_investigator`: left unresolved: no holder | 33,392 |
+| `complaint_investigator`: left unresolved: no holder with the row's last name | 19,923 |
+| `complaint_investigator`: left unresolved: holder not among the name-key candidates | 0 |
+| `complaint_investigator`: rows resolved by name, with a star and a date | 74,699 |
+| `complaint_investigator`: the rule returns one officer (coverage) | 72,386 (96.90%) |
+| `complaint_investigator`: that officer is the name-key `uid` (precision) | 72,386 (100.00%) |
+| `complaint_investigator`: least precision (`floor` in `proc/spec.R`) | 99.50% |
 | `force_status`: rows the name key leaves unresolved, with a star and a date | 264 |
 | `force_status`: resolved by star and date (`badge_date`) | 264 |
 | `force_status`: left unresolved: two or more holders | 0 |

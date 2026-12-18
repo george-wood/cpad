@@ -64,10 +64,10 @@ The rows of `db/complaint_force.parquet` by `source` and system. _In force_ coun
 |---|---|---:|---:|---:|---:|---:|
 | both | clear | 66 | 66 | 32 | 23 | 1 |
 | complaint | clear | 640 | 490 | 196 | 210 | 14 |
-| force | clear | 1,836 | 1,836 | 541 | 568 | 53 |
+| force | clear | 5,322 | 5,322 | 2,450 | 2,445 | 180 |
 | force | cms | 85 | 85 | 61 | 69 | 17 |
 
-_Force reports with a `cr` that is no `complaint_id`: 3,947 of the 5,934 reports with a `cr`._
+_Force reports with a `cr` that is no `complaint_id`: 461 of the 5,934 reports with a `cr`._
 
 ## Probable split identities
 
