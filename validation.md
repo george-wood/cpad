@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 421 checks pass.
+All 428 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -205,6 +205,13 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/contact.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 4,229,824 | 0 |
 | contact stages | the raw stage has the importer's rows less the exact repeats removed | 4,235,178 | 0 |
 | contact stages | row count is equal at the raw, keyed and event stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 4,235,178 | 0 |
+| db/education.parquet | `uid` is null or 16 lowercase hex characters | 11,775 | 0 |
+| db/education.parquet | `uid_status` is never null | 11,775 | 0 |
+| db/education.parquet | `uid_reason` is never null | 11,775 | 0 |
+| db/education.parquet | `uid` is non-null exactly when `uid_status` is resolved | 11,775 | 0 |
+| db/education.parquet | every `uid` is in the officer lookup | 11,773 | 0 |
+| db/education.parquet | unique key (uid, college, degree_type, major) holds among the rows with a non-null `uid` | 11,773 | 0 |
+| education stages | row count is equal at the raw and keyed stages | 11,775 | 0 |
 | db/stages/raw/force.parquet | identifier `force_id` is never null | 153,416 | 0 |
 | db/stages/raw/force.parquet | no row repeats another row in every column | 153,416 | 0 |
 | db/stages/keyed/force.parquet | `uid` is null or 16 lowercase hex characters | 84,584 | 0 |
@@ -423,7 +430,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/officer.parquet | unique key uid holds | 35,951 | 0 |
 | db/officer.parquet | `uid` is never null | 35,951 | 0 |
 | db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
-| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 132,042,837 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 132,054,610 | 0 |
 | db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
@@ -476,6 +483,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/stages/raw/contact.parquet | 4,235,178 | 2,257,157 | — | — | 0 | 0 | — |
 | db/stages/keyed/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | — | 0 | 0 | 0 |
 | db/contact.parquet | 4,235,178 | 2,257,157 | 5,354 | 2,324,061 | 0 | — | — |
+| db/stages/raw/education.parquet | 11,775 | — | — | — | 0 | — | — |
+| db/education.parquet | 11,775 | — | 2 | — | 0 | — | — |
 | db/stages/raw/force.parquet | 153,416 | 84,565 | — | — | 0 | 0 | — |
 | db/stages/keyed/force.parquet | 84,584 | 84,565 | 213 | — | 0 | 0 | 0 |
 | db/force.parquet | 84,584 | 84,565 | 213 | 57,967 | 0 | — | — |
