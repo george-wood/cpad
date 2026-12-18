@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 336 checks pass.
+All 350 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -249,6 +249,18 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/military.parquet | `uid` is non-null exactly when `uid_status` is resolved | 406 | 0 |
 | db/military.parquet | every `uid` is in the officer lookup | 406 | 0 |
 | military stages | row count is equal at the raw and keyed stages | 406 | 0 |
+| db/stages/raw/rank.parquet | no row repeats another row in every column | 39,458 | 0 |
+| db/rank.parquet | `uid` is null or 16 lowercase hex characters | 39,458 | 0 |
+| db/rank.parquet | `uid_status` is never null | 39,458 | 0 |
+| db/rank.parquet | `uid_reason` is never null | 39,458 | 0 |
+| db/rank.parquet | `uid` is non-null exactly when `uid_status` is resolved | 39,458 | 0 |
+| db/rank.parquet | every `uid` is in the officer lookup | 38,466 | 0 |
+| db/rank.parquet | unique key (uid, dt_start, rank_from, rank) holds among the rows with a non-null `uid` | 38,466 | 0 |
+| db/rank.parquet | no row with a non-null `uid` repeats another row in every column | 38,466 | 0 |
+| db/rank.parquet | no two rows with a non-null `uid` agree in every column other than `uid_reason` | 38,466 | 0 |
+| rank stages | the raw stage has the importer's rows less the exact repeats removed | 39,459 | 0 |
+| rank stages | row count is equal at the raw and keyed stages, net of the rows with a non-null `uid` that the keyed stage removed as exact repeats or collapsed as variants | 39,458 | 0 |
+| db/rank.parquet | `dt_end` is the next later `dt_start` of a row with the row's `uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start` | 39,458 | 0 |
 | db/stages/keyed/star.parquet | `uid` is null or 16 lowercase hex characters | 148,872 | 0 |
 | db/stages/keyed/star.parquet | `uid_status` is never null | 148,872 | 0 |
 | db/stages/keyed/star.parquet | `uid_reason` is never null | 148,872 | 0 |
@@ -331,6 +343,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/stages/keyed/complaint_accused.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 84,122 | 0 |
 | db/force_status.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 264,892 | 0 |
 | db/force_status.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 217,373 | 0 |
+| db/rank.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 39,458 | 0 |
+| db/rank.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 14,532 | 0 |
 | db/warrant.parquet | `uid_reason` is `badge_date` exactly on the rows that the star + date rule resolves from the raw stage, with its `uid`, and `officer_aliases` where the keyed stage merges such a row with a row resolved by name | 311,313 | 0 |
 | db/warrant.parquet | on rows resolved by name, the star + date rule returns the name-key `uid` on at least 99.5% of the rows where it returns one officer (violations: disagreements beyond 0.5%) | 247,990 | 0 |
 | db/officer.parquet | `uid` is null or 16 lowercase hex characters | 35,951 | 0 |
@@ -338,7 +352,7 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/officer.parquet | unique key uid holds | 35,951 | 0 |
 | db/officer.parquet | `uid` is never null | 35,951 | 0 |
 | db/officer.parquet | the `uid` values are the distinct non-null `uid` values of private/officer.parquet | 35,951 | 0 |
-| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,730,491 | 0 |
+| db/officer.parquet | every non-null `uid` of the other files under db/ is in db/officer.parquet | 80,768,957 | 0 |
 | db/officer.parquet | no column holds officer names (`first_name`, `middle_initial` or `last_name`) | 5 | 0 |
 | private/officer.parquet | `uid` is null or 16 lowercase hex characters | 78,048 | 0 |
 | private/officer.parquet | `uid_status` is never null | 78,048 | 0 |
@@ -396,6 +410,8 @@ the copies agree and is `officer_aliases` where they differ.
 | db/force_weapon.parquet | 58,329 | — | — | — | 0 | — | — |
 | db/stages/raw/military.parquet | 406 | — | — | — | 0 | — | — |
 | db/military.parquet | 406 | — | 0 | — | 0 | — | — |
+| db/stages/raw/rank.parquet | 39,458 | — | — | — | 0 | 1 | — |
+| db/rank.parquet | 39,458 | — | 992 | — | 231 | 0 | 0 |
 | db/stages/raw/roster.parquet | 39,518 | — | — | — | 0 | — | — |
 | db/stages/raw/star.parquet | 148,872 | — | — | — | 2 | — | — |
 | db/stages/keyed/star.parquet | 148,872 | — | 19 | — | 2 | — | — |
@@ -486,6 +502,29 @@ the release of the columns other than the officer columns.
 | `force`: `force_id` values with 1 row in db/force.parquet | 84,546 |
 | `force`: `force_id` values with 2 rows in db/force.parquet | 19 |
 | `force`: rows of db/force.parquet with a null `uid` | 213 |
+
+## Changes
+
+A source that declares `changes` in `proc/spec.R` has one row per released change of an
+officer's value, from one value to another on one date. Its keyed stage ends the window of
+each change with a `uid` on the next later date of a change of that `uid`, so the changes of
+one `uid` on one date share their window, and leaves the officer's last date open
+(`proc/changes.R`). The previous date of a change is the latest earlier date of a change of
+its `uid`.
+
+| fact | value |
+|---|---:|
+| `rank`: rows with a `uid` | 38,466 |
+| `rank`: rows with a `dt_end`: a later change of the `uid` ends the window | 14,348 |
+| `rank`: rows with a `uid` and a `dt_start`, without a `dt_end`: the officer's last date | 24,118 |
+| `rank`: rows that share their `uid` and `dt_start` with another row | 340 |
+| `rank`: pairs of `uid` and `dt_start` with two or more rows | 165 |
+| `rank`: changes after an earlier change of their `uid` | 14,365 |
+| `rank`: of them, `rank_from` is a `rank` of the changes on the previous date | 13,910 |
+| `rank`: of them, `rank_from` differs from every `rank` of the changes on the previous date | 110 |
+| `rank`: of them, without a `rank_from` | 345 |
+| `rank`: rows without a `rank` | 442 |
+| `rank`: rows without a `rank_from` | 24,874 |
 
 ## Importer counts
 
@@ -584,6 +623,17 @@ is the name-key `uid`.
 | `force_status`: the rule returns one officer (coverage) | 217,373 (97.78%) |
 | `force_status`: that officer is the name-key `uid` (precision) | 217,371 (100.00%) |
 | `force_status`: least precision (`floor` in `proc/spec.R`) | 99.50% |
+| `rank`: rows the name key leaves unresolved, with a star and a date | 606 |
+| `rank`: resolved by star and date (`badge_date`) | 605 |
+| `rank`: left unresolved: two or more holders | 1 |
+| `rank`: left unresolved: a holder without a `uid` | 0 |
+| `rank`: left unresolved: no holder | 0 |
+| `rank`: left unresolved: no holder with the row's last name | 0 |
+| `rank`: left unresolved: holder not among the name-key candidates | 0 |
+| `rank`: rows resolved by name, with a star and a date | 14,545 |
+| `rank`: the rule returns one officer (coverage) | 14,532 (99.91%) |
+| `rank`: that officer is the name-key `uid` (precision) | 14,532 (100.00%) |
+| `rank`: least precision (`floor` in `proc/spec.R`) | 99.50% |
 | `warrant`: rows the name key leaves unresolved, with a star and a date | 0 |
 | `warrant`: resolved by star and date (`badge_date`) | 0 |
 | `warrant`: left unresolved: two or more holders | 0 |
