@@ -1,6 +1,6 @@
 # CPAD build validation
 
-All 359 checks pass.
+All 360 checks pass.
 
 `./make.sh` writes this report from the built files with `proc/integrity.R`, which takes
 identifiers and unique keys from `proc/spec.R` and the event linkage window from `proc/aid.R`.
@@ -313,7 +313,8 @@ a source declared `distinct` removed as exact repeats or collapsed as variants.
 | db/unit.parquet | unique key (uid, dt_start, dt_end, unit) holds among the rows with a non-null `uid` | 127,337 | 0 |
 | unit stages | row count is equal at the raw and keyed stages | 127,743 | 0 |
 | db/unit.parquet | `dt_end` is the day before the next later `dt_start` of a row with the row's `uid`, and null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start`, among the rows whose `release` is `p584936` | 11,756 | 0 |
-| db/unit.parquet | no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release, among the rows whose `release` is `p052262` | 115,987 | 0 |
+| db/unit.parquet | every row with a `uid` and a `dt_start` that is not a change has a `dt_end` when its `uid` has a change, as the day before the first change closes an open window, the changes being the rows whose `release` is `p584936` | 15,430 | 0 |
+| db/unit.parquet | no `dt_start` or `dt_end` is after 2016-10-12, the `as_of` of the release, but the `dt_end` of a row with a `uid` and a `dt_start`, the day before the first change of its `uid`, among the rows whose `release` is `p052262` | 115,987 | 0 |
 | db/stages/raw/warrant.parquet | identifier `warrant_id` is never null | 312,178 | 0 |
 | db/stages/raw/warrant.parquet | no row repeats another row in every column | 312,178 | 0 |
 | db/warrant.parquet | `uid` is null or 16 lowercase hex characters | 311,313 | 0 |
@@ -523,8 +524,10 @@ the next window starts on the day after the end and the changes of one `uid` on 
 share their window, and leaves the officer's last date open (`proc/changes.R`). The previous
 date of a change is the latest earlier date of a change of its `uid`. With `where`, the changes
 are the rows it selects, the facts count them alone, and the other rows keep their released
-end. The first changes of a `uid` after its other rows are its changes on its first date of a
-change, when one of its other rows is dated before it.
+end. With `close` as well, the first change of a `uid` closes its other rows with a date and
+without an end, which then end the day before it. The first changes of a `uid` after its other
+rows are its changes on its first date of a change, when one of its other rows is dated before
+it.
 
 | fact | value |
 |---|---:|
@@ -552,7 +555,7 @@ change, when one of its other rows is dated before it.
 | `unit`: rows without a `unit` | 0 |
 | `unit`: rows without a `unit_from` | 3,135 |
 | `unit`: other rows with a `uid` and a `dt_start` | 113,799 |
-| `unit`: of them, without a `dt_end` and followed by a later change of their `uid` | 4,272 |
+| `unit`: of them, without a `dt_end` and followed by a later change of their `uid` | 0 |
 | `unit`: first changes of a `uid` after its other rows: the changes on its first `dt_start` of a change | 4,272 |
 | `unit`: of them, `unit_from` is a `unit` of the `uid`'s other rows on their latest `dt_start` before the change | 4,262 |
 | `unit`: of them, `unit_from` differs from every such `unit` | 10 |
@@ -563,17 +566,18 @@ change, when one of its other rows is dated before it.
 A source that declares `intervals` in `proc/spec.R` has one row per released window of an
 officer's value, from its first to its last day, kept as released: a window without an end is
 open, and a window can end before it starts or share its start with another window of the
-same officer. No start or end may be after the `as_of` date of the release. The consecutive
-windows of one `uid` are its windows with a start in the order of their start, their end, an
-open end last, and their value. With `where`, the windows are the rows it selects, and the
-facts count them alone.
+same officer. No start or end may be after the `as_of` date of the release, but an end that
+the source's `changes` with `close` give an open window, the day before the first change of
+its `uid`. The consecutive windows of one `uid` are its windows with a start in the order of
+their start, their end, an open end last, and their value. With `where`, the windows are the
+rows it selects, and the facts count them alone.
 
 | fact | value |
 |---|---:|
 | `unit`: rows whose `release` is `p052262`: the windows | 115,987 |
 | `unit`: rows with a `uid` | 115,896 |
 | `unit`: rows without a `dt_start` | 2,103 |
-| `unit`: rows without a `dt_end`: open windows | 32,001 |
+| `unit`: rows without a `dt_end`: open windows | 27,729 |
 | `unit`: rows with neither a `dt_start` nor a `dt_end` | 2,102 |
 | `unit`: rows without a `unit` | 842 |
 | `unit`: rows whose `dt_end` is before their `dt_start` | 6,860 |
@@ -582,11 +586,15 @@ facts count them alone.
 | `unit`: rows with a `uid` that share their `uid` and `dt_start` with another row | 13,211 |
 | `unit`: pairs of `uid` and `dt_start` with two or more rows | 6,603 |
 | `unit`: pairs of consecutive windows of one `uid`, by `dt_start` | 83,906 |
-| `unit`: of them, the first has no `dt_end` | 332 |
+| `unit`: of them, the first has no `dt_end` | 331 |
 | `unit`: of them, the next starts on the day after the first's `dt_end` | 80,392 |
 | `unit`: of them, the next starts on the first's `dt_end` | 134 |
-| `unit`: of them, the next starts before the first's `dt_end` | 913 |
+| `unit`: of them, the next starts before the first's `dt_end` | 914 |
 | `unit`: of them, the next starts later than the day after the first's `dt_end` | 2,135 |
+| `unit`: rows whose `dt_end` is the day before the first change of their `uid`: windows the change closes | 4,272 |
+| `unit`: of them, `dt_end` is after 2016-10-12, the `as_of` | 4,272 |
+| `unit`: `uid`s with a window that their first change closes | 4,271 |
+| `unit`: of them, with two or more such windows | 1 |
 
 ## Importer counts
 
