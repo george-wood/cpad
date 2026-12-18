@@ -78,11 +78,20 @@ test_that("a source of changes declares four distinct columns and a UID join", {
   rule <- list(date = "dt_start", end = "dt_end", from = "grade_from", to = "grade")
   changing <- c(joined, list(changes = rule))
   expect_identical(spec$check_sources(list(changing))[[1L]]$changes, rule)
+  # It may select the rows that are changes.
+  scoped <- c(rule, list(where = list(release = "new", kind = c("a", "b"))))
+  expect_identical(spec$check_sources(list(c(joined, list(changes = scoped))))[[1L]]$changes, scoped)
   malformed <- paste("source `joined` declares `changes`, which must be a list of four distinct columns:",
-                     "`date`, `end`, `from` and `to`")
+                     "`date`, `end`, `from` and `to`, and optionally `where`, a list of values named by distinct",
+                     "columns.")
   for (bad in list(rule[-2L], c(rule, list(extra = "x")), unlist(rule), modifyList(rule, list(end = "dt_start")),
                    modifyList(rule, list(from = c("a", "b"))), modifyList(rule, list(to = "")),
-                   stats::setNames(rule, c("date", "stop", "from", "to")))) {
+                   stats::setNames(rule, c("date", "stop", "from", "to")),
+                   c(rule, list(day_before = TRUE)), c(rule, list(where = "new")),
+                   c(rule, list(where = list())), c(rule, list(where = list("new"))),
+                   c(rule, list(where = list(release = character()))), c(rule, list(where = list(release = NA))),
+                   c(rule, list(where = list(release = "a", release = "b"))),
+                   c(rule, list(where = list(release = "a"), where = list(release = "b"))))) {
     expect_error(spec$check_sources(list(c(joined, list(changes = bad)))), malformed, fixed = TRUE)
   }
   expect_error(spec$check_sources(list(modifyList(changing, list(key = "none")))),
@@ -99,14 +108,20 @@ test_that("a source of intervals declares three distinct columns, its as-of date
   rule <- list(start = "dt_start", end = "dt_end", value = "post", as_of = "2016-10-12")
   spanning <- c(joined, list(intervals = rule))
   expect_identical(spec$check_sources(list(spanning))[[1L]]$intervals, rule)
+  # It may select the rows that are windows.
+  scoped <- c(rule, list(where = list(release = "old")))
+  expect_identical(spec$check_sources(list(c(joined, list(intervals = scoped))))[[1L]]$intervals, scoped)
   malformed <- paste("source `joined` declares `intervals`, which must be a list of three distinct columns,",
-                     "`start`, `end` and `value`, and the date `as_of` as \"YYYY-MM-DD\"")
+                     "`start`, `end` and `value`, and the date `as_of` as \"YYYY-MM-DD\", and optionally `where`,",
+                     "a list of values named by distinct columns.")
   for (bad in list(rule[-4L], c(rule, list(extra = "x")), unlist(rule), modifyList(rule, list(end = "dt_start")),
                    modifyList(rule, list(value = c("a", "b"))), modifyList(rule, list(start = "")),
                    modifyList(rule, list(as_of = "2016/10/12")), modifyList(rule, list(as_of = "2016-02-30")),
                    modifyList(rule, list(as_of = "2016-10-12 x")),
                    modifyList(rule, list(as_of = as.Date("2016-10-12"))),
-                   stats::setNames(rule, c("start", "stop", "value", "as_of")))) {
+                   stats::setNames(rule, c("start", "stop", "value", "as_of")),
+                   c(rule, list(day_before = TRUE)), c(rule, list(where = "old")),
+                   c(rule, list(where = list(release = ""))))) {
     expect_error(spec$check_sources(list(c(joined, list(intervals = bad)))), malformed, fixed = TRUE)
   }
   expect_error(spec$check_sources(list(modifyList(spanning, list(key = "none")))),

@@ -18,13 +18,19 @@ grades <- function() {
   )$lazy()
 }
 
-test_that("a change's window ends on the next later date of its uid, shared on one day", {
+test_that("a change's window ends the day before the next later date of its uid, shared on one day", {
   windowed <- changes$windows(grades(), "dt_start", "dt_end")
   expect_identical(names(windowed$collect_schema()), c("grade_from", "grade", "dt_start", "dt_end", "uid", "row"))
   out <- as.data.frame(windowed$sort("row")$collect())
-  # The two changes of one day end on the next date, the officer's last date
-  # stays open, and so do the rows without a uid or a date.
-  expect_equal(out$dt_end, as.Date(c("2010-01-01", "2005-06-01", "2010-01-01", NA, NA, NA, NA, NA)))
+  # The two changes of one day end the day before the next date, the
+  # officer's last date stays open, and so do the rows without a uid or a
+  # date.
+  expect_equal(out$dt_end, as.Date(c("2009-12-31", "2005-05-31", "2009-12-31", NA, NA, NA, NA, NA)))
+  # A change whose next change takes effect the next day has a window of one
+  # day.
+  daily <- pl$DataFrame(dt_start = as.Date(c("2001-01-01", "2001-01-02")), uid = "u1")$lazy()
+  expect_equal(as.data.frame(changes$windows(daily, "dt_start", "dt_end")$sort("dt_start")$collect())$dt_end,
+               as.Date(c("2001-01-01", NA)))
   expect_identical(out[c("grade_from", "grade", "dt_start", "uid")],
                    as.data.frame(grades()$sort("row")$collect())[c("grade_from", "grade", "dt_start", "uid")])
   # The date column may be anywhere: the end follows it.
@@ -38,6 +44,44 @@ test_that("the windows need a uid and a date, and keep an existing end column", 
   expect_error(changes$windows(grades(), "dt", "dt_end"), "The windows need the column `dt`.", fixed = TRUE)
   expect_error(changes$windows(grades(), "dt_start", "row"),
                "The windows would overwrite the column `row`.", fixed = TRUE)
+})
+
+# The made-up changes as two releases: rows 1, 2 and 8 are released windows
+# of `old`, with their own end, and the others changes of `new`. Row 1 shares
+# its uid and date with the change of row 3.
+released <- function() {
+  grades()$with_columns(
+    pl$Series("release", c("old", "old", "new", "new", "new", "new", "new", "old")),
+    pl$Series("dt_end", as.Date(c("2005-07-01", NA, NA, NA, NA, NA, NA, "2002-06-30")))
+  )
+}
+
+test_that("with where only the rows it selects are changes, and the other rows keep their end", {
+  where <- list(release = "new")
+  windowed <- changes$windows(released(), "dt_start", "dt_end", where = where)
+  expect_identical(names(windowed$collect_schema()), names(released()$collect_schema()))
+  out <- as.data.frame(windowed$sort("row")$collect())
+  # The changes of the first officer end the day before its next change among
+  # them, and the released windows keep their end, even on the date of a
+  # change.
+  expect_equal(out$dt_end, as.Date(c("2005-07-01", NA, "2009-12-31", NA, NA, NA, NA, "2002-06-30")))
+  # A row whose release is null is not a change.
+  nulled <- released()$with_columns(pl$when(pl$col("row")$eq(4L))$then(pl$lit(NA_character_))$
+                                      otherwise(pl$col("release"))$alias("release"))
+  out <- as.data.frame(changes$windows(nulled, "dt_start", "dt_end", where = where)$sort("row")$collect())
+  expect_equal(out$dt_end, as.Date(c("2005-07-01", NA, NA, NA, NA, NA, NA, "2002-06-30")))
+  # Two values of one column select the rows of either, here every row, as
+  # without `where`, and two columns the rows that match both.
+  both <- changes$windows(released(), "dt_start", "dt_end", where = list(release = c("old", "new")))
+  expect_equal(as.data.frame(both$sort("row")$collect())$dt_end,
+               as.Date(c("2009-12-31", "2005-05-31", "2009-12-31", NA, NA, NA, NA, NA)))
+  two <- changes$windows(released(), "dt_start", "dt_end", where = list(release = "new", grade = "D"))
+  expect_equal(as.data.frame(two$sort("row")$collect())$dt_end,
+               as.Date(c("2005-07-01", NA, NA, NA, NA, NA, NA, "2002-06-30")))
+  expect_error(changes$windows(released()$drop("dt_end"), "dt_start", "dt_end", where = where),
+               "The windows of the rows `where` selects need the column `dt_end` of the other rows.", fixed = TRUE)
+  expect_error(changes$windows(released()$drop("release"), "dt_start", "dt_end", where = where),
+               "The windows need the column `release`.", fixed = TRUE)
 })
 
 # A made-up export of the TITLE sheet, with its header.

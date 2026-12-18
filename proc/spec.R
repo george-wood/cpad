@@ -125,20 +125,28 @@ box::use(
 #'   changes  list, optional, only with a UID join. Each row records a change
 #'            of an officer's value of the column `to`, from the value in the
 #'            column `from`, on the date in the column `date`. The keyed
-#'            stage adds the column `end`, after `date`: the next later date
-#'            of a change of the row's `uid`, null on the officer's last date
-#'            and without a `uid` (`proc/changes.R`). `validation.md` checks
-#'            `end` and counts the changes that share a date, that do not
-#'            start from the officer's previous value, and that lack a value.
+#'            stage adds the column `end`, after `date`: the day before the
+#'            next later date of a change of the row's `uid`, so that the next
+#'            window starts on the day after the end, null on the officer's
+#'            last date and without a `uid` (`proc/changes.R`). With `where`, a
+#'            list of values named by column, only the rows whose value in
+#'            each such column is one of its values are changes: `end` is
+#'            derived on them, from their dates alone, and the other rows keep
+#'            the value of `end` that the source gives them. `validation.md`
+#'            checks `end` and counts the changes that share a date, that do
+#'            not start from the officer's previous value, and that lack a
+#'            value, and with `where` how the first change of an officer
+#'            follows the officer's other rows.
 #'   intervals list, optional, only with a UID join. Each row is a window of
 #'            an officer's value of the column `value`, released with its
 #'            first day in the column `start` and its last in the column `end`,
 #'            null for an open window. `as_of` is the date, "YYYY-MM-DD", on
 #'            which the release was drawn. The windows are kept as released.
-#'            `validation.md` checks that no `start` or `end` is after `as_of`
-#'            and counts the windows without a start, an end or a value, those
-#'            that end before or on their start, those that share a `uid` and
-#'            start, and how each window of a `uid` meets the next.
+#'            With `where`, as in `changes`, only the rows it selects are
+#'            windows. `validation.md` checks that no `start` or `end` is after
+#'            `as_of` and counts the windows without a start, an end or a
+#'            value, those that end before or on their start, those that share
+#'            a `uid` and start, and how each window of a `uid` meets the next.
 #'   tally    logical, optional (default FALSE). Whether the importer counts,
 #'            with `tally()`, the rows it reads and leaves out and the values
 #'            it changes by rule, as a named numeric vector. A tally_<name>
@@ -310,7 +318,7 @@ sources <- function() {
     # name that two officers share stays unresolved. A row the name leaves
     # unresolved takes the star + date fallback at the date of the change.
     # The officers never feed the officer lookup. Each change's window ends
-    # on the officer's next change.
+    # the day before the officer's next change.
     list(name = "rank", key = "regular", on = c("first_name", "middle_initial", "last_name"),
          event = FALSE, distinct = TRUE, lookup = FALSE, order = c("uid", "dt_start"),
          stages = list(raw = c("last_name", "first_name", "middle_initial", "dt_start")),
@@ -335,16 +343,26 @@ sources <- function() {
          lookup = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
          unique = c("stop_id", "role"),
          badge_evidence = list(kind = "observed", date = "dt")),
-    # The unit history of p052262, one row per released assignment window of
-    # an officer, from its start to its end as released, drawn on 2016-10-12.
-    # Its officers join on the full key, but never feed the officer lookup, so
-    # that the lookup and the other tables stay as they are. It has no star,
-    # so no star + date fallback. One officer's windows can share a start,
-    # and are unique by start, end and unit.
-    list(name = "unit", key = "regular", on = k, event = FALSE, lookup = FALSE,
-         order = c("uid", "dt_start"), stages = list(raw = c(officer_name, "dt_start")),
-         unique = c("uid", "dt_start", "dt_end", "unit"),
-         intervals = list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12")),
+    # The unit history of two releases, by `release`. p052262 has one row per
+    # released assignment window of an officer, from its start to its end as
+    # released, drawn on 2016-10-12. Its officers join on the full key. p584936
+    # adds the changes of unit after that date, to its as-of date 2020-06-25,
+    # one row per change, which the importer counts with those it leaves out
+    # (`tally`). Its officers join on first name, middle initial and last name
+    # alone, as rank's, and each change's window ends the day before the
+    # officer's next p584936 change, as rank's do and as p052262's windows end
+    # the day before the next starts. The officers never feed the officer
+    # lookup, so that the lookup and the other tables stay as they are. Neither
+    # release has a star, so there is no star + date fallback. One officer's
+    # windows can share a start, and are unique by start, end and unit.
+    list(name = "unit", key = "regular",
+         on = list(p052262 = k, p584936 = c("first_name", "middle_initial", "last_name")),
+         partition = "release", event = FALSE, lookup = FALSE, tally = TRUE, order = c("uid", "dt_start"),
+         stages = list(raw = c(officer_name, "dt_start")), unique = c("uid", "dt_start", "dt_end", "unit"),
+         changes = list(date = "dt_start", end = "dt_end", from = "unit_from", to = "unit",
+                        where = list(release = "p584936")),
+         intervals = list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12",
+                          where = list(release = "p052262"))),
     # warrant's CSV ships YEAR_APPOINTED (Int32), not a full Date, so its
     # join key swaps `appointed` for `appointed_year` against the
     # `appointed_year` column generated in `proc/officer.R`.
@@ -387,14 +405,24 @@ check_sources <- function(sources) {
   }
   text <- function(x) is.character(x) && length(x) > 0L && !anyNA(x) && all(nzchar(x))
   flag <- function(x) is.logical(x) && length(x) == 1L && !is.na(x)
-  # A reference names one column, or is a list of the `column` and `where`,
-  # a list of values named by distinct columns.
+  # A `where` is a list of values named by distinct columns.
+  where_ok <- function(where) {
+    is.list(where) && length(where) > 0L && text(names(where)) && !anyDuplicated(names(where)) &&
+      all(vapply(where, text, logical(1)))
+  }
+  # A reference names one column, or is a list of the `column` and `where`.
   reference_ok <- function(x) {
     if (!is.list(x)) return(text(x) && length(x) == 1L)
-    where <- x$where
     length(x) == 2L && setequal(names(x), c("column", "where")) && text(x$column) &&
-      length(x$column) == 1L && is.list(where) && length(where) > 0L && text(names(where)) &&
-      !anyDuplicated(names(where)) && all(vapply(where, text, logical(1)))
+      length(x$column) == 1L && where_ok(x$where)
+  }
+  # The fields of a `changes` or `intervals` rule: the `required` ones, each
+  # one column or value, and the optional ones of `optional`.
+  rule_ok <- function(rule, required, optional) {
+    one <- function(x) text(x) && length(x) == 1L
+    is.list(rule) && all(required %in% names(rule)) && all(names(rule) %in% c(required, optional)) &&
+      !anyDuplicated(names(rule)) && all(vapply(rule[required], one, logical(1))) &&
+      (is.null(rule$where) || where_ok(rule$where))
   }
   defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE, tally = FALSE,
                    vary = character(), keyed_vary = character())
@@ -459,25 +487,22 @@ check_sources <- function(sources) {
     }
     changes <- s$changes
     if (!is.null(changes)) {
-      one <- function(x) text(x) && length(x) == 1L
-      if (!is.list(changes) || length(changes) != 4L || !setequal(names(changes), c("date", "end", "from", "to")) ||
-            !all(vapply(changes, one, logical(1))) || anyDuplicated(unlist(changes))) {
+      columns <- c("date", "end", "from", "to")
+      if (!rule_ok(changes, columns, "where") || anyDuplicated(unlist(changes[columns]))) {
         fail(s$name, "declares `changes`, which must be a list of four distinct columns: `date`, `end`, ",
-             "`from` and `to`.")
+             "`from` and `to`, and optionally `where`, a list of values named by distinct columns.")
       }
       if (identical(s$key, "none")) fail(s$name, "declares `changes` without a UID join.")
     }
     intervals <- s$intervals
     if (!is.null(intervals)) {
-      one <- function(x) text(x) && length(x) == 1L
-      if (!is.list(intervals) || length(intervals) != 4L ||
-            !setequal(names(intervals), c("start", "end", "value", "as_of")) ||
-            !all(vapply(intervals, one, logical(1))) ||
+      if (!rule_ok(intervals, c("start", "end", "value", "as_of"), "where") ||
             anyDuplicated(unlist(intervals[c("start", "end", "value")])) ||
             !grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", intervals$as_of) ||
             is.na(as.Date(intervals$as_of, format = "%Y-%m-%d"))) {
         fail(s$name, "declares `intervals`, which must be a list of three distinct columns, `start`, `end` ",
-             "and `value`, and the date `as_of` as \"YYYY-MM-DD\".")
+             "and `value`, and the date `as_of` as \"YYYY-MM-DD\", and optionally `where`, a list of values ",
+             "named by distinct columns.")
       }
       if (identical(s$key, "none")) fail(s$name, "declares `intervals` without a UID join.")
     }

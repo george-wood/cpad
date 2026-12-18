@@ -44,8 +44,9 @@
 #' add those that the release rule supersedes and those that the keyed stage
 #' drops. The tally_<name> targets of the sources declared `tally` hold the
 #' counts of their importers' `tally()`. A source declared with `changes`
-#' (rank) has its keyed stage end each change's window at the next later
-#' change of its `uid` (`proc/changes.R`).
+#' (rank, and unit's p584936 rows) has its keyed stage end each change's
+#' window the day before the next later change of its `uid`
+#' (`proc/changes.R`).
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -303,6 +304,7 @@ stage_rows <- function(s, stage) {
       if (!is.null(s$changes)) {
         rows <- substitute(changes$windows(ROWS, DATE, END),
                            list(ROWS = rows, DATE = s$changes$date, END = s$changes$end))
+        if (!is.null(s$changes$where)) rows$where <- s$changes$where
       }
       if (s$shift) substitute(aid$assign(ROWS), list(ROWS = rows)) else rows
     },
