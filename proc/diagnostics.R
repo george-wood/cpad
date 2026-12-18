@@ -44,6 +44,11 @@
 #' `uid` and by star + date, without an event time and of those by the
 #' midnight rule, and with an incident date in the assignment window.
 #'
+#' With the parking tickets (`spec$ticket_source()`), two tables count them by
+#' year of issue and by agency: the share with a `uid` and the share left
+#' ambiguous, and among the tickets in timeframe, the shares of the shift
+#' links and of the two causes without a link, as in the first table.
+#'
 #' With the penalties of the accused officers (`spec$complaint_sources()`),
 #' tables count their rows by system and stage and by system and `penalty`,
 #' and the accused officers with a record and with a penalty. With the pairs
@@ -211,6 +216,59 @@ accused_lines <- function(source, root, bounds) {
     sprintf("| %s | %s | %s | %s | %s | %s | %s | %s | %s |", n$system, number(n$rows),
             number(n$unnamed), number(n$placeholder), number(n$uid), number(n$badge),
             number(n$untimed), number(n$midnight), number(n$window))
+  )
+}
+
+# The parking tickets of the event stage of `source` under `root`, by year of
+# issue and by agency, with the assignment window in `bounds`: the rows, the
+# shares with a `uid` and left ambiguous, the rows in timeframe (with a `uid`
+# and a time in the window), and among them the shares with a shift link, by
+# kind, and without one, by cause.
+ticket_lines <- function(source, root, bounds) {
+  if (is.null(source)) return(character())
+  bound <- function(name) pl$lit(bounds$get_column(name))$first()
+  in_tf <- pl$col("uid")$is_not_null() & pl$col("dt")$is_between(bound("lo"), bound("hi"))$fill_null(FALSE)
+  linked <- in_tf & pl$col("aid")$is_not_null()
+  status <- pl$col("aid_match_status")
+  frame <- pl$scan_parquet(file.path(root, spec$stage_path(source, "event")))$
+    with_columns(pl$col("dt")$dt$year()$alias("year"))
+  share <- function(part, whole) ifelse(whole == 0, "—", sprintf("%.1f%%", 100 * part / whole))
+  table <- function(by) {
+    n <- as.data.frame(frame$group_by(by)$agg(
+      pl$len()$cast(pl$Float64)$alias("rows"),
+      pl$col("uid")$is_not_null()$sum()$cast(pl$Float64)$alias("uid"),
+      pl$col("uid_status")$eq("ambiguous")$sum()$cast(pl$Float64)$alias("ambiguous"),
+      in_tf$sum()$cast(pl$Float64)$alias("window"),
+      linked$sum()$cast(pl$Float64)$alias("aid"),
+      (linked & pl$col("strict"))$sum()$cast(pl$Float64)$alias("strict"),
+      (linked & !pl$col("strict"))$sum()$cast(pl$Float64)$alias("loose"),
+      (in_tf & status$eq(match_statuses[["no_records"]]))$sum()$cast(pl$Float64)$alias("records"),
+      (in_tf & status$eq(match_statuses[["no_shift"]]))$sum()$cast(pl$Float64)$alias("shift")
+    )$sort(by, nulls_last = TRUE)$collect())
+    c(
+      "",
+      paste(sprintf("| %s | rows | with uid | ambiguous | in timeframe | with aid | strict match |", by),
+            "loose match | no assignment records | no shift near ticket |"),
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+      sprintf("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |", cell(as.character(n[[by]])),
+              count_text(n$rows), share(n$uid, n$rows), share(n$ambiguous, n$rows), count_text(n$window),
+              share(n$aid, n$window), share(n$strict, n$window), share(n$loose, n$window),
+              share(n$records, n$window), share(n$shift, n$window))
+    )
+  }
+  c(
+    "",
+    "## Parking tickets",
+    "",
+    paste(sprintf("The rows of `%s` by year of issue and by agency.", spec$stage_path(source, "event")),
+          "A ticket names its officer by star alone, so _with uid_ is the share that the star + date",
+          "rule resolves (`badge_date`) and _ambiguous_ the share whose star two or more officers held",
+          "on the day. _In timeframe_ counts the tickets with a `uid` and a time in the assignment window.",
+          "Among them, _with aid_ is the share linked to a shift, which _strict match_ and _loose match_",
+          "split as in the first table, and _no assignment records_ and _no shift near ticket_ are the",
+          "shares without a link, by cause."),
+    table("year"),
+    table("agency")
   )
 }
 
@@ -403,7 +461,8 @@ force_line <- function(source, root) {
 
 # Write the report's lines to `path` and print them.
 write_markdown <- function(path, bounds, rows, identities = character(), ties = NULL,
-                           accused = character(), complaints = character(), force = character()) {
+                           accused = character(), complaints = character(), force = character(),
+                           tickets = character()) {
   lines <- c(
     "# CPAD pipeline diagnostics",
     "",
@@ -422,6 +481,7 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
     tie_line(ties),
     force,
     accused,
+    tickets,
     complaints,
     identities
   )
@@ -433,8 +493,9 @@ write_markdown <- function(path, bounds, rows, identities = character(), ties = 
 #' `root`: the event tables, one row each in the order of the event sources,
 #' the shift stage (for the coverage bounds) and the tied candidates; the raw
 #' stage of the force source; the raw and event stages of the accused
-#' officers of complaints; the tables of `spec$complaint_sources()`; and for
-#' the probable split identities, the files of `identity$inputs()`.
+#' officers of complaints; the event stage of the parking tickets; the tables
+#' of `spec$complaint_sources()`; and for the probable split identities, the
+#' files of `identity$inputs()`.
 #'
 #' @param out_path Where to write the markdown file.
 #' @param sources The sources, as `spec$sources()` declares them.
@@ -461,6 +522,7 @@ build <- function(out_path, sources = spec$sources(), root = ".") {
   complaints <- c(penalty_lines(tables$penalty, spec$accused_source(sources), root),
                   link_lines(tables$force_link, tables$complaint, event_paths, root))
   force <- force_line(spec$force_source(sources), root)
-  write_markdown(out_path, bounds, rows, identities, ties, accused, complaints, force)
+  tickets <- ticket_lines(spec$ticket_source(sources), root, bounds)
+  write_markdown(out_path, bounds, rows, identities, ties, accused, complaints, force, tickets)
   out_path
 }

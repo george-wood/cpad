@@ -30,7 +30,9 @@ box::use(
 #'   key      "none" | "regular" | "asof". Whether/how the UID stage joins.
 #'   on       character vector, optional (default `officer$key()`). Join key
 #'            for regular UID joins. With `partition`, a list of such keys
-#'            named by the values of the partition column.
+#'            named by the values of the partition column. An empty key,
+#'            `character()`, joins on no name, only for a badge consumer:
+#'            every row then rests on the star + date fallback alone.
 #'   partition character, optional, only with a regular UID join and a list
 #'            `on`. The column whose value selects the join key of each row
 #'            in `on`. Every value needs a key: the UID join stops at a null
@@ -101,7 +103,11 @@ box::use(
 #'            share of the source's own name-resolved rows, among those where
 #'            the rule returns one officer, on which that officer is the
 #'            name-key `uid`. `validation.md` fails the build below it. A
-#'            source cannot be both badge evidence and a badge consumer.
+#'            source cannot be both badge evidence and a badge consumer. A
+#'            consumer with an empty `on` has no name key: the rule alone
+#'            gives every row its UID columns, without the checks of the
+#'            row's last name and name-key candidates, and the consumer has
+#'            no rows resolved by name and declares no `floor`.
 #'   demographics character, optional, only with `lookup`. Columns of the
 #'            source's raw stage that the officer table at
 #'            `officer_table_path()` takes for each `uid`, from the rows whose
@@ -385,6 +391,18 @@ sources <- function() {
          lookup = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
          unique = c("stop_id", "role"),
          badge_evidence = list(kind = "observed", date = "dt")),
+    # The parking tickets that the police issued, one row per ticket, unique
+    # by the released ticket number, so the source has no repeats and is not
+    # distinct, unlike the other events. A ticket names its officer by star
+    # alone, so it has no name key: each ticket takes the star + date fallback
+    # at its time of issue, without the checks of a last name and name-key
+    # candidates, and a star that two or more officers held on the day leaves
+    # the ticket ambiguous. Tickets link to shifts as the other events do. They
+    # never feed the officer lookup or the badge history. The importer counts
+    # the tickets it reads by agency (`tally`).
+    list(name = "ticket", key = "regular", on = character(), event = TRUE, lookup = FALSE, tally = TRUE,
+         order = c("dt", "ticket_id"), id = "ticket_id", unique = "ticket_id",
+         badge_consumer = list(dates = "dt")),
     # The unit history of two releases, by `release`. p052262 has one row per
     # released assignment window of an officer, from its start to its end as
     # released, drawn on 2016-10-12. Its officers join on the full key. p584936
@@ -441,6 +459,8 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' name another source's unique key or identifier. Stops when a source is both badge
 #' evidence and a badge consumer, when a badge field is malformed, or when
 #' badge evidence or consumers lack exactly one roster. Stops when a source
+#' declares an empty `on` without being a badge consumer, and when a consumer
+#' with an empty `on` declares a `floor`. Stops when a source
 #' declares `demographics` without `lookup`, or naming `uid`, a column of
 #' `officer$key()` or a column twice, and when two sources declare it.
 #' @export
@@ -518,6 +538,10 @@ check_sources <- function(sources) {
     } else if (is.list(s$on)) {
       fail(s$name, "declares a list of keys in `on` without `partition`.")
     }
+    if (nameless(s) && is.null(s$badge_consumer)) {
+      fail(s$name, "declares an empty `on` without `badge_consumer`: without a name key, only the star + ",
+           "date fallback can resolve its rows.")
+    }
     rule <- s$releases
     if (!is.null(rule)) {
       if (!is.list(rule) || !setequal(names(rule), c("column", "order", "officer", "agree")) ||
@@ -586,7 +610,12 @@ check_sources <- function(sources) {
         fail(s$name, "is a badge consumer without distinct `dates` columns.")
       }
       floor <- consumer$floor
-      if (!is.numeric(floor) || length(floor) != 1L || is.na(floor) || floor <= 0 || floor > 1) {
+      if (nameless(s)) {
+        if (!is.null(floor)) {
+          fail(s$name, "is a badge consumer without a name key, which has no rows resolved by name and ",
+               "declares no `floor`.")
+        }
+      } else if (!is.numeric(floor) || length(floor) != 1L || is.na(floor) || floor <= 0 || floor > 1) {
         fail(s$name, "is a badge consumer whose `floor` is not a share in (0, 1].")
       }
     }
@@ -634,6 +663,14 @@ check_sources <- function(sources) {
 # TRUE.
 having <- function(specs, field) specs[vapply(specs, function(s) s[[field]], logical(1))]
 
+#' Whether a source's regular UID join has no name key: an empty `on`, which
+#' only a badge consumer declares. Its rows rest on the star + date fallback
+#' alone (`proc/uid.R`).
+#' @export
+nameless <- function(s) {
+  identical(s$key, "regular") && !is.null(s$on) && !is.list(s$on) && !length(s$on)
+}
+
 #' The sources whose raw stage feeds the officer lookup (`lookup` TRUE or
 #' "complete").
 #' @export
@@ -677,6 +714,13 @@ force_source <- function(specs = sources()) {
 #' @export
 accused_source <- function(specs = sources()) {
   Find(function(s) identical(s$name, "complaint_accused"), event_sources(specs))
+}
+
+#' The source of the parking tickets, whose rows `diagnostics.md` counts by
+#' year and agency, or NULL without one.
+#' @export
+ticket_source <- function(specs = sources()) {
+  Find(function(s) identical(s$name, "ticket"), event_sources(specs))
 }
 
 #' The complaint tables whose rows `diagnostics.md` counts, besides the
