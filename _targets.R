@@ -43,7 +43,9 @@
 #' raw stage drops, from the importer alone, and the removed_<name> targets
 #' add those that the release rule supersedes and those that the keyed stage
 #' drops. The tally_<name> targets of the sources declared `tally` hold the
-#' counts of their importers' `tally()`.
+#' counts of their importers' `tally()`. A source declared with `changes`
+#' (rank) has its keyed stage end each change's window at the next later
+#' change of its `uid` (`proc/changes.R`).
 #'
 #' Each source's last stage writes directly to db/<name>.parquet, so the
 #' canonical output is always at the same flat path regardless of how many
@@ -52,7 +54,7 @@
 #'   complaint_penalty, force_action, force_charge, force_discharge,
 #'   force_review, force_weapon
 #'                                 (1 stage)   -> db/<name>.parquet
-#'   award, force_status, military, warrant
+#'   award, force_status, military, rank, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
 #'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
@@ -88,6 +90,7 @@ options(box.path = getwd())
 
 box::use(
   fs[dir_create],
+  proc/changes,
   proc/officer,
   proc/officer_table,
   proc/uid,
@@ -278,8 +281,9 @@ shift_sym <- target_sym("shift", spec$shift_source(specs))
 #   keyed  the UID join of the raw stage. A source with `releases` keeps one
 #          row per record and uid (`proc/releases.R`). A distinct source
 #          makes one row of the rows with one non-null uid that differ only in
-#          `uid_reason` and its `keyed_vary` columns. A source with a shift
-#          stage then gets its AIDs, one row per released record.
+#          `uid_reason` and its `keyed_vary` columns. A source with `changes`
+#          then gets the end of each change's window (`proc/changes.R`), and a
+#          source with a shift stage its AIDs, one row per released record.
 #   shift  the keyed stage collapsed to one row per AID.
 #   event  the keyed stage with each event linked to the shifts.
 stage_rows <- function(s, stage) {
@@ -295,6 +299,10 @@ stage_rows <- function(s, stage) {
       if (s$distinct) {
         rows <- substitute(repeats$drop(ROWS, resolved = TRUE, vary = VARY),
                            list(ROWS = rows, VARY = s$keyed_vary))
+      }
+      if (!is.null(s$changes)) {
+        rows <- substitute(changes$windows(ROWS, DATE, END),
+                           list(ROWS = rows, DATE = s$changes$date, END = s$changes$end))
       }
       if (s$shift) substitute(aid$assign(ROWS), list(ROWS = rows)) else rows
     },

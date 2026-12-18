@@ -58,8 +58,10 @@ ranked <- function(frame, grouping, appointed = FALSE, candidates = FALSE) {
                 if (candidates) ".uid_candidates"))
 }
 
-# A key without an appointment date or year also needs the birth year, so
-# that it never resolves by name alone.
+# A key is incomplete without its first or last name or the appointment
+# date or year it has. A key without either also needs the birth year it
+# has, so that a key of names and birth year never resolves by name alone. A
+# key of names alone, as rank's, needs only the first and last names.
 incomplete_key <- function(columns) {
   dated <- any(c("appointed", "appointed_year") %in% columns)
   required <- intersect(columns, c("first_name", "last_name", "appointed", "appointed_year",
@@ -139,9 +141,10 @@ officer_appointed <- function(frame, officer_path) {
 #' Join UID to other data using all equally ranked exact candidates.
 #' An appointment-year key with no birth year needs an existing missing-year
 #' alias in the lookup. It cannot infer a birth year from the coarse date.
-#' A key without an appointment date or year needs the birth year, on the
-#' row and on the alias. With `badge_path`, the badge history, rows that the
-#' name key leaves unresolved take the star + date fallback of
+#' A key with a birth year but without an appointment date or year needs
+#' the birth year, on the row and on the alias. A key of names alone needs
+#' only the first and last names. With `badge_path`, the badge history, rows
+#' that the name key leaves unresolved take the star + date fallback of
 #' `proc/badge.R` at the date columns `badge_dates`. A source without
 #' `appointed` then gives a row the fallback resolves its officer's
 #' appointment date. With `partition`, a column, `on` is a list of keys named

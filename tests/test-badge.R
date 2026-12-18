@@ -116,13 +116,14 @@ test_that("the spec declares one roster, observed evidence and a consumer, and r
   names(roles) <- vapply(sources, function(s) s$name, character(1))
   expect_identical(roles[roles != ""],
                    c(assignment = "observed", complaint_accused = "consumer", force_status = "consumer",
-                     star = "roster", stop = "observed", warrant = "consumer"))
+                     rank = "consumer", star = "roster", stop = "observed", warrant = "consumer"))
   star <- spec$get("star")
   expect_true(isFALSE(star$lookup))
   expect_identical(spec$stage_path(star, "keyed"), "db/stages/keyed/star.parquet")
   expect_identical(spec$stage_path(star, "raw"), "db/stages/raw/star.parquet")
   expect_identical(spec$badge_path(), "db/badge.parquet")
   expect_identical(spec$get("warrant")$badge_consumer, list(dates = "date", floor = 0.995))
+  expect_identical(spec$get("rank")$badge_consumer, list(dates = "dt_start", floor = 0.995))
   expect_identical(spec$get("complaint_accused")$badge_consumer,
                    list(dates = c("incident_start", "incident_end"), floor = 0.995))
 

@@ -59,6 +59,7 @@ promised <- function(s) {
     vary = s$vary,
     keyed_vary = s$keyed_vary,
     `release rule` = if (!is.null(s$releases)) c(s$releases$column, s$releases$officer, s$releases$agree),
+    changes = if (!is.null(s$changes)) c(s$changes$date, s$changes$from, s$changes$to),
     `officer lookup key` = if (!isFALSE(s$lookup)) officer$key(),
     `badge consumer star and dates` = if (!is.null(s$badge_consumer)) {
       c("star", s$badge_consumer$dates)

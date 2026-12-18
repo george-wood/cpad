@@ -74,6 +74,27 @@ test_that("a source with releases declares its rule with an identifier, a UID jo
   expect_identical(force$releases$agree, c("rd", "cb", "event", "dt", "beat"))
 })
 
+test_that("a source of changes declares four distinct columns and a UID join", {
+  rule <- list(date = "dt_start", end = "dt_end", from = "grade_from", to = "grade")
+  changing <- c(joined, list(changes = rule))
+  expect_identical(spec$check_sources(list(changing))[[1L]]$changes, rule)
+  malformed <- paste("source `joined` declares `changes`, which must be a list of four distinct columns:",
+                     "`date`, `end`, `from` and `to`")
+  for (bad in list(rule[-2L], c(rule, list(extra = "x")), unlist(rule), modifyList(rule, list(end = "dt_start")),
+                   modifyList(rule, list(from = c("a", "b"))), modifyList(rule, list(to = "")),
+                   stats::setNames(rule, c("date", "stop", "from", "to")))) {
+    expect_error(spec$check_sources(list(c(joined, list(changes = bad)))), malformed, fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(modifyList(changing, list(key = "none")))),
+               "source `joined` declares `changes` without a UID join", fixed = TRUE)
+  # Rank declares the windows of its changes, on the name key alone.
+  rank <- spec$get("rank")
+  expect_identical(rank$changes, list(date = "dt_start", end = "dt_end", from = "rank_from", to = "rank"))
+  expect_identical(rank$on, c("first_name", "middle_initial", "last_name"))
+  expect_identical(rank$lookup, FALSE)
+  expect_identical(spec$stage_path(rank, "keyed"), "db/rank.parquet")
+})
+
 test_that("the defaults are filled once and the selectors read them", {
   filled <- spec$check_sources(list(plain, joined))
   expect_identical(filled[[1L]][c("shift", "distinct", "personnel", "lookup", "tally", "vary", "keyed_vary")],

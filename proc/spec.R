@@ -7,9 +7,9 @@
 #' stage outputs lives on disk, the row order of each output file, each
 #' source's identifier and unique key, the columns that refer to another
 #' source's rows, the release rule of a source released more than once, the
-#' sources that feed the badge history or take the star + date fallback, the
-#' source of the officers' demographics, the table of tied shift candidates
-#' and the officer table.
+#' windows of a source of changes, the sources that feed the badge history or
+#' take the star + date fallback, the source of the officers' demographics,
+#' the table of tied shift candidates and the officer table.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -121,6 +121,14 @@ box::use(
 #'            `agree` names the columns in which the releases of one record
 #'            agree, null equal to null. `validation.md` checks the releases
 #'            and the agreement and counts the rows the rule supersedes.
+#'   changes  list, optional, only with a UID join. Each row records a change
+#'            of an officer's value of the column `to`, from the value in the
+#'            column `from`, on the date in the column `date`. The keyed
+#'            stage adds the column `end`, after `date`: the next later date
+#'            of a change of the row's `uid`, null on the officer's last date
+#'            and without a `uid` (`proc/changes.R`). `validation.md` checks
+#'            `end` and counts the changes that share a date, that do not
+#'            start from the officer's previous value, and that lack a value.
 #'   tally    logical, optional (default FALSE). Whether the importer counts,
 #'            with `tally()`, the rows it reads and leaves out and the values
 #'            it changes by rule, as a named numeric vector. A tally_<name>
@@ -134,8 +142,8 @@ box::use(
 #'            column: the check then covers only the rows whose value in each
 #'            such column is one of its values.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
-#' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary`, `releases` and
-#' `references` in the built files.
+#' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary`, `releases`,
+#' `changes` and `references` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -284,6 +292,21 @@ sources <- function() {
          references = c(force = "force_id")),
     list(name = "military", key = "regular", on = k, event = FALSE, lookup = TRUE,
          order = "uid", stages = list(raw = officer_name)),
+    # The rank changes of p584936, one row per released change of an
+    # officer's title. The release gives no birth year or appointment date,
+    # so its officers join on first name, middle initial and last name alone,
+    # a weaker key than any other source's: a name resolves only when its
+    # aliases with a `uid` all have the same one and none is disputed, so a
+    # name that two officers share stays unresolved. A row the name leaves
+    # unresolved takes the star + date fallback at the date of the change.
+    # The officers never feed the officer lookup. Each change's window ends
+    # on the officer's next change.
+    list(name = "rank", key = "regular", on = c("first_name", "middle_initial", "last_name"),
+         event = FALSE, distinct = TRUE, lookup = FALSE, order = c("uid", "dt_start"),
+         stages = list(raw = c("last_name", "first_name", "middle_initial", "dt_start")),
+         unique = c("uid", "dt_start", "rank_from", "rank"),
+         changes = list(date = "dt_start", end = "dt_end", from = "rank_from", to = "rank"),
+         badge_consumer = list(dates = "dt_start", floor = 0.995)),
     # The roster lists each officer with names, race and gender. Its race and
     # gender give those of the officer table, which replaces its final table,
     # so its rows with names stay in its raw stage.
@@ -319,7 +342,7 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "demographics", "releases", "tally", "references")
+            "badge_consumer", "demographics", "releases", "changes", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -327,7 +350,8 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' logical field that is not TRUE or FALSE or a `lookup` that is not TRUE,
 #' FALSE or "complete", or declares `vary` or `keyed_vary` without
 #' `distinct`, or a malformed `releases` or one without an `id`, a UID join
-#' and `distinct`. Stops when a source declares `partition`
+#' and `distinct`, or a malformed `changes` or one without a UID join. Stops
+#' when a source declares `partition`
 #' without a regular UID join and a list of keys in `on` named by distinct
 #' values, or such a list without `partition`, and when a reference does not
 #' name another source's unique key or identifier. Stops when a source is both badge
@@ -411,6 +435,16 @@ check_sources <- function(sources) {
       if (identical(s$key, "none") || is.null(s$id) || !isTRUE(s$distinct)) {
         fail(s$name, "declares `releases` without an `id`, a UID join and `distinct = TRUE`.")
       }
+    }
+    changes <- s$changes
+    if (!is.null(changes)) {
+      one <- function(x) text(x) && length(x) == 1L
+      if (!is.list(changes) || length(changes) != 4L || !setequal(names(changes), c("date", "end", "from", "to")) ||
+            !all(vapply(changes, one, logical(1))) || anyDuplicated(unlist(changes))) {
+        fail(s$name, "declares `changes`, which must be a list of four distinct columns: `date`, `end`, ",
+             "`from` and `to`.")
+      }
+      if (identical(s$key, "none")) fail(s$name, "declares `changes` without a UID join.")
     }
     if (!is.null(s$references) && (!text(names(s$references)) ||
                                      !all(vapply(s$references, reference_ok, logical(1))))) {

@@ -38,6 +38,11 @@
 #' the releases of one record and the rows the rule keeps, and counts its
 #' rows by release.
 #'
+#' A source that declares `changes` has the end of each change's window at
+#' its keyed stage. `check_changes()` recomputes it and counts the changes
+#' that share a date, that do not start from the officer's previous value and
+#' that lack a value.
+#'
 #' A source that declares `tally` has its importer's counts, as `tally()`
 #' returns them, passed in as `tallies`, and the report lists them.
 #'
@@ -853,6 +858,83 @@ check_releases <- function(s, root, superseded) {
   list(checks = checks, facts = facts)
 }
 
+# The windows of a source of changes `s` (`changes` in `proc/spec.R`) in its
+# keyed stage. The end of each row's window is the next later date of a
+# change of its `uid`, found here by an asof join, and null on the officer's
+# last date and on the rows without a `uid` or a date. The facts count the
+# rows with a `uid` and with an end, the changes that share their `uid` and
+# date with another, and, of the changes after an earlier one of their `uid`,
+# those whose `from` is a `to` of the changes on the previous date, those
+# whose `from` differs and those without one, and the rows without a `to` or
+# a `from`.
+check_changes <- function(s, root) {
+  rule <- s$changes
+  date <- rule$date
+  end <- rule$end
+  path <- spec$stage_path(s, "keyed")
+  frame <- pl$scan_parquet(file.path(root, path))
+  check <- sprintf(paste("`%s` is the next later `%s` of a row with the row's `uid`, and null on the",
+                         "officer's last `%s` and on the rows without a `uid` or a `%s`"), end, date, date, date)
+  missing <- missing_checks(path, check, c("uid", date, end, rule$from, rule$to), names(frame$collect_schema()))
+  if (!is.null(missing)) return(list(checks = missing, facts = NULL))
+  dated <- pl$col("uid")$is_not_null() & pl$col(date)$is_not_null()
+  dates <- frame$filter(dated)$select("uid", pl$col(date)$alias(".next"))$unique()$sort(".next")
+  following <- frame$filter(dated)$select("uid", date, end)$
+    with_columns(pl$col(date)$dt$offset_by("1d")$alias(".after"))$
+    sort(".after")$
+    join_asof(dates, left_on = ".after", right_on = ".next", by = "uid", strategy = "forward",
+              check_sortedness = FALSE)
+  n <- collect_list(following$select(pl$len()$alias("rows"), pl$col(end)$ne_missing(pl$col(".next"))$sum()$alias("wrong")))
+  undated <- count_rows(frame$filter(!dated & pl$col(end)$is_not_null()))
+  checks <- checks_of(path, check, count_rows(frame), n$wrong + undated)
+
+  # The changes of each `uid` on its previous date, with their `to` values.
+  previous <- frame$filter(dated)$select("uid", date)$unique()$
+    with_columns(pl$col(date)$shift(1L)$over("uid", order_by = date)$alias(".previous"))
+  before <- frame$filter(dated)$
+    select("uid", pl$col(date)$alias(".previous"), pl$col(rule$to)$alias(rule$from))$
+    drop_nulls()$unique()$with_columns(pl$lit(TRUE)$alias(".continues"))
+  followed <- frame$filter(dated)$select("uid", date, rule$from)$
+    join(previous, on = c("uid", date), how = "left")$
+    filter(pl$col(".previous")$is_not_null())$
+    join(before, on = c("uid", ".previous", rule$from), how = "left")
+  f <- collect_list(followed$select(
+    pl$len()$alias("after"),
+    pl$col(rule$from)$is_null()$sum()$alias("without"),
+    pl$col(".continues")$fill_null(FALSE)$sum()$alias("continues")
+  ))
+  shared <- collect_list(frame$filter(dated)$select("uid", date)$
+    group_by("uid", date)$agg(pl$len()$alias("n"))$filter(pl$col("n")$gt(1L))$
+    select(pl$len()$alias("pairs"), pl$col("n")$sum()$alias("rows")))
+  totals <- collect_list(frame$select(
+    pl$col("uid")$is_not_null()$sum()$alias("uid"),
+    pl$col(end)$is_not_null()$sum()$alias("ended"),
+    (dated & pl$col(end)$is_null())$sum()$alias("last"),
+    pl$col(rule$to)$is_null()$sum()$alias("no_to"),
+    pl$col(rule$from)$is_null()$sum()$alias("no_from")
+  ))
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  facts <- data.frame(
+    fact = label(c(
+      "rows with a `uid`",
+      sprintf("rows with a `%s`: a later change of the `uid` ends the window", end),
+      sprintf("rows with a `uid` and a `%s`, without a `%s`: the officer's last date", date, end),
+      sprintf("rows that share their `uid` and `%s` with another row", date),
+      sprintf("pairs of `uid` and `%s` with two or more rows", date),
+      "changes after an earlier change of their `uid`",
+      sprintf("of them, `%s` is a `%s` of the changes on the previous date", rule$from, rule$to),
+      sprintf("of them, `%s` differs from every `%s` of the changes on the previous date", rule$from, rule$to),
+      sprintf("of them, without a `%s`", rule$from),
+      sprintf("rows without a `%s`", rule$to),
+      sprintf("rows without a `%s`", rule$from)
+    )),
+    value = number(c(totals$uid, totals$ended, totals$last, shared$rows, shared$pairs,
+                     f$after, f$continues, f$after - f$without - f$continues, f$without, totals$no_to,
+                     totals$no_from))
+  )
+  list(checks = checks, facts = facts)
+}
+
 # ---------------------------------------------------------------------------
 # Tied candidates.
 # ---------------------------------------------------------------------------
@@ -1175,8 +1257,8 @@ check_consumer <- function(s, root, officer_path, badge_path) {
 #' `checks` (one row per check, with the rows checked and the violations, NA
 #' for a missing column), the `facts` of each table, the counts of `officers`
 #' by supporting sources, the counts of the `officer_table`, the `badge`
-#' facts, the facts of the sources that declare `releases` and the `tallies`
-#' of the sources that declare `tally`.
+#' facts, the facts of the sources that declare `releases` and `changes` and
+#' the `tallies` of the sources that declare `tally`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1231,6 +1313,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   checks <- list()
   facts <- list()
   release_facts <- NULL
+  change_facts <- NULL
   for (s in sources) {
     rows <- numeric()
     distinct <- s$distinct
@@ -1256,6 +1339,11 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       released <- check_releases(s, root, removed[[s$name]][["superseded"]])
       checks[[length(checks) + 1L]] <- released$checks
       release_facts <- rbind(release_facts, released$facts)
+    }
+    if (!is.null(s$changes)) {
+      windows <- check_changes(s, root)
+      checks[[length(checks) + 1L]] <- windows$checks
+      change_facts <- rbind(change_facts, windows$facts)
     }
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
     if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
@@ -1287,7 +1375,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
        officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
-       releases = release_facts, tallies = tally_facts)
+       releases = release_facts, changes = change_facts, tallies = tally_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1400,6 +1488,21 @@ report <- function(result) {
       "| fact | value |",
       "|---|---:|",
       sprintf("| %s | %s |", result$releases$fact, result$releases$value)
+    ),
+    if (!is.null(result$changes)) c(
+      "",
+      "## Changes",
+      "",
+      "A source that declares `changes` in `proc/spec.R` has one row per released change of an",
+      "officer's value, from one value to another on one date. Its keyed stage ends the window of",
+      "each change with a `uid` on the next later date of a change of that `uid`, so the changes of",
+      "one `uid` on one date share their window, and leaves the officer's last date open",
+      "(`proc/changes.R`). The previous date of a change is the latest earlier date of a change of",
+      "its `uid`.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$changes$fact, result$changes$value)
     ),
     if (!is.null(result$tallies)) c(
       "",

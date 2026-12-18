@@ -177,14 +177,14 @@ test_that("at the keyed stage, rows of one uid that differ only in uid_reason an
   expect_equal(nrow(kept), nrow(rows(keyed)) - 1 - 4)
 })
 
-test_that("the event sources, the complaint tables and warrant are distinct, with their varying columns and keys", {
+test_that("the event sources, complaint tables, warrant and rank are distinct, with their varying columns and keys", {
   sources <- spec$sources()
   names <- vapply(sources, function(s) s$name, "")
   distinct <- vapply(sources, function(s) isTRUE(s$distinct), logical(1))
   events <- vapply(sources, function(s) isTRUE(s$event), logical(1))
   # The pairs of a complaint and a force report are unique by construction,
   # and the actions and charges of a force report by their key.
-  tables <- c("complaint", "complaint_allegation", "complaint_penalty", "force_status", "warrant")
+  tables <- c("complaint", "complaint_allegation", "complaint_penalty", "force_status", "rank", "warrant")
   expect_identical(distinct, events | names %in% tables)
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
   expect_identical(vapply(vary, function(s) s$name, ""),

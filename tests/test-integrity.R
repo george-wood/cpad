@@ -859,6 +859,75 @@ test_that("a source with releases checks its releases, their agreement and the r
                   released, list(contact = c(removed$contact, superseded = 1)))
 })
 
+test_that("a source of changes checks the end of each window and counts its changes", {
+  # Three officers: the first changes twice on one day and then from a value
+  # it never had, the third changes without a `grade_from`, and one row has no
+  # uid.
+  grade <- list(name = "grade", key = "regular", event = FALSE, order = c("uid", "dt_start"),
+                changes = list(date = "dt_start", end = "dt_end", from = "grade_from", to = "grade"))
+  specs <- c(sources, list(grade))
+  keyed <- pl$DataFrame(
+    grade_from = c(NA, "P1", "P1", "X", NA, NA, NA, NA),
+    grade = c("P1", "P2", "D", "P3", "P1", "P1", "P2", NA),
+    dt_start = as.Date(c("2001-01-01", "2005-06-01", "2005-06-01", "2010-01-01", "2003-01-01", "2002-01-01",
+                         "2004-01-01", "2004-01-01")),
+    dt_end = as.Date(c("2005-06-01", "2010-01-01", "2010-01-01", NA, NA, "2004-01-01", NA, NA)),
+    uid = c(id16(c(1, 1, 1, 1, 2, 3, 3)), NA),
+    uid_status = c(rep("resolved", 7L), "unmatched"),
+    uid_reason = c(rep("officer_profile", 7L), "no_officer_candidate")
+  )
+  build <- function(edit = function(frame) frame) {
+    root <- fixture()
+    write_at(keyed$select("grade_from", "grade", "dt_start", pl$lit("ONE")$alias("last_name")), root,
+             "db/stages/raw/grade.parquet")
+    write_at(edit(keyed), root, "db/grade.parquet")
+    root
+  }
+  check <- paste("db/grade.parquet: `dt_end` is the next later `dt_start` of a row with the row's `uid`, and",
+                 "null on the officer's last `dt_start` and on the rows without a `uid` or a `dt_start`")
+  of_check <- function(result) {
+    checks <- result$checks
+    row <- checks[paste(checks$table, checks$check, sep = ": ") == check, ]
+    c(row$checked, row$failed)
+  }
+  root <- build()
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  expect_equal(of_check(result), c(8, 0))
+  expect_identical(result$changes$value, c("7", "4", "3", "2", "1", "4", "2", "1", "1", "1", "5"))
+  expect_identical(result$changes$fact[c(7L, 9L)],
+                   c("`grade`: of them, `grade_from` is a `grade` of the changes on the previous date",
+                     "`grade`: of them, without a `grade_from`"))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = specs, root = root, removed = removed))
+  expect_true(all(c("## Changes", "| `grade`: rows with a `uid` | 7 |",
+                    "| `grade`: pairs of `uid` and `dt_start` with two or more rows | 1 |") %in% readLines(out)))
+  # Without a source of changes, there are no change facts.
+  expect_identical(run(root)$changes, NULL)
+
+  # An end on the officer's last date, a change that ends apart from the
+  # other change of its day, an end without a uid, a missing end, and ends
+  # that belong to another officer.
+  cases <- list(
+    list(edit = set_value("dt_end", 4L, as.Date("2011-01-01")), failed = 1),
+    list(edit = set_value("dt_end", 3L, as.Date("2005-06-01")), failed = 1),
+    list(edit = set_value("dt_end", 8L, as.Date("2005-01-01")), failed = 1),
+    list(edit = set_value("dt_end", 1L, as.Date(NA)), failed = 1),
+    list(edit = set_value("uid", 7L, id16(2)), failed = 2)
+  )
+  for (case in cases) {
+    doctored <- build(case$edit)
+    result <- run(doctored, specs)
+    expect_identical(failures(result), check)
+    expect_equal(of_check(result), c(8, case$failed))
+    unlink(doctored, recursive = TRUE)
+  }
+  missing <- build(function(frame) frame$drop("dt_end"))
+  expect_identical(failures(run(missing, specs)), paste(check, "(column `dt_end` is missing)"))
+  unlink(missing, recursive = TRUE)
+})
+
 test_that("a reference to another source fails on a value that source lacks, or a null", {
   parent <- list(name = "parent", key = "none", event = FALSE, order = "parent_id", unique = "parent_id")
   child <- list(name = "child", key = "none", event = FALSE, order = c("parent_id", "item"),
