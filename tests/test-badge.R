@@ -2,7 +2,7 @@ options(box.path = normalizePath(if (file.exists("proc/badge.R")) "." else "..")
 box::use(
   polars[as_polars_df, as_polars_series, pl], proc/badge, proc/integrity, proc/officer_table, proc/repeats,
   proc/spec, proc/uid,
-  testthat[expect_equal, expect_error, expect_false, expect_identical, expect_true, test_that]
+  testthat[expect_equal, expect_error, expect_identical, expect_true, test_that]
 )
 
 # Officers: u3 and u4 are namesakes who share an appointment year and birth
@@ -117,7 +117,7 @@ test_that("the spec declares one roster, observed evidence and a consumer, and r
   expect_identical(roles[roles != ""],
                    c(arrest = "consumer", assignment = "observed", complaint_accused = "consumer",
                      complaint_investigator = "consumer", force_status = "consumer", rank = "consumer",
-                     star = "roster", stop = "observed", ticket = "consumer", warrant = "consumer"))
+                     star = "roster", stop = "observed", warrant = "consumer"))
   star <- spec$get("star")
   expect_true(isFALSE(star$lookup))
   expect_identical(spec$stage_path(star, "keyed"), "db/stages/keyed/star.parquet")
@@ -560,77 +560,4 @@ test_that("precision below the consumer's floor fails validation", {
   expect_identical(badge_failures(root, strict), gate)
   out <- file.path(root, "validation.md")
   expect_error(integrity$validate(out, sources = strict, root = root), gate, fixed = TRUE)
-})
-
-# A consumer without a name key, beside the sources of `check_sources`, and
-# the database of `badge_db()` with its raw stage and its keyed stage as
-# `_targets.R` joins it. Its made-up rows: stars 100 and 0700 that one holder
-# held on the day, late in it for k2, star 400, which a holder without a
-# `uid` blocks, star 999 that no one held, no star, and star 200 of the
-# observed source.
-nameless_sources <- spec$check_sources(c(check_sources, list(
-  list(name = "nameless", key = "regular", on = character(), event = FALSE, order = c("dt", "nameless_id"),
-       id = "nameless_id", unique = "nameless_id", badge_consumer = list(dates = "dt"))
-)))
-
-nameless_db <- function() {
-  root <- badge_db()
-  s <- nameless_sources[[4L]]
-  rows <- pl$DataFrame(
-    nameless_id = sprintf("k%d", 1:6), star = c("100", "0700", "400", "999", NA, "200"),
-    dt = c("2010-06-01 08:00", "2010-06-01 23:00", "2010-03-15 08:00", "2010-06-01 08:00", "2010-06-01 08:00",
-           "2010-02-01 08:00")
-  )$with_columns(pl$col("dt")$str$to_datetime("%Y-%m-%d %H:%M"))
-  raw <- write_at(rows, root, spec$stage_path(s, "raw"))
-  write_at(uid$join(raw, s$on, badge_path = file.path(root, spec$badge_path()), badge_dates = "dt")$collect(),
-           root, spec$stage_path(s, "keyed"))
-  root
-}
-
-test_that("a consumer without a name key passes when each row has the rule's UID columns, with its facts", {
-  root <- nameless_db()
-  on.exit(unlink(root, recursive = TRUE))
-  keyed <- as.data.frame(pl$read_parquet(file.path(root, "db/nameless.parquet"))$sort("nameless_id"))
-  expect_identical(keyed$uid, c(id16(c(1, 3)), NA, NA, NA, id16(2)))
-  expect_identical(keyed$uid_reason, c("badge_date", "badge_date", "no_resolved_officer_candidate",
-                                       "no_officer_candidate", "incomplete_officer_key", "badge_date"))
-  result <- integrity$check(nameless_sources, root = root)
-  expect_identical(failures(result), character())
-  facts <- stats::setNames(result$badge$value, result$badge$fact)
-  expect_identical(unname(facts[c(
-    "`nameless`: rows with a star and a date, without a name key",
-    "`nameless`: resolved by star and date (`badge_date`)",
-    "`nameless`: left unresolved: two or more holders",
-    "`nameless`: left unresolved: a holder without a `uid`",
-    "`nameless`: left unresolved: no holder"
-  )]), c("5", "3", "0", "1", "1"))
-  # It has no rows resolved by name, so no precision.
-  expect_false(any(grepl("^`nameless`: .*(precision|coverage|floor)", result$badge$fact)))
-
-  rule <- paste("db/nameless.parquet: `uid`, `uid_status` and `uid_reason` are those that the star + date rule",
-                "alone gives the row's `star` at `dt`")
-  set <- function(id, ...) {
-    values <- list(...)
-    edit(root, "db/nameless.parquet", function(frame) {
-      frame$with_columns(!!!unname(Map(function(value, column) {
-        pl$when(pl$col("nameless_id")$eq(id))$then(pl$lit(value))$otherwise(pl$col(column))$alias(column)
-      }, values, names(values))))
-    })
-  }
-  check <- function() failures(integrity$check(nameless_sources, root = root))
-  # A resolved row left unmatched, a blocked row taken as ambiguous, a row
-  # resolved to another officer, and a blocked row resolved to an officer who
-  # held the star, each on its own.
-  set("k1", uid = NA_character_, uid_status = "unmatched", uid_reason = "no_officer_candidate")
-  expect_identical(check(), rule)
-  set("k1", uid = id16(1), uid_status = "resolved", uid_reason = "badge_date")
-  expect_identical(check(), character())
-  set("k3", uid_status = "ambiguous")
-  expect_identical(check(), rule)
-  set("k3", uid_status = "unmatched")
-  set("k6", uid = id16(1))
-  expect_identical(check(), rule)
-  set("k6", uid = id16(2))
-  set("k3", uid = id16(1), uid_status = "resolved", uid_reason = "badge_date")
-  expect_identical(check(), rule)
 })

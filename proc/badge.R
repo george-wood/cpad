@@ -36,10 +36,6 @@
 #' 5. Exactly one holder left resolves the row: `uid` is that holder,
 #'    `uid_status` resolved and `uid_reason` `badge_date`. Two or more
 #'    (`tie`), or no holder at all (`no_holder`), leave the row unchanged.
-#'
-#' A consumer without a name key (an empty `on` in `proc/spec.R`) takes the
-#' rule alone on every row, without steps 3 and 4, which need a name. Its
-#' outcome gives the row its UID columns (`unnamed_status`).
 
 box::use(
   polars[pl],
@@ -56,19 +52,6 @@ columns <- c("star", "uid", "dt_start", "dt_end", "as_of", "badge_source", "star
 #' @export
 outcome_labels <- c("resolved", "tie", "unknown_holder", "no_holder", "surname_mismatch",
                     "not_a_name_candidate")
-
-#' The UID columns that the rule alone gives a row of a consumer without a
-#' name key, by its `outcome`: one holder resolves the row, two or more
-#' holders with a `uid` leave it ambiguous, and a holder without a `uid`, which
-#' blocks the match, or no holder leave it unmatched. A row without a star or
-#' a date has no outcome (NA) and an incomplete key.
-#' @export
-unnamed_status <- data.frame(
-  outcome = c("resolved", "tie", "unknown_holder", "no_holder", NA),
-  uid_status = c("resolved", "ambiguous", "unmatched", "unmatched", "unmatched"),
-  uid_reason = c("badge_date", "multiple_uid_candidates", "no_resolved_officer_candidate", "no_officer_candidate",
-                 "incomplete_officer_key")
-)
 
 #' A star number normalized for comparison: digits, optionally followed by a
 #' decimal point and zeros, without leading zeros. Null when empty, not a
@@ -173,40 +156,34 @@ build <- function(roster, precedence, evidence = list()) {
 # `by`, with the normalized star in `.badge_star`, the normalized last name in
 # `.badge_last_name` and the name-key candidates of an ambiguous row in
 # `.badge_candidates` (null otherwise). Returns `by`, `.badge_outcome` and the
-# resolved `.badge_uid`, for the cases with at least one holder. Without
-# names (`named` FALSE), the cases need neither the last name nor the
-# candidates, and no holder is left out by them.
-outcomes <- function(cases, by, dates, badge_path, officer_path, named = TRUE) {
+# resolved `.badge_uid`, for the cases with at least one holder.
+outcomes <- function(cases, by, dates, badge_path, officer_path) {
   badge <- pl$scan_parquet(badge_path)$select(
     pl$col("star")$alias(".badge_star"), pl$col("uid")$alias(".badge_uid"),
     pl$col("dt_start")$alias(".badge_start"), pl$coalesce("dt_end", "as_of")$alias(".badge_end")
   )
   dated <- pl$concat(!!!lapply(dates, function(date) {
-    cases$select(!!!unique(c(by, ".badge_star")), pl$col(date)$cast(pl$Date)$alias(".badge_date"))
+    cases$select(!!!by, ".badge_star", pl$col(date)$cast(pl$Date)$alias(".badge_date"))
   }), how = "vertical")$filter(pl$col(".badge_date")$is_not_null())
   held <- dated$join(badge, on = ".badge_star")$
     filter(pl$col(".badge_start")$le(pl$col(".badge_date")) &
              pl$col(".badge_date")$le(pl$col(".badge_end")))$
     select(!!!by, ".badge_uid")$unique()
-  if (named) {
-    surnames <- officer$normalize(pl$scan_parquet(officer_path)$select("uid", "last_name"), "last_name")$
-      filter(pl$col("uid")$is_not_null() & pl$col("last_name")$is_not_null())$
-      unique()$
-      select(pl$col("uid")$alias(".badge_uid"), pl$col("last_name")$alias(".badge_last_name"),
-             pl$lit(TRUE)$alias(".badge_surname"))
-    checked <- held$
-      join(cases$select(!!!by, ".badge_last_name", ".badge_candidates"), on = by, how = "left",
-           nulls_equal = TRUE)$
-      join(surnames, on = c(".badge_uid", ".badge_last_name"), how = "left")$
-      with_columns(
-        pl$col(".badge_surname")$fill_null(FALSE),
-        (pl$col(".badge_candidates")$is_null() |
-           pl$col(".badge_candidates")$list$contains(pl$col(".badge_uid")))$
-          fill_null(FALSE)$alias(".badge_member")
-      )
-  } else {
-    checked <- held$with_columns(pl$lit(TRUE)$alias(".badge_surname"), pl$lit(TRUE)$alias(".badge_member"))
-  }
+  surnames <- officer$normalize(pl$scan_parquet(officer_path)$select("uid", "last_name"), "last_name")$
+    filter(pl$col("uid")$is_not_null() & pl$col("last_name")$is_not_null())$
+    unique()$
+    select(pl$col("uid")$alias(".badge_uid"), pl$col("last_name")$alias(".badge_last_name"),
+           pl$lit(TRUE)$alias(".badge_surname"))
+  checked <- held$
+    join(cases$select(!!!by, ".badge_last_name", ".badge_candidates"), on = by, how = "left",
+         nulls_equal = TRUE)$
+    join(surnames, on = c(".badge_uid", ".badge_last_name"), how = "left")$
+    with_columns(
+      pl$col(".badge_surname")$fill_null(FALSE),
+      (pl$col(".badge_candidates")$is_null() |
+         pl$col(".badge_candidates")$list$contains(pl$col(".badge_uid")))$
+        fill_null(FALSE)$alias(".badge_member")
+    )
   kept <- pl$col(".badge_surname") & pl$col(".badge_member")
   checked$group_by(!!!by)$
     agg(
@@ -286,63 +263,6 @@ settle <- function(frame, by, dates, badge_path, officer_path, ...) {
       settled$fill_null(FALSE)$alias(".badge_settled")
     )$
     drop(".badge_uid")
-}
-
-# The rows of `frame`, a consumer without a name key, with the outcome of the
-# rule alone at the `dates` in `.badge_outcome`, null on a row without a star
-# or a date, and the resolved `.badge_uid`. The cases are the distinct pairs
-# of a normalized star and the days of the dates, so a time of day plays no
-# part.
-unnamed_outcomes <- function(frame, dates, badge_path) {
-  day <- function(date) paste0(".badge_day_", date)
-  days <- day(dates)
-  by <- c(".badge_star", days)
-  rows <- frame$with_columns(
-    normalize_star(pl$col("star"))$alias(".badge_star"),
-    !!!lapply(dates, function(date) pl$col(date)$cast(pl$Date)$alias(day(date)))
-  )
-  usable <- pl$col(".badge_star")$is_not_null() &
-    pl$any_horizontal(!!!lapply(days, function(d) pl$col(d)$is_not_null()))
-  cases <- rows$filter(usable)$select(!!!by)$unique()
-  rows$
-    join(outcomes(cases, by, days, badge_path, named = FALSE), on = by, how = "left", nulls_equal = TRUE)$
-    with_columns(pl$when(usable)$then(pl$col(".badge_outcome")$fill_null("no_holder"))$alias(".badge_outcome"))$
-    drop(!!!by)
-}
-
-#' The UID join of `frame`, a consumer without a name key (an empty `on` in
-#' `proc/spec.R`): each row takes the `uid`, `uid_status` and `uid_reason`
-#' that the rule alone gives its star at the `dates` (`unnamed_status`). The
-#' row's last name and name-key candidates play no part.
-#' @export
-unnamed <- function(frame, dates, badge_path) {
-  outcome <- pl$col(".badge_outcome")
-  column <- function(name) {
-    known <- !is.na(unnamed_status$outcome)
-    value <- pl$lit(unnamed_status[[name]][!known])
-    for (i in rev(which(known))) {
-      value <- pl$when(outcome$eq(unnamed_status$outcome[[i]]))$then(pl$lit(unnamed_status[[name]][[i]]))$
-        otherwise(value)
-    }
-    value$alias(name)
-  }
-  unnamed_outcomes(frame, dates, badge_path)$
-    with_columns(
-      pl$when(outcome$eq("resolved"))$then(pl$col(".badge_uid"))$otherwise(pl$lit(NA_character_))$alias("uid"),
-      column("uid_status"), column("uid_reason")
-    )$
-    drop(".badge_outcome", ".badge_uid")
-}
-
-#' The rows of `frame`, a consumer without a name key, that have a star and a
-#' date, with the outcome of the rule alone, as `assess()` returns the rows
-#' that the name key leaves unmatched: `uid` null, `uid_status` unmatched,
-#' `.badge_outcome` and the resolved `.badge_uid`.
-#' @export
-assess_unnamed <- function(frame, dates, badge_path) {
-  unnamed_outcomes(frame, dates, badge_path)$
-    filter(pl$col(".badge_outcome")$is_not_null())$
-    with_columns(pl$lit(NA_character_)$alias("uid"), pl$lit("unmatched")$alias("uid_status"))
 }
 
 #' Counts of the rule's outcomes on the rows that `assess()` returns. For the

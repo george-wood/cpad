@@ -81,9 +81,7 @@
 #' star + date rule from the consumer's raw stage. The `badge_date` rows must
 #' be the rows it resolves, as the keyed stage of a distinct source merges
 #' them, and on the rows resolved by name the rule must return the name-key
-#' `uid` at least as often as the consumer's `floor`. A consumer without a
-#' name key has no rows resolved by name: each of its keyed rows must have the
-#' UID columns that the rule alone gives it, in `check_unnamed_consumer()`.
+#' `uid` at least as often as the consumer's `floor`.
 #'
 #' `validate()` writes every count to a Markdown report and then stops with
 #' the list of failed checks if any check fails. The report holds counts
@@ -1446,7 +1444,6 @@ check_badge <- function(entry, ctx, sources) {
 # resolves become one `badge_date` row, and a copy that the name key resolves
 # makes the merged row `repeats$aliases_reason`.
 check_consumer <- function(s, root, officer_path, badge_path, sources) {
-  if (spec$nameless(s)) return(check_unnamed_consumer(s, root, badge_path))
   dates <- s$badge_consumer$dates
   floor <- s$badge_consumer$floor
   keyed_path <- spec$stage_path(s, "keyed")
@@ -1591,45 +1588,6 @@ check_later_hires <- function(s, root, officer_path, sources) {
       "rows with a `uid` first appointed after their date"
     )),
     value = number(c(n$exposed, n$ruled, n$early))
-  )
-  list(checks = checks, facts = facts)
-}
-
-# A badge consumer without a name key (an empty `on`): every row of its keyed
-# stage has the `uid`, `uid_status` and `uid_reason` that the star + date rule
-# alone gives the row's star at its dates (`badge$unnamed()`). There are no
-# rows resolved by name, so there is no precision to check. The facts count
-# the rule's outcomes on the rows of the raw stage with a star and a date.
-check_unnamed_consumer <- function(s, root, badge_path) {
-  dates <- s$badge_consumer$dates
-  keyed_path <- spec$stage_path(s, "keyed")
-  badge_file <- file.path(root, badge_path)
-  n <- badge$tally(uid$badge_outcomes(file.path(root, spec$stage_path(s, "raw")), s$on, dates, badge_file))
-  keyed <- pl$scan_parquet(file.path(root, keyed_path))
-  columns <- c("uid", "uid_status", "uid_reason")
-  check <- sprintf("%s are those that the star + date rule alone gives the row's `star` at %s",
-                   and_list(sprintf("`%s`", columns)), and_list(sprintf("`%s`", dates)))
-  checks <- missing_checks(keyed_path, check, c(columns, "star", dates), names(keyed$collect_schema()))
-  if (is.null(checks)) {
-    actual <- paste0(".actual_", columns)
-    rerun <- badge$unnamed(keyed$select("star", !!!dates, !!!unname(Map(function(column, name) {
-      pl$col(column)$alias(name)
-    }, columns, actual))), dates, badge_file)
-    differ <- pl$any_horizontal(!!!unname(Map(function(column, name) pl$col(column)$ne_missing(pl$col(name)),
-                                              columns, actual)))
-    m <- collect_list(rerun$select(pl$len()$alias("rows"), differ$sum()$alias("differ")))
-    checks <- checks_of(keyed_path, check, m$rows, m$differ)
-  }
-  label <- function(text) sprintf("`%s`: %s", s$name, text)
-  facts <- data.frame(
-    fact = label(c(
-      "rows with a star and a date, without a name key",
-      "resolved by star and date (`badge_date`)",
-      "left unresolved: two or more holders",
-      "left unresolved: a holder without a `uid`",
-      "left unresolved: no holder"
-    )),
-    value = number(n[c("unresolved", "resolved", "tie", "unknown_holder", "no_holder")])
   )
   list(checks = checks, facts = facts)
 }
@@ -1972,8 +1930,7 @@ report <- function(result) {
       "star + date rule runs on the rows the name key leaves unresolved, and those it cannot",
       "settle keep their name-key status and reason. On the rows resolved by name, coverage is",
       "the share where the rule returns one officer, and precision the share of those where it",
-      "is the name-key `uid`. A consumer without a name key has no rows resolved by name: the",
-      "rule alone gives each of its rows with a star and a date its UID columns.",
+      "is the name-key `uid`.",
       "",
       "| fact | value |",
       "|---|---:|",

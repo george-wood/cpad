@@ -1,7 +1,7 @@
 options(box.path = normalizePath(if (file.exists("proc/diagnostics.R")) "." else ".."))
 box::use(
   polars[pl], proc/aid, proc/diagnostics,
-  testthat[expect_false, expect_identical, expect_true, test_that]
+  testthat[expect_identical, expect_true, test_that]
 )
 
 # The `columns` of a polars frame parsed from text as times without a time
@@ -193,56 +193,4 @@ test_that("the force line counts the reports in both releases of the copy rule a
                           "2,000,000 higher: 1."), text, fixed = TRUE))
   expect_true(grepl(paste("Reports of p456008 with an ID of 2,000,000 or more that are no copy: 2, of which 1",
                           "have a p583646 report at the ID 2,000,000 lower."), text, fixed = TRUE))
-})
-
-test_that("the parking tickets are counted by year of issue and by agency", {
-  root <- tempfile("cpad-diagnostics-")
-  dir.create(file.path(root, "db"), recursive = TRUE)
-  on.exit(unlink(root, recursive = TRUE))
-  parsed(pl$DataFrame(aid = id24(1), dt_start = "2014-01-01 08:00", dt_end = "2016-12-31 16:00"),
-         c("dt_start", "dt_end"))$write_parquet(file.path(root, "db/assignment.parquet"))
-  parsed(pl$DataFrame(uid = character(), dt = character(), aid = character(), strict = logical(),
-                      aid_match_status = character()), "dt")$
-    write_parquet(file.path(root, "db/stop.parquet"))
-  parsed(pl$DataFrame(uid = character(), dt = character(), aid = character()), "dt")$
-    write_parquet(file.path(root, "db/tie.parquet"))
-  # In 2013, before the window, one ticket with a uid and one ambiguous; in
-  # 2015, a strict and a loose link, an officer without shifts and a ticket
-  # without a uid; in 2016, an officer without a shift near the ticket.
-  status <- aid$match_statuses
-  parsed(pl$DataFrame(
-    ticket_id = sprintf("t%d", 1:7),
-    uid = c(id16(1), NA, id16(2), id16(3), id16(4), NA, id16(5)),
-    uid_status = c("resolved", "ambiguous", "resolved", "resolved", "resolved", "unmatched", "resolved"),
-    dt = c("2013-06-01 10:00", "2013-06-01 10:00", "2015-06-01 10:00", "2015-06-01 10:00", "2015-06-01 10:00",
-           "2015-06-01 10:00", "2016-06-01 10:00"),
-    agency = c("CPD", "CPD-Other", "CPD", "CPD-Other", "CPD", "CPD-Airport", "CPD-Airport"),
-    aid = c(NA, NA, id24(1), id24(1), NA, NA, NA),
-    strict = c(NA, NA, TRUE, FALSE, NA, NA, NA),
-    aid_match_status = c(status[["no_shift"]], status[["no_uid"]], status[["strict"]], status[["loose"]],
-                         status[["no_records"]], status[["no_uid"]], status[["no_shift"]])
-  ), "dt")$write_parquet(file.path(root, "db/ticket.parquet"))
-  ticket <- list(name = "ticket", key = "regular", event = TRUE, order = c("dt", "ticket_id"), id = "ticket_id")
-  out <- tempfile("diagnostics-", tmpdir = root, fileext = ".md")
-  utils::capture.output(diagnostics$build(out, c(sources, list(ticket)), root))
-  text <- readLines(out)
-  expect_true("## Parking tickets" %in% text)
-  expect_identical(grep("^[|] (year|agency|[0-9]{4}|CPD[A-Za-z-]*) [|]", text, value = TRUE), c(
-    paste("| year | rows | with uid | ambiguous | in timeframe | with aid | strict match | loose match |",
-          "no assignment records | no shift near ticket |"),
-    "| 2013 | 2 | 50.0% | 50.0% | 0 | — | — | — | — | — |",
-    "| 2015 | 4 | 75.0% | 0.0% | 3 | 66.7% | 33.3% | 33.3% | 33.3% | 0.0% |",
-    "| 2016 | 1 | 100.0% | 0.0% | 1 | 0.0% | 0.0% | 0.0% | 0.0% | 100.0% |",
-    paste("| agency | rows | with uid | ambiguous | in timeframe | with aid | strict match | loose match |",
-          "no assignment records | no shift near ticket |"),
-    "| CPD | 3 | 100.0% | 0.0% | 2 | 50.0% | 50.0% | 0.0% | 50.0% | 0.0% |",
-    "| CPD-Airport | 2 | 50.0% | 0.0% | 1 | 0.0% | 0.0% | 0.0% | 0.0% | 100.0% |",
-    "| CPD-Other | 2 | 50.0% | 50.0% | 1 | 100.0% | 0.0% | 100.0% | 0.0% | 0.0% |"
-  ))
-  expect_true("| ticket | 7 | 57.1% | 25.0% | 25.0% | 25.0% | 25.0% |" %in% text)
-  # Counts only: no UID or ticket number reaches the report.
-  expect_false(any(grepl(paste(c(id16(1:5), sprintf("t%d", 1:7)), collapse = "|"), text)))
-  # Without a ticket source, no section.
-  utils::capture.output(diagnostics$build(out, sources, root))
-  expect_false("## Parking tickets" %in% readLines(out))
 })

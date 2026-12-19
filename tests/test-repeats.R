@@ -185,10 +185,10 @@ test_that("the event sources, complaint tables, warrant and rank are distinct, w
   # The pairs of a complaint and a force report are unique by construction,
   # and the actions and charges of a force report by their key. Two
   # identical rows of complainants, subjects or civilian witnesses can be two
-  # people. The parking tickets are unique by ticket number.
+  # people.
   tables <- c("complaint", "complaint_allegation", "complaint_investigator", "complaint_penalty",
               "complaint_witness", "force_status", "rank", "warrant")
-  expect_identical(distinct, (events & names != "ticket") | names %in% tables)
+  expect_identical(distinct, events | names %in% tables)
   vary <- Filter(function(s) length(s$vary) > 0L, sources)
   expect_identical(vapply(vary, function(s) s$name, ""),
                    c("complaint", "complaint_accused", "complaint_allegation", "stop"))

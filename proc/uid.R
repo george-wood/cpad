@@ -277,9 +277,7 @@ officer_appointed <- function(frame, officer_path) {
 #' `appointed` then gives a row the fallback resolves its officer's
 #' appointment date. With `partition`, a column, `on` is a list of keys named
 #' by its values, and each row joins on the key of its value
-#' (`spec$check_sources()`). An empty `on` joins on no name: every row takes
-#' the UID columns that the star + date rule alone gives it at `badge_dates`
-#' (`badge$unnamed()`), which needs `badge_path`.
+#' (`spec$check_sources()`).
 #'
 #' With `appointed_by`, a key without the appointment date or year rules out
 #' later hires. `appointed_by` names the column of the row's date, or is a
@@ -309,10 +307,6 @@ join <- function(db, on, validate = TRUE,
     return(pl$concat(!!!unname(parts), how = "vertical"))
   }
   original <- source_rows(db, where)
-  if (!length(on)) {
-    if (is.null(badge_path)) stop("A UID join without a name key needs the badge history.", call. = FALSE)
-    return(finalize(badge$unnamed(original, badge_dates, badge_path), original, validate, character()))
-  }
   keys <- comparison_key(on)
   result <- name_key(db, on, officer_path, candidates = !is.null(badge_path), where = where,
                      appointed_by = appointed_by)
@@ -331,15 +325,11 @@ join <- function(db, on, validate = TRUE,
 #' date, beside the name-key `uid` and `uid_status` (see `badge$assess()`),
 #' for the checks and diagnostics of a badge consumer. With `partition`, as
 #' in `join()`, each row takes the key of its value, and the comparison keys
-#' are left out. With an empty `on`, every row with a star and a date is
-#' unmatched by name, and the outcome is that of the rule alone
-#' (`badge$assess_unnamed()`). The fallback comes before ruling out later
-#' hires (see `join()`), so the name-key outcome is that of all the
-#' candidates.
+#' are left out. The fallback comes before ruling out later hires (see
+#' `join()`), so the name-key outcome is that of all the candidates.
 #' @export
 badge_outcomes <- function(db, on, dates, badge_path,
                            officer_path = spec$officer_path(), partition = NULL) {
-  if (is.null(partition) && !length(on)) return(badge$assess_unnamed(pl$scan_parquet(db), dates, badge_path))
   assess <- function(on, where = NULL) {
     badge$assess(name_key(db, on, officer_path, candidates = TRUE, where = where),
                  comparison_key(on), dates, badge_path, officer_path)

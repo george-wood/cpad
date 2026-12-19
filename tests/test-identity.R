@@ -22,10 +22,9 @@ write_lookup <- function(rows, root) {
 write_badge <- function(rows, root) write_at(badge_rows(rows), root, spec$badge_path())
 
 # Event tables with `uid` and `dt`, and the force reports' `force_id`. The
-# other columns are those the diagnostics read, the tickets' `uid_status` and
-# agency among them, with the raw stages of the force reports, in one release,
-# and of the accused officers of complaints, and the other complaint tables,
-# empty.
+# other columns are those the diagnostics read, with the raw stages of the
+# force reports, in one release, and of the accused officers of complaints,
+# and the other complaint tables, empty.
 write_events <- function(force, root, events = data.frame(uid = character(), dt = character())) {
   as_frame <- function(rows) {
     pl$DataFrame(!!!as.list(rows))$with_columns(
@@ -48,9 +47,6 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
     if (identical(s$name, "force")) {
       write_at(frame$select("force_id", pl$lit("p046360")$alias("release")), root, spec$stage_path(s, "raw"))
     }
-    if (identical(s$name, "ticket")) {
-      frame <- frame$with_columns(pl$lit("resolved")$alias("uid_status"), pl$lit("CPD")$alias("agency"))
-    }
     if (identical(s$name, accused$name)) {
       frame <- frame$with_columns(
         pl$lit("clear")$alias("system"), pl$lit("officer_profile")$alias("uid_reason"),
@@ -60,7 +56,7 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
                             pl$lit("ONE")$alias("last_name"), pl$lit(FALSE)$alias("name_placeholder")),
                root, spec$stage_path(s, "raw"))
     }
-    if (!is.null(s$badge_consumer) && !spec$nameless(s)) frame <- consumer_columns(frame, s)
+    if (!is.null(s$badge_consumer)) frame <- consumer_columns(frame, s)
     write_at(frame, root, spec$stage_path(s, "event"))
   }
   for (s in Filter(function(s) !isTRUE(s$event), identity$consumer_sources())) {
@@ -797,13 +793,12 @@ test_that("the consumer signal pairs a UID whose consumer rows carry a star that
   expect_equal(found$uid_a[found$signal == "consumer"], id16(91))
   expect_equal(found$consumer_side[found$signal == "consumer"], "b")
 
-  # The consumers of the build: those with a name key, each at its last stage.
+  # The consumers of the build, each at its last stage.
   consumers <- identity$inputs(root)$consumers
   expect_equal(names(consumers), c("arrest", "complaint_accused", "complaint_investigator", "force_status",
                                    "rank", "warrant"))
   expect_equal(consumers$arrest$path, file.path(root, "db/arrest.parquet"))
   expect_equal(consumers$complaint_accused$dates, c("incident_start", "incident_end"))
-  expect_false("ticket" %in% names(consumers))
 })
 
 # Consumer pairs on the review sheet: each new name has three rank changes

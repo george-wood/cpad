@@ -59,7 +59,7 @@
 #'                                 (1 stage)   -> db/<name>.parquet
 #'   award, education, force_status, military, rank, unit, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
-#'   arrest, complaint_accused, contact, force, stop, ticket
+#'   arrest, complaint_accused, contact, force, stop
 #'                                 (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
@@ -68,8 +68,8 @@
 #' the badge history at db/badge.parquet takes the place of its final table.
 #' The badge history also reads the keyed stages of the observed badge
 #' evidence (assignment and stop), and the UID join of a badge consumer
-#' (arrest, complaint_accused, complaint_investigator, force_status, rank,
-#' ticket and warrant) reads the badge history.
+#' (arrest, complaint_accused, complaint_investigator, force_status, rank and
+#' warrant) reads the badge history.
 #' Roster's raw stage, with names, stays under db/stages/, and the officer
 #' table at db/officer.parquet takes the place of its final table.
 #'
@@ -271,9 +271,8 @@ appointed_by <- function(s) {
 
 # The UID join of a source's raw stage, as a call. A badge consumer's join
 # also takes the star + date fallback from the badge history, and a source
-# with a `partition` joins each row on the key of its value. A consumer
-# without a name key (`spec$nameless()`) does not read the officer lookup. A
-# source with `appointed_by` rules out later hires.
+# with a `partition` joins each row on the key of its value. A source with
+# `appointed_by` rules out later hires.
 uid_join <- function(s) {
   if (identical(s$key, "regular")) {
     consumer <- !is.null(s$badge_consumer)
@@ -283,7 +282,6 @@ uid_join <- function(s) {
            DATES = s$badge_consumer$dates)
     )
     if (!is.null(s$partition)) join$partition <- s$partition
-    if (spec$nameless(s)) join$officer_path <- NULL
   } else {
     join <- substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
                        list(IN = target_sym("raw", s), BY = s$by))
@@ -468,7 +466,7 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 # pairs of a complaint and a force report, their tables and the complaint
 # table; and for the probable split identities of proc/identity.R, the officer
 # lookup, the badge history, the event and shift tables and the last stages
-# of the badge consumers with a name key (the consumer signal). The block lists
+# of the badge consumers (the consumer signal). The block lists
 # their targets, so the report re-renders only when one of them changes. Runs
 # last in the DAG. The review sheet of `./make.sh identity-review` is not an
 # input.

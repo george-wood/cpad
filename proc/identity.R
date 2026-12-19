@@ -25,7 +25,7 @@
 #'   activity and name. `differs` tells the two kinds apart: it is
 #'   `appointed` for the first and `yob` for the second, or `none` when the
 #'   aliases of the two UIDs also share the other field.
-#' - Consumer: rows of a badge consumer with a name key (`badge_consumer` in
+#' - Consumer: rows of a badge consumer (`badge_consumer` in
 #'   `proc/spec.R`) that the name key resolves to one UID carry a star on
 #'   days when the badge history gives that star to exactly one other UID,
 #'   and no holder without a UID. A source that is not badge evidence adds no
@@ -283,7 +283,7 @@ agreement <- function(pairs, officer_path) {
 #' and birth year of one alias each when the first activity of one UID falls
 #' before its own earliest appointment date and on or after that of the
 #' other, and the name signal finds the pairs of that kind that it does not.
-#' `consumers` lists the badge consumers with a name key, each as the `path`
+#' `consumers` lists the badge consumers, each as the `path`
 #' of its last stage and its `dates` columns (see `inputs()`).
 #'
 #' With `release`, a lazy frame of pairs (`uid_a` before `uid_b`) with the
@@ -375,10 +375,9 @@ inputs <- function(root = ".", sources = spec$sources()) {
   )
 }
 
-#' The badge consumers whose rows can carry both a UID resolved by name and a
-#' star, those with a name key, in the order of `sources`: the sources that
-#' the consumer signal reads.
+#' The badge consumers, whose rows can carry both a UID resolved by name and a
+#' star, in the order of `sources`: the sources that the consumer signal reads.
 #' @export
 consumer_sources <- function(sources = spec$sources()) {
-  Filter(function(s) !is.null(s$badge_consumer) && !spec$nameless(s), sources)
+  Filter(function(s) !is.null(s$badge_consumer), sources)
 }
