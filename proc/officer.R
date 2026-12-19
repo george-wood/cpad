@@ -18,13 +18,25 @@ profile <- c(name_date, "yob")
 # leaves them, one per line. An alias with one identifies no officer, so it
 # gets no UID (`placeholder_name`).
 placeholders <- list(
-  c(first_name = "POLICE", last_name = "OFFICER") # roster p058155
+  c(first_name = "POLICE", last_name = "OFFICER"), # roster p058155
+  c(first_name = "REDACTED", last_name = "REDACTED") # arrest p701162 and p254353, force p583646
 )
 
 # Whether each normalized alias of `rows` has a placeholder name.
 has_placeholder_name <- function(rows) {
   declared <- as.data.frame(do.call(rbind, placeholders))
   tuple(rows, names(declared)) %in% tuple(declared, names(declared))
+}
+
+#' Whether the normalized first and last names in the columns `first_name`
+#' and `last_name` are a placeholder name (`placeholders`), as an expression
+#' that is never null. The UID join gives such a row no UID, with reason
+#' `placeholder_name`, as the lookup gives its alias.
+#' @export
+placeholder_name <- function(first_name = "first_name", last_name = "last_name") {
+  pl$any_horizontal(!!!lapply(placeholders, function(name) {
+    pl$col(first_name)$eq(name[["first_name"]]) & pl$col(last_name)$eq(name[["last_name"]])
+  }))$fill_null(FALSE)
 }
 
 normalize_text <- function(column, middle = FALSE) {

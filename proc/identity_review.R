@@ -43,6 +43,7 @@ sides <- c("first_name", "last_name", "appointed", "yob", "middle_initials", "so
            "shifts", "events", "first_seen", "last_seen", "aliases")
 side_columns <- as.vector(rbind(paste0(sides, "_a"), paste0(sides, "_b")))
 evidence_columns <- c("signal", "stars", "star_overlap_days", "force_reports", "activity_lead_days",
+                      "consumer_rows", "consumer_days", "consumer_share", "consumer_side",
                       "release_shifts", "release_records",
                       paste0("same_", identity$fields), "fields_agree", "differs", side_columns,
                       "shared_shift_days", "events_a_in_shifts_b", "events_b_in_shifts_a", "clear_differs",
@@ -260,25 +261,54 @@ release_pairs <- function(root, left_out) {
   as.data.frame(pairs$collect())
 }
 
+#' The suggestion for a pair of the consumer signal: the least share of the
+#' starred rows of its carrying side that coincide (`consumer_share`) and the
+#' least number of distinct days on which they do (`consumer_days`).
+#' @export
+consumer_rule <- list(share = 0.8, days = 3L)
+
 # The suggested decision of each described candidate pair `out`, `merge` or
 # blank, with its basis. A pair of the release signal is suggested for a
 # merge when most of the left-out shifts of its earlier UID match
-# (`release_shifts` at least half of `release_records`), the two never have
-# a shift on one date and they do not both rest on a CLEAR employee number.
+# (`release_shifts` at least half of `release_records`). A pair of the
+# consumer signal is suggested when at least `consumer_rule$share` of the
+# starred rows of its carrying side coincide, on at least
+# `consumer_rule$days` days, and the two share a birth year. Either rule also
+# needs that the two never have a shift on one date and do not both rest on
+# a CLEAR employee number. A pair is suggested when one of its rules holds.
 # The other pairs get no suggestion.
 suggest <- function(out) {
+  conflict <- ifelse(out$shared_shift_days > 0L, "the two have shifts on one date",
+                     ifelse(out$clear_differs, "both rest on a CLEAR employee number", ""))
   release <- out$release_shifts > 0L
   share <- ifelse(release, out$release_shifts / pmax(out$release_records, 1L), 0)
-  merge <- release & share >= 0.5 & out$shared_shift_days == 0L & !out$clear_differs
-  blocked <- ifelse(share < 0.5, "under half of the left-out shifts match",
-                    ifelse(out$shared_shift_days > 0L, "the two have shifts on one date",
-                           "both rest on a CLEAR employee number"))
-  basis <- sprintf("release: %d of %d left-out shifts match; %s differs", out$release_shifts,
-                   out$release_records, ifelse(is.na(out$differs), "none", out$differs))
-  list(
-    suggestion = ifelse(merge, "merge", ""),
-    suggestion_basis = ifelse(!release, "", ifelse(merge, basis, paste0(basis, "; no merge: ", blocked)))
+  release_block <- ifelse(share < 0.5, "under half of the left-out shifts match", conflict)
+  consumer <- vapply(strsplit(out$signal, "|", fixed = TRUE), function(s) "consumer" %in% s, logical(1))
+  consumer_block <- ifelse(
+    out$consumer_share < consumer_rule$share,
+    sprintf("under %d%% of the starred rows coincide", as.integer(round(100 * consumer_rule$share))),
+    ifelse(out$consumer_days < consumer_rule$days,
+           sprintf("the star coincides on under %d days", consumer_rule$days),
+           ifelse(!out$same_yob, "no shared birth year", conflict))
   )
+  merge <- (release & release_block == "") | (consumer & consumer_block == "")
+  clauses <- cbind(
+    ifelse(release, sprintf("release: %d of %d left-out shifts match", out$release_shifts, out$release_records),
+           ""),
+    ifelse(consumer, sprintf("consumer: %d rows of uid_%s on %d days, %d%% of its starred rows",
+                             out$consumer_rows, out$consumer_side, out$consumer_days,
+                             as.integer(floor(100 * out$consumer_share + 1e-9))), "")
+  )
+  blocks <- cbind(ifelse(release, release_block, ""), ifelse(consumer, consumer_block, ""))
+  basis <- vapply(seq_len(nrow(out)), function(i) {
+    said <- clauses[i, clauses[i, ] != ""]
+    if (!length(said)) return("")
+    text <- paste0(paste(said, collapse = "; "), "; ",
+                   ifelse(is.na(out$differs[[i]]), "none", out$differs[[i]]), " differs")
+    blocked <- unique(blocks[i, blocks[i, ] != ""])
+    if (merge[[i]] || !length(blocked)) text else paste0(text, "; no merge: ", paste(blocked, collapse = "; "))
+  }, character(1))
+  list(suggestion = ifelse(merge, "merge", ""), suggestion_basis = basis)
 }
 
 # The evidence of each candidate pair for the sheet, from the officer lookup
@@ -320,6 +350,7 @@ describe <- function(found, current, built, release = release_pairs(NULL, NULL))
   suggested <- suggest(out)
   out$suggestion <- suggested$suggestion
   out$suggestion_basis <- suggested$suggestion_basis
+  out$consumer_share <- round(out$consumer_share, 3)
   out
 }
 
@@ -469,7 +500,8 @@ write_private <- function(rows, path) {
 #'   `events_b_in_shifts_a` the reverse, and
 #'   `clear_differs`, true when both sides rest on a CLEAR employee number.
 #' - `suggestion`, `merge` or blank, and `suggestion_basis`, the counts it
-#'   rests on (`suggest()`). Only pairs of the release signal get one.
+#'   rests on (`suggest()`). Only pairs of the release and consumer signals
+#'   get one, `consumer_share` rounded to three decimals after it.
 #' A refresh keeps the typed columns of every row, refreshes the evidence of
 #' the rows whose pair is still a candidate, keeps that of the others as it
 #' was, never drops a row and appends new candidates. The previous sheet is

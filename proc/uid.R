@@ -169,6 +169,15 @@ ranked <- function(frame, grouping, appointed = FALSE, candidates = FALSE) {
                 if (candidates) ".uid_candidates"))
 }
 
+# A row whose key has the first and last names and whose normalized names
+# are a placeholder name (`officer$placeholder_name()`) identifies no
+# officer. Its reason is `placeholder_name`, which takes precedence over an
+# incomplete key, as in the lookup.
+placeholder_key <- function(columns) {
+  if (!all(c("first_name", "last_name") %in% columns)) return(pl$lit(FALSE))
+  officer$placeholder_name(comparison_key("first_name"), comparison_key("last_name"))
+}
+
 # A key is incomplete without its first or last name or the appointment
 # date or year it has. A key without either also needs the birth year it
 # has, so that a key of names and birth year never resolves by name alone. A
@@ -233,7 +242,8 @@ name_key <- function(db, on, officer_path, candidates = FALSE, where = NULL, app
   joined <- with_key(original, on)$join(matched, on = keys, how = "left", nulls_equal = TRUE)$
     with_columns(
       pl$col("uid_status")$fill_null("unmatched"),
-      pl$when(incomplete_key(on))$then(pl$lit("incomplete_officer_key"))$
+      pl$when(placeholder_key(on))$then(pl$lit("placeholder_name"))$
+        when(incomplete_key(on))$then(pl$lit("incomplete_officer_key"))$
         otherwise(pl$col("uid_reason")$fill_null("no_officer_candidate"))$alias("uid_reason")
     )
   if (ruled) rule_out_later_hires(joined, aliases, keys, appointed) else joined
@@ -259,7 +269,9 @@ officer_appointed <- function(frame, officer_path) {
 #' alias in the lookup. It cannot infer a birth year from the coarse date.
 #' A key with a birth year but without an appointment date or year needs
 #' the birth year, on the row and on the alias. A key of names alone needs
-#' only the first and last names. With `badge_path`, the badge history, rows
+#' only the first and last names. A row with a placeholder name
+#' (`officer$placeholder_name()`) has the reason `placeholder_name`, also
+#' when its key is incomplete. With `badge_path`, the badge history, rows
 #' that the name key leaves unresolved take the star + date fallback of
 #' `proc/badge.R` at the date columns `badge_dates`. A source without
 #' `appointed` then gives a row the fallback resolves its officer's
@@ -341,7 +353,8 @@ badge_outcomes <- function(db, on, dates, badge_path,
 
 #' Join UID at the nearest eligible birth year on or above the source bound.
 #' A same-year tie remains ambiguous. Only a missing bound or a group without
-#' known birth years uses by-only fallback. With `appointed_by`, as in
+#' known birth years uses by-only fallback. A row with a placeholder name has
+#' the reason `placeholder_name`, as in `join()`. With `appointed_by`, as in
 #' `join()`, `by` without the appointment date rules out later hires: the
 #' join also runs on the candidates as of the row's date, and where that
 #' resolves the row and the join on all candidates did not, or resolved it to
@@ -417,7 +430,8 @@ nearest_year <- function(source, officer_rows, keys, by, tolerance, ...) {
         otherwise(pl$col("uid"))$alias("uid"),
       pl$when(pl$col(".uid_use_fallback"))$then(pl$col(".uid_fallback_status")$fill_null("unmatched"))$
         otherwise(pl$col("uid_status")$fill_null("unmatched"))$alias("uid_status"),
-      pl$when(incomplete_key(by))$then(pl$lit("incomplete_officer_key"))$
+      pl$when(placeholder_key(by))$then(pl$lit("placeholder_name"))$
+        when(incomplete_key(by))$then(pl$lit("incomplete_officer_key"))$
         when(pl$col(".uid_use_fallback") & pl$col(".uid_fallback_status")$eq("resolved"))$
         then(pl$lit("unique_officer_without_birth_year"))$
         when(pl$col(".uid_use_fallback") & pl$col(".uid_fallback_reason")$is_not_null())$

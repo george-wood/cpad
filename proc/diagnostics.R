@@ -60,7 +60,8 @@
 #' With a badge history and a force table, a further table counts the
 #' probable split identities of `proc/identity.R`: the candidate pairs of UIDs
 #' by differing field and signal, those found by several signals as combined,
-#' and the UIDs in them.
+#' and the UIDs in them. The consumer signal also reads the last stages of the
+#' badge consumers with a name key.
 #'
 #' The files are those that `proc/spec.R` lays out, as for
 #' `integrity$check()`.
@@ -158,10 +159,12 @@ identity_lines <- function(files) {
           "that hold one star on overlapping days and agree on at least three of first name, last name,",
           "appointment date and birth year (star), that share a first name, last name and birth year",
           "on one alias each while the first shift or event of one falls before its earliest appointment",
-          "date and on or after that of the other (activity), or that otherwise share a first name and",
-          "last name with a birth year or an appointment date on one alias each (name). A pair found by",
-          "more than one signal counts as combined. See [Split identities](README.md#split-identities):",
-          "nothing is merged without a reviewed decision."),
+          "date and on or after that of the other (activity), that otherwise share a first name and",
+          "last name with a birth year or an appointment date on one alias each (name), or one of which",
+          "carries a star on rows of a badge consumer, resolved by name, on days when the badge history",
+          "gives that star to the other alone, while they agree on at least two of the four fields",
+          "(consumer). A pair found by more than one signal counts as combined. See",
+          "[Split identities](README.md#split-identities): nothing is merged without a reviewed decision."),
     "",
     paste("| differing field |", paste(colnames(n$pairs), collapse = " | "), "|"),
     paste0("|---|", paste(rep("---:", ncol(n$pairs)), collapse = "|"), "|"),

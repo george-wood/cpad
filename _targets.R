@@ -68,8 +68,8 @@
 #' the badge history at db/badge.parquet takes the place of its final table.
 #' The badge history also reads the keyed stages of the observed badge
 #' evidence (assignment and stop), and the UID join of a badge consumer
-#' (complaint_accused, force_status, ticket and warrant) reads the badge
-#' history.
+#' (arrest, complaint_accused, complaint_investigator, force_status, rank,
+#' ticket and warrant) reads the badge history.
 #' Roster's raw stage, with names, stays under db/stages/, and the officer
 #' table at db/officer.parquet takes the place of its final table.
 #'
@@ -101,6 +101,7 @@ box::use(
   proc/aid,
   proc/badge,
   proc/diagnostics,
+  proc/identity,
   proc/integrity,
   proc/manifest,
   proc/parquet,
@@ -466,7 +467,8 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
 # officers of complaints by system, their raw stage; for the penalties and the
 # pairs of a complaint and a force report, their tables and the complaint
 # table; and for the probable split identities of proc/identity.R, the officer
-# lookup, the badge history and the event and shift tables. The block lists
+# lookup, the badge history, the event and shift tables and the last stages
+# of the badge consumers with a name key (the consumer signal). The block lists
 # their targets, so the report re-renders only when one of them changes. Runs
 # last in the DAG. The review sheet of `./make.sh identity-review` is not an
 # input.
@@ -479,6 +481,7 @@ diagnostics_inputs <- call_of("c", c(
   if (!is.null(accused_spec)) target_sym("raw", accused_spec),
   lapply(unname(complaint_specs), function(s) target_sym(utils::tail(spec$stages(s), 1L), s)),
   if (length(event_specs)) quote(tie_parquet), if (length(roster_specs)) quote(badge_parquet),
+  lapply(unname(identity$consumer_sources(specs)), function(s) target_sym(utils::tail(spec$stages(s), 1L), s)),
   quote(officer_parquet)
 ))
 diagnostics_target <- tar_target_raw(

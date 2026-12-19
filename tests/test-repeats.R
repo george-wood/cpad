@@ -199,7 +199,7 @@ test_that("the event sources, complaint tables, warrant and rank are distinct, w
   expect_identical(vapply(keyed_vary, function(s) s$name, ""),
                    c("arrest", "complaint_investigator", "force_status", "warrant"))
   expect_identical(spec$get("complaint_investigator")$keyed_vary, "star")
-  expect_identical(spec$get("arrest")$keyed_vary, "race")
+  expect_identical(spec$get("arrest")$keyed_vary, c("race", "star", "beat_assignment"))
   expect_identical(spec$get("warrant")$keyed_vary, c("star", "unit", "beat_assignment"))
   expect_identical(spec$get("force_status")$keyed_vary, c("star", "rank"))
   # Arrest and warrant are unique by identifier, role and uid among the rows

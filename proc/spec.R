@@ -265,9 +265,20 @@ sources <- function() {
   # witnesses keep every row, as two identical rows can be two people, and
   # have no unique key. Each importer counts the rows it leaves out (`tally`).
   check_sources(list(
-    list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE,
-         keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
-         unique = c("arrest_id", "role", "uid")),
+    # The arrests of three releases. p701162, joined with p708085 for the
+    # officers' appointment dates and birth years, supplies every arrest
+    # through its last arrest time, and p254353 those after it, which its
+    # importer counts with the p254353 rows it leaves out and those of a
+    # redacted officer (`tally`). An officer listed twice on an arrest in one
+    # role, under two middle initials or with two races, stars or beats, is
+    # one row at the keyed stage, null where they differ. The officers whom
+    # the name key leaves unresolved take the star + date fallback at the
+    # arrest time, which only p254353's stars allow. The key has the
+    # appointment date, so no later hire is ruled out.
+    list(name = "arrest", key = "regular", on = k, event = TRUE, distinct = TRUE, lookup = TRUE, tally = TRUE,
+         keyed_vary = c("race", "star", "beat_assignment"), order = c("dt", "arrest_id", "role"),
+         id = "arrest_id", unique = c("arrest_id", "role", "uid"),
+         badge_consumer = list(dates = "dt", floor = 0.995)),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
          personnel = TRUE, lookup = TRUE, tally = TRUE, fill_demographics = c("race", "gender"),
          order = c("uid", "dt_start", "aid"),

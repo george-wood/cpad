@@ -60,8 +60,36 @@ write_events <- function(force, root, events = data.frame(uid = character(), dt 
                             pl$lit("ONE")$alias("last_name"), pl$lit(FALSE)$alias("name_placeholder")),
                root, spec$stage_path(s, "raw"))
     }
+    if (!is.null(s$badge_consumer) && !spec$nameless(s)) frame <- consumer_columns(frame, s)
     write_at(frame, root, spec$stage_path(s, "event"))
   }
+  for (s in Filter(function(s) !isTRUE(s$event), identity$consumer_sources())) {
+    write_consumer(s$name, data.frame(uid = character(), star = character(), date = character()), root)
+  }
+}
+
+# The columns that the consumer signal reads on the event table of a badge
+# consumer: a null star and `uid_reason` where absent, and its dates from `dt`.
+consumer_columns <- function(frame, s) {
+  have <- names(frame)
+  frame$with_columns(!!!c(
+    if (!"star" %in% have) list(pl$lit(NA_character_)$alias("star")),
+    if (!"uid_reason" %in% have) list(pl$lit("officer_profile")$alias("uid_reason")),
+    lapply(setdiff(s$badge_consumer$dates, have), function(d) pl$col("dt")$dt$date()$alias(d))
+  ))
+}
+
+# The last stage of the badge consumer `name` with the rows `rows`: `uid`,
+# `star` and `date`, each of the consumer's dates, and `uid_reason`,
+# `officer_profile` unless given.
+write_consumer <- function(name, rows, root) {
+  s <- spec$get(name)
+  reason <- if (is.null(rows$uid_reason)) rep("officer_profile", nrow(rows)) else rows$uid_reason
+  frame <- pl$DataFrame(uid = as.character(rows$uid), uid_reason = as.character(reason),
+                        star = as.character(rows$star), date = as.Date(rows$date))$
+    with_columns(!!!lapply(s$badge_consumer$dates, function(d) pl$col("date")$alias(d)))
+  if (!"date" %in% s$badge_consumer$dates) frame <- frame$drop("date")
+  write_at(frame, root, spec$stage_path(s, utils::tail(spec$stages(s), 1L)))
 }
 
 # Shifts: `uid` and `date`, each from midnight for 8 hours or for `hours`,
@@ -155,8 +183,12 @@ test_that("candidates come from shared stars of officers who agree on three fiel
   # Every officer was appointed before its first shift or event.
   expect_equal(found$activity_lead_days, rep(0L, 6))
   expect_equal(names(found), c("uid_a", "uid_b", "signal", "stars", "star_overlap_days", "force_reports",
-                               "activity_lead_days", "same_first_name", "same_last_name", "same_appointed",
+                               "activity_lead_days", "consumer_rows", "consumer_days", "consumer_share",
+                               "consumer_side", "same_first_name", "same_last_name", "same_appointed",
                                "same_yob", "fields_agree", "differs"))
+  # No consumer row carries a star.
+  expect_equal(found$consumer_rows, rep(0L, 6))
+  expect_equal(found$consumer_side, rep("", 6))
   # The one-day handover, the officers without a birth year and the holder
   # without a UID give no candidate.
   expect_false(any(c(id16(5), id16(15)) %in% found$uid_a))
@@ -164,11 +196,11 @@ test_that("candidates come from shared stars of officers who agree on three fiel
 
   n <- identity$tally(found)
   expect_equal(n$uids, 12L)
-  expect_equal(unname(n$pairs["total", ]), c(1, 2, 0, 0, 3, 6))
-  expect_equal(unname(n$pairs["last_name", ]), c(1, 0, 0, 0, 0, 1))
-  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 0, 1, 1))
+  expect_equal(unname(n$pairs["total", ]), c(1, 2, 0, 0, 0, 3, 6))
+  expect_equal(unname(n$pairs["last_name", ]), c(1, 0, 0, 0, 0, 0, 1))
+  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 0, 0, 1, 1))
   expect_equal(rownames(n$pairs), c(identity$differences, "total"))
-  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "combined", "total"))
+  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "consumer", "combined", "total"))
 
   # A merged pair disappears: u2's aliases and stars now belong to u1.
   lookup <- officers()
@@ -246,8 +278,8 @@ test_that("the activity signal pairs a UID active before its appointment with on
   expect_equal(found$force_reports, c(0L, 0L, 0L, 1L, 0L, 1L))
 
   n <- identity$tally(found)
-  expect_equal(unname(n$pairs["appointed", ]), c(0, 1, 1, 3, 1, 6))
-  expect_equal(unname(n$pairs["total", ]), c(0, 1, 1, 3, 1, 6))
+  expect_equal(unname(n$pairs["appointed", ]), c(0, 1, 1, 3, 0, 1, 6))
+  expect_equal(unname(n$pairs["total", ]), c(0, 1, 1, 3, 0, 1, 6))
   expect_equal(n$uids, 12L)
 })
 
@@ -288,9 +320,9 @@ test_that("the name signal finds the pairs of one name and birth year that the a
   expect_false(any(id16(c(43, 44)) %in% c(found$uid_a, found$uid_b)))
 
   n <- identity$tally(found)
-  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "combined", "total"))
-  expect_equal(unname(n$pairs["appointed", ]), c(0, 0, 0, 1, 1, 2))
-  expect_equal(unname(n$pairs["total", ]), c(0, 1, 0, 1, 1, 3))
+  expect_equal(colnames(n$pairs), c("star", "force", "activity", "name", "consumer", "combined", "total"))
+  expect_equal(unname(n$pairs["appointed", ]), c(0, 0, 0, 1, 0, 1, 2))
+  expect_equal(unname(n$pairs["total", ]), c(0, 1, 0, 1, 0, 1, 3))
   expect_equal(n$uids, 6L)
 
   # A shift of u42 on 2002-06-01, before its own appointment and after that
@@ -347,8 +379,8 @@ test_that("the name signal also finds the pairs of one name and appointment date
   expect_false(any(id16(63:66) %in% c(found$uid_a, found$uid_b)))
 
   n <- identity$tally(found)
-  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 2, 1, 3))
-  expect_equal(unname(n$pairs["total", ]), c(0, 0, 1, 2, 1, 4))
+  expect_equal(unname(n$pairs["yob", ]), c(0, 0, 0, 2, 0, 1, 3))
+  expect_equal(unname(n$pairs["total", ]), c(0, 0, 1, 2, 0, 1, 4))
   expect_equal(n$uids, 8L)
 
   # Without a shift before its appointment, u68 pairs with u67 by name.
@@ -366,15 +398,15 @@ test_that("diagnostics count the candidates by differing field and signal", {
   lines <- readLines(out)
   start <- which(lines == "## Probable split identities")
   expect_equal(length(start), 1L)
-  header <- which(lines == "| differing field | star | force | activity | name | combined | total |")
+  header <- which(lines == "| differing field | star | force | activity | name | consumer | combined | total |")
   expect_equal(length(header), 1L)
   table <- lines[header + 1L + seq_along(c(identity$differences, "total"))]
   expect_equal(sub("^\\| ([^|]*) \\|.*", "\\1", table),
                c("`first_name`", "`last_name`", "`appointed`", "`yob`", "none", "several", "total"))
-  expect_true("| `last_name` | 1 | 0 | 0 | 0 | 0 | 1 |" %in% lines)
-  expect_true("| `yob` | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
-  expect_true("| none | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
-  expect_true("| total | 1 | 2 | 0 | 0 | 3 | 6 |" %in% lines)
+  expect_true("| `last_name` | 1 | 0 | 0 | 0 | 0 | 0 | 1 |" %in% lines)
+  expect_true("| `yob` | 0 | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
+  expect_true("| none | 0 | 0 | 0 | 0 | 0 | 1 | 1 |" %in% lines)
+  expect_true("| total | 1 | 2 | 0 | 0 | 0 | 3 | 6 |" %in% lines)
   expect_true("_UIDs in a candidate pair: 12._" %in% lines)
   # Counts only: no UID or name reaches the report.
   expect_false(any(grepl(paste(c(id16(1:16), "ALPHA", "OTHER"), collapse = "|"), lines)))
@@ -529,7 +561,8 @@ test_that("a sheet written before the name signal keeps its rows and gains the n
   utils::write.csv(old, sheet, row.names = FALSE)
 
   output <- utils::capture.output(identity_review$review(root))
-  expect_match(output, paste("3 candidate pairs \\(0 star, 1 force, 0 activity, 1 name, 0 release, 1 combined;",
+  expect_match(output, paste("3 candidate pairs \\(0 star, 1 force, 0 activity, 1 name, 0 consumer, 0 release,",
+                             "1 combined;",
                              "0 suggested for a merge\\)"))
   expect_match(output, "The sheet has 3 rows: 1 new, 0 no longer candidates")
   expect_false(any(grepl(paste(c(id16(41:48), "UNIFORM", "XRAY", "YANKEE"), collapse = "|"), output)))
@@ -663,7 +696,8 @@ test_that("the release signal pairs a UID of left-out p602033 records with one o
 
   sheet <- file.path(root, identity_review$files$sheet)
   output <- utils::capture.output(identity_review$review(root))
-  expect_match(output, paste("2 candidate pairs \\(0 star, 0 force, 0 activity, 0 name, 1 release, 1 combined;",
+  expect_match(output, paste("2 candidate pairs \\(0 star, 0 force, 0 activity, 0 name, 0 consumer, 1 release,",
+                             "1 combined;",
                              "1 suggested for a merge\\)"))
   expect_false(any(grepl(paste(c(id16(81:87), "MIKE", "NOVEMBER", "OLD", "SAME"), collapse = "|"), output)))
   rows <- read_csv(sheet)
@@ -680,8 +714,151 @@ test_that("the release signal pairs a UID of left-out p602033 records with one o
     "release: 2 of 3 left-out shifts match; last_name differs",
     "release: 1 of 2 left-out shifts match; appointed differs; no merge: the two have shifts on one date"
   ))
-  expect_equal(match(c("release_shifts", "release_records"), names(rows)),
-               match("activity_lead_days", names(rows)) + 1:2)
+  expect_equal(match(c("consumer_rows", "consumer_days", "consumer_share", "consumer_side", "release_shifts",
+                       "release_records"), names(rows)),
+               match("activity_lead_days", names(rows)) + 1:6)
+})
+
+# Consumer: u91 is u92 under a new last name, known only from a consumer
+# whose rows carry u92's star 700. u93 carries u94's star, but the two agree
+# only on the birth year. u95 carries u96's star, which a holder without a UID
+# also holds in June. u97 carries a star that u98 and u99 both hold. u100
+# carries a star that it holds itself beside u101.
+consumer_officers <- function() {
+  rbind(
+    alias("QUEBEC", "NEWNAME", "2015-01-01", 1990, id16(91)), alias("QUEBEC", "OLDNAME", "2015-01-01", 1990, id16(92)),
+    alias("ROMEO", "ALONE", "2010-01-01", 1985, id16(93)), alias("SIERRA", "OTHER", "2011-01-01", 1985, id16(94)),
+    alias("TANGO", "BLOCK", "2012-01-01", 1986, id16(95)), alias("TANGO", "BLOCKED", "2012-01-01", 1986, id16(96)),
+    alias("UNIFORM", "TIE", "2013-01-01", 1987, id16(97)), alias("UNIFORM", "TIED", "2013-01-01", 1987, id16(98)),
+    alias("VICTOR", "THIRD", "2013-01-01", 1987, id16(99)),
+    alias("WHISKEY", "SELF", "2014-01-01", 1988, id16(100)), alias("WHISKEY", "SELFE", "2014-01-01", 1988, id16(101))
+  )
+}
+
+consumer_badge <- function() {
+  list(
+    list("700", id16(92), "2016-01-01", "2016-12-31"), list("702", id16(94), "2016-01-01", "2016-12-31"),
+    list("703", id16(96), "2016-01-01", "2016-12-31"), list("703", NA, "2016-06-01", "2016-06-30"),
+    list("704", id16(98), "2016-01-01", "2016-12-31"), list("704", id16(99), "2016-01-01", "2016-12-31"),
+    list("705", id16(100), "2016-01-01", "2016-12-31"), list("705", id16(101), "2016-01-01", "2016-12-31")
+  )
+}
+
+consumer_project <- function() {
+  project(consumer_officers(), consumer_badge(), data.frame(force_id = character(), uid = character(), dt = character()),
+          data.frame(uid = id16(199), date = "2016-01-01"), data.frame(uid = character(), dt = character()))
+}
+
+test_that("the consumer signal pairs a UID whose consumer rows carry a star that another UID alone holds", {
+  root <- consumer_project()
+  # Consumer x, dated by `d`: u91's star 700 on two days, once as 0700; a star
+  # that nobody holds; a row resolved by star and date, which does not count;
+  # a star that is no whole number; and a row without a UID. Consumer y, dated
+  # by `d1` and `d2`: u91's star 700 on a day before u92 holds it and on a day
+  # of x.
+  x <- data.frame(
+    uid = c(id16(c(91, 91, 91, 91, 91, 93, 95, 95, 97, 100)), NA),
+    uid_reason = c("officer_profile", "officer_profile", "officer_profile", "badge_date", rep("officer_profile", 7)),
+    star = c("700", "0700", "999", "700", "abc", "702", "703", "703", "704", "705", "700"),
+    d = as.Date(c("2016-02-01", "2016-03-01", "2016-04-01", "2016-05-01", "2016-05-02", "2016-02-01",
+                  "2016-02-01", "2016-06-15", "2016-02-01", "2016-02-01", "2016-02-01"))
+  )
+  y <- data.frame(uid = id16(91), uid_reason = "officer_profile", star = "700",
+                  d1 = as.Date("2015-06-01"), d2 = as.Date("2016-02-01"))
+  files <- identity$inputs(root)
+  files$consumers <- list(
+    x = list(path = write_at(pl$DataFrame(!!!as.list(x)), root, "x.parquet"), dates = "d"),
+    y = list(path = write_at(pl$DataFrame(!!!as.list(y)), root, "y.parquet"), dates = c("d1", "d2"))
+  )
+  found <- do.call(identity$candidates, files)
+  expect_equal(found$uid_a, id16(c(91, 95, 100)))
+  expect_equal(found$uid_b, id16(c(92, 96, 101)))
+  # u100 and u101 also hold one star, and agree on three fields.
+  expect_equal(found$signal, c("consumer", "consumer", "star|consumer"))
+  expect_equal(found$consumer_side, c("a", "a", "a"))
+  # u91: three rows on two days, of four starred rows. u95: the row in June
+  # meets the holder without a UID, one of two starred rows.
+  expect_equal(found$consumer_rows, c(3L, 1L, 1L))
+  expect_equal(found$consumer_days, c(2L, 1L, 1L))
+  expect_equal(found$consumer_share, c(0.75, 0.5, 1))
+  expect_equal(found$differs, c("last_name", "last_name", "last_name"))
+  # u93 and u94 agree on one field only, and u97's star has two other holders.
+  expect_false(any(id16(c(93, 94, 97, 98, 99)) %in% c(found$uid_a, found$uid_b)))
+
+  n <- identity$tally(found)
+  expect_equal(unname(n$pairs["last_name", ]), c(0, 0, 0, 0, 2, 1, 3))
+
+  # Seen from the other side: u92's rows carrying a star that u91 alone holds.
+  files$consumers <- list(x = list(
+    path = write_at(pl$DataFrame(uid = id16(92), uid_reason = "officer_profile", star = "706",
+                                 d = as.Date("2016-02-01")), root, "z.parquet"), dates = "d"))
+  write_badge(c(consumer_badge(), list(list("706", id16(91), "2016-01-01", "2016-12-31"))), root)
+  found <- do.call(identity$candidates, files)
+  expect_equal(found$uid_a[found$signal == "consumer"], id16(91))
+  expect_equal(found$consumer_side[found$signal == "consumer"], "b")
+
+  # The consumers of the build: those with a name key, each at its last stage.
+  consumers <- identity$inputs(root)$consumers
+  expect_equal(names(consumers), c("arrest", "complaint_accused", "complaint_investigator", "force_status",
+                                   "rank", "warrant"))
+  expect_equal(consumers$arrest$path, file.path(root, "db/arrest.parquet"))
+  expect_equal(consumers$complaint_accused$dates, c("incident_start", "incident_end"))
+  expect_false("ticket" %in% names(consumers))
+})
+
+# Consumer pairs on the review sheet: each new name has three rank changes
+# with the star of the old, alone, but u114 on two days only, u115 also with a
+# star that nobody holds, u117 and u118 differ in birth year, u119 and u120
+# have a shift on one date, and u121 and u122 rest on CLEAR employee numbers.
+suggested_project <- function() {
+  lookup <- rbind(
+    alias("ALPHA", "NEWNAME", "2015-01-01", 1990, id16(111)), alias("ALPHA", "OLDNAME", "2015-01-01", 1990, id16(112)),
+    alias("BRAVO", "NEWNAME", "2015-01-01", 1991, id16(113)), alias("BRAVO", "OLDNAME", "2015-01-01", 1991, id16(114)),
+    alias("CHARLIE", "NEWNAME", "2015-01-01", 1992, id16(115)),
+    alias("CHARLIE", "OLDNAME", "2015-01-01", 1992, id16(116)),
+    alias("DELTA", "SAME", "2015-01-01", 1993, id16(117)), alias("DELTA", "SAME", "2015-01-01", 1994, id16(118)),
+    alias("ECHO", "NEWNAME", "2015-01-01", 1995, id16(119)), alias("ECHO", "OLDNAME", "2015-01-01", 1995, id16(120)),
+    alias("FOXTROT", "NEWNAME", "2015-01-01", 1996, id16(121), reason = "clear_employee"),
+    alias("FOXTROT", "OLDNAME", "2015-01-01", 1996, id16(122), reason = "clear_employee")
+  )
+  badge <- lapply(1:6, function(i) list(as.character(810 + i), id16(110 + 2 * i), "2016-01-01", "2016-12-31"))
+  root <- project(lookup, badge, data.frame(force_id = character(), uid = character(), dt = character()),
+                  data.frame(uid = id16(c(112, 119, 120)), date = c("2016-06-01", "2016-05-01", "2016-05-01")),
+                  data.frame(uid = character(), dt = character()))
+  days <- c("2016-02-01", "2016-03-01", "2016-04-01")
+  write_consumer("rank", data.frame(
+    uid = c(rep(id16(c(111, 113, 115, 117, 119, 121)), each = 3), id16(115)),
+    star = c(rep(as.character(811:816), each = 3), "999"),
+    date = c(days, "2016-02-01", "2016-02-01", "2016-03-01", rep(days, 4), "2016-05-01")
+  ), root)
+  root
+}
+
+test_that("a pair of the consumer signal is suggested for a merge on most starred rows over several days", {
+  root <- suggested_project()
+  output <- utils::capture.output(identity_review$review(root))
+  expect_match(output, paste("6 candidate pairs \\(0 star, 0 force, 0 activity, 0 name, 5 consumer, 0 release,",
+                             "1 combined; 1 suggested for a merge\\)"))
+  expect_false(any(grepl(paste(c(id16(111:122), "ALPHA", "NEWNAME", "OLDNAME"), collapse = "|"), output)))
+  rows <- read_csv(file.path(root, identity_review$files$sheet))
+  expect_equal(rows$uid_a, id16(seq(111, 121, 2)))
+  expect_equal(rows$signal, c("consumer", "consumer", "consumer", "name|consumer", "consumer", "consumer"))
+  expect_equal(rows$consumer_rows, rep("3", 6))
+  expect_equal(rows$consumer_days, c("3", "2", "3", "3", "3", "3"))
+  expect_equal(rows$consumer_share, c("1", "1", "0.75", "1", "1", "1"))
+  expect_equal(rows$consumer_side, rep("a", 6))
+  # u112, the holder, has the shift: a merge keeps it.
+  expect_equal(rows$keep[1], "b")
+  expect_equal(rows$suggestion, c("merge", rep("", 5)))
+  stem <- "consumer: 3 rows of uid_a on %s days, %s%% of its starred rows; %s differs"
+  expect_equal(rows$suggestion_basis, c(
+    sprintf(stem, 3, 100, "last_name"),
+    paste0(sprintf(stem, 2, 100, "last_name"), "; no merge: the star coincides on under 3 days"),
+    paste0(sprintf(stem, 3, 75, "last_name"), "; no merge: under 80% of the starred rows coincide"),
+    paste0(sprintf(stem, 3, 100, "yob"), "; no merge: no shared birth year"),
+    paste0(sprintf(stem, 3, 100, "last_name"), "; no merge: the two have shifts on one date"),
+    paste0(sprintf(stem, 3, 100, "last_name"), "; no merge: both rest on a CLEAR employee number")
+  ))
 })
 
 # ---------------------------------------------------------------------------
