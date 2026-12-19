@@ -6,14 +6,14 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 
 | source | rows | in timeframe | strict match | loose match | no assignment records | no shift near event |
 |---|---:|---:|---:|---:|---:|---:|
-| arrest | 3,629,088 | 75.1% | 88.3% | 1.1% | 0.9% | 9.5% |
+| arrest | 4,821,794 | 81.1% | 89.9% | 1.1% | 0.7% | 8.2% |
 | complaint_accused | 148,063 | 10.8% | 76.2% | 2.5% | 1.6% | 19.4% |
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 1.3% | 10.0% |
 | force | 84,584 | 34.8% | 89.2% | 1.0% | 1.2% | 8.4% |
 | stop | 1,725,729 | 100.0% | 89.6% | 1.2% | 0.1% | 9.0% |
 | ticket | 28,286,791 | 12.9% | 93.8% | 0.7% | 0.2% | 5.3% |
 
-_Tied candidates (`db/tie.parquet`): 24,102 rows for 12,021 officer-time pairs whose events are `ambiguous_assignment`. In 66.6% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 27,498 rows for 13,717 officer-time pairs whose events are `ambiguous_assignment`. In 63.9% of the pairs, every candidate shift has the same start and end._
 
 _A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
@@ -108,16 +108,16 @@ _Force reports with a `cr` that is no `complaint_id`: 461 of the 5,934 reports w
 
 ## Probable split identities
 
-A candidate is a pair of UIDs that are the officer of one use-of-force report (force), that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star), that share a first name, last name and birth year on one alias each while the first shift or event of one falls before its earliest appointment date and on or after that of the other (activity), or that otherwise share a first name and last name with a birth year or an appointment date on one alias each (name). A pair found by more than one signal counts as combined. See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.
+A candidate is a pair of UIDs that are the officer of one use-of-force report (force), that hold one star on overlapping days and agree on at least three of first name, last name, appointment date and birth year (star), that share a first name, last name and birth year on one alias each while the first shift or event of one falls before its earliest appointment date and on or after that of the other (activity), that otherwise share a first name and last name with a birth year or an appointment date on one alias each (name), or one of which carries a star on rows of a badge consumer, resolved by name, on days when the badge history gives that star to the other alone, while they agree on at least two of the four fields (consumer). A pair found by more than one signal counts as combined. See [Split identities](README.md#split-identities): nothing is merged without a reviewed decision.
 
-| differing field | star | force | activity | name | combined | total |
-|---|---:|---:|---:|---:|---:|---:|
-| `first_name` | 20 | 0 | 0 | 0 | 0 | 20 |
-| `last_name` | 196 | 3 | 0 | 0 | 0 | 199 |
-| `appointed` | 0 | 0 | 6 | 75 | 120 | 201 |
-| `yob` | 0 | 0 | 0 | 22 | 2 | 24 |
-| none | 0 | 0 | 0 | 1 | 0 | 1 |
-| several | 0 | 2 | 0 | 0 | 0 | 2 |
-| total | 216 | 5 | 6 | 98 | 122 | 447 |
+| differing field | star | force | activity | name | consumer | combined | total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `first_name` | 7 | 0 | 0 | 0 | 4 | 13 | 24 |
+| `last_name` | 61 | 1 | 0 | 0 | 81 | 137 | 280 |
+| `appointed` | 0 | 0 | 8 | 76 | 0 | 121 | 205 |
+| `yob` | 0 | 0 | 0 | 22 | 0 | 2 | 24 |
+| none | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| several | 0 | 2 | 0 | 0 | 9 | 0 | 11 |
+| total | 68 | 3 | 8 | 99 | 94 | 273 | 545 |
 
-_UIDs in a candidate pair: 890._
+_UIDs in a candidate pair: 1,073._
