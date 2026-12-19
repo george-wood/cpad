@@ -14,6 +14,11 @@ comparison_key <- function(columns) paste0(".uid_key_", columns)
 #' @export
 later_hires_reason <- "later_hires_ruled_out"
 
+#' The `uid_reason` of a row that resolves on its key without the birth year
+#' because the key with it finds no alias (see `join()`).
+#' @export
+birth_year_reason <- "birth_year_mismatch"
+
 # Keep original source fields while normalizing the match columns.
 with_key <- function(frame, columns) {
   officer$normalize(frame, columns, output = comparison_key(columns))
@@ -249,6 +254,29 @@ name_key <- function(db, on, officer_path, candidates = FALSE, where = NULL, app
   if (ruled) rule_out_later_hires(joined, aliases, keys, appointed) else joined
 }
 
+# The rows of `result`, a join on the comparison keys of `on` before they are
+# dropped, with the key without the birth year applied: a row whose key finds
+# no alias (`no_officer_candidate`) and that the star + date fallback leaves
+# unresolved takes the `uid` of the aliases of its key without the birth year
+# where they have one `uid` and none is disputed, with `uid_status` resolved
+# and `uid_reason` `birth_year_reason`.
+without_birth_year <- function(result, on, officer_path) {
+  key <- setdiff(on, "yob")
+  keys <- comparison_key(key)
+  resolved <- ranked(lookup(officer_path, key)$filter(!incomplete_key(key)), keys)$
+    filter(pl$col("uid_status")$eq("resolved"))$
+    select(!!!keys, pl$col("uid")$alias(".uid_birth_year"))
+  applies <- pl$col("uid_reason")$eq("no_officer_candidate")$fill_null(FALSE) &
+    pl$col("uid")$is_null() & pl$col(".uid_birth_year")$is_not_null()
+  result$join(resolved, on = keys, how = "left", nulls_equal = TRUE)$
+    with_columns(
+      pl$when(applies)$then(pl$col(".uid_birth_year"))$otherwise(pl$col("uid"))$alias("uid"),
+      pl$when(applies)$then(pl$lit("resolved"))$otherwise(pl$col("uid_status"))$alias("uid_status"),
+      pl$when(applies)$then(pl$lit(birth_year_reason))$otherwise(pl$col("uid_reason"))$alias("uid_reason")
+    )$
+    drop(".uid_birth_year")
+}
+
 # A row that the badge resolves takes the appointment date that every alias
 # of its officer in the lookup shares, or else null.
 officer_appointed <- function(frame, officer_path) {
@@ -293,16 +321,24 @@ officer_appointed <- function(frame, officer_path) {
 #' date keeps the outcome of all its candidates. With `badge_path`, the star +
 #' date fallback comes first, on the outcome of all the candidates: the rule
 #' applies only to the rows that the fallback leaves unresolved.
+#'
+#' With `yob_fallback`, on a key `on` of the first name, last name,
+#' appointment date and birth year, a row whose key finds no alias
+#' (`no_officer_candidate`) and that the star + date fallback leaves
+#' unresolved joins again on the key without the birth year. Where that
+#' key's aliases have one `uid` and none is disputed, the row resolves to it,
+#' with `uid_reason` `birth_year_reason`: the lookup has the officer's name
+#' and appointment date, but not with the row's birth year.
 #' @export
 join <- function(db, on, validate = TRUE,
                  officer_path = spec$officer_path(),
                  badge_path = NULL, badge_dates = NULL, partition = NULL, where = NULL,
-                 appointed_by = NULL) {
+                 appointed_by = NULL, yob_fallback = FALSE) {
   if (missing(on)) on <- officer$key()
   if (!is.null(partition)) {
     parts <- lapply(partitions(db, on, partition), function(p) {
       join(db, p$on, validate, officer_path, badge_path, badge_dates, where = p$where,
-           appointed_by = appointed_by)
+           appointed_by = appointed_by, yob_fallback = yob_fallback)
     })
     return(pl$concat(!!!unname(parts), how = "vertical"))
   }
@@ -315,6 +351,7 @@ join <- function(db, on, validate = TRUE,
     if (!"appointed" %in% names(original)) result <- officer_appointed(result, officer_path)
   }
   if (".uid_ruled" %in% names(result$collect_schema())) result <- apply_ruled(result)
+  if (yob_fallback) result <- without_birth_year(result, on, officer_path)
   if (!is.null(badge_path)) result <- result$drop(".uid_candidates", ".badge_settled")
   finalize(result, original, validate,
     c(keys, setdiff(unique(c(on, officer$key())), "appointed"))

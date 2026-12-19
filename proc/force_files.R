@@ -209,11 +209,12 @@ true_tokens <- c("Y", "Yes", "True", "TRUE")
 #' @export
 untrimmed <- c("last_name", "first_name", "middle_initial")
 
-# `frame` with every text column outside `untrimmed` without its leading and
-# trailing whitespace, of any kind, and null where nothing is left. Whitespace
-# inside a value stays. A column of another type is left as it is, so the
-# report rows take the rule after the parsing, which reads the released
-# values.
+#' `frame` with every text column outside `untrimmed` without its leading and
+#' trailing whitespace, of any kind, and null where nothing is left. Whitespace
+#' inside a value stays. A column of another type is left as it is, so the
+#' report rows take the rule after the parsing, which reads the released
+#' values. `import/force_public.R` applies it to the public reports.
+#' @export
 trimmed <- function(frame) {
   schema <- frame$collect_schema()
   text <- names(schema)[vapply(names(schema), function(name) schema[[name]]$eq(pl$String), logical(1))]

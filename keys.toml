@@ -13,6 +13,7 @@ arrest_id = "CB, CB NO or CB No, by release"
 contact_id = "p058306 packet-relative CSV path and 1-based record number."
 stop_id = "CONTACT_CARD_ID"
 force_id = "TRR_REPORT_ID, or TRR_NO in the CLEAR case file (db/complaint_force.parquet). A p456008 report that copies a p583646 report, released under the p583646 ID plus 2,000,000, takes the p583646 TRR_REPORT_ID in every force table (copy in proc/force_files.R)."
+force_public_id = "REPORTNO of the public tactical response reports, as released text: a whole number, the force_id of a report of p046360 or p456008, for incidents through 2017-10-16, and YYYY-NNNNN after. A report has one row per officer, and 29 numbers have two rows. db/force_public_force.parquet links a public report to its force_id."
 warrant_id = "WARRANT_NO"
 award_id = "PPS_AWARD_DETAIL_ID, AWARD_ID or AWARD_REF_NUMBER, by release"
 

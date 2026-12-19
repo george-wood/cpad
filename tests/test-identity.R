@@ -795,8 +795,8 @@ test_that("the consumer signal pairs a UID whose consumer rows carry a star that
 
   # The consumers of the build, each at its last stage.
   consumers <- identity$inputs(root)$consumers
-  expect_equal(names(consumers), c("arrest", "complaint_accused", "complaint_investigator", "force_status",
-                                   "rank", "warrant"))
+  expect_equal(names(consumers), c("arrest", "complaint_accused", "complaint_investigator", "force_public",
+                                   "force_status", "rank", "warrant"))
   expect_equal(consumers$arrest$path, file.path(root, "db/arrest.parquet"))
   expect_equal(consumers$complaint_accused$dates, c("incident_start", "incident_end"))
 })

@@ -72,7 +72,10 @@
 #'
 #' A source that declares `appointed_by` rules out later hires in its UID
 #' join. `check_later_hires()` checks that no row it resolves so is dated
-#' before its officer's first appointment date and counts the rows.
+#' before its officer's first appointment date and counts the rows. A source
+#' that declares `yob_fallback` joins the rows its key finds no alias for
+#' again without the birth year, and `check_birth_year()` checks that each row
+#' it resolves so has the appointment date of an alias of its `uid`.
 #'
 #' The badge history (`spec$badge_path()`) is checked when a source declares
 #' badge evidence or a badge consumer: its values, its unique key, its
@@ -1469,10 +1472,12 @@ check_consumer <- function(s, root, officer_path, badge_path, sources) {
   actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))
   if (merged) {
     # The rows that the join resolves otherwise: by name, or by ruling out
-    # later hires, which applies only where the rule above does not resolve.
+    # later hires or the key without the birth year, which apply only where
+    # the rule above does not resolve.
     named <- uid$join(raw_path, s$on, validate = FALSE, officer_path = file.path(root, officer_path),
                       badge_path = file.path(root, badge_path), badge_dates = dates,
-                      partition = s$partition, appointed_by = spec$appointed_by_of(s, sources, root))$
+                      partition = s$partition, appointed_by = spec$appointed_by_of(s, sources, root),
+                      yob_fallback = s$yob_fallback)$
       filter(pl$col("uid")$is_not_null() & pl$col("uid_reason")$ne("badge_date"))$select(!!!shared)$unique()$
       with_columns(pl$lit(TRUE)$alias(".named"))
     ruled <- ruled$unique()
@@ -1592,6 +1597,37 @@ check_later_hires <- function(s, root, officer_path, sources) {
   list(checks = checks, facts = facts)
 }
 
+# A source that declares `yob_fallback` joins the rows that its key finds no
+# alias for again without the birth year (`uid$join()`). Every row of its last
+# stage with `uid_reason` `uid$birth_year_reason` must have the appointment
+# date of an alias of its `uid` in the officer lookup. The facts count the
+# rows that resolve so and their officers.
+check_birth_year <- function(s, root, officer_path) {
+  written <- spec$stages(s)
+  path <- spec$stage_path(s, written[[length(written)]])
+  aliases <- pl$scan_parquet(file.path(root, officer_path))$
+    filter(pl$col("uid")$is_not_null() & pl$col("appointed")$is_not_null())$
+    select("uid", "appointed")$unique()$
+    with_columns(pl$lit(TRUE)$alias(".alias"))
+  fallen <- pl$scan_parquet(file.path(root, path))$
+    filter(pl$col("uid_reason")$eq(uid$birth_year_reason)$fill_null(FALSE))
+  n <- collect_list(fallen$join(aliases, on = c("uid", "appointed"), how = "left")$select(
+    pl$len()$alias("rows"),
+    pl$col(".alias")$is_null()$sum()$alias("bad"),
+    pl$col("uid")$n_unique()$alias("officers")
+  ))
+  checks <- checks_of(path, sprintf(paste("every row with `uid_reason` `%s` has the appointment date of an alias",
+                                          "of its `uid` in %s"), uid$birth_year_reason, officer_path),
+                      n$rows, n$bad)
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  facts <- data.frame(
+    fact = label(c(sprintf("rows resolved without the birth year (`%s`)", uid$birth_year_reason),
+                   "officers of those rows")),
+    value = number(c(n$rows, n$officers))
+  )
+  list(checks = checks, facts = facts)
+}
+
 #' Run every check on the files of `spec$files(sources)` under `root`.
 #' `removed` has, for each source declared distinct, a vector of its
 #' importer's rows (`source`), the rows removed as exact repeats at the `raw`
@@ -1604,8 +1640,9 @@ check_later_hires <- function(s, root, officer_path, sources) {
 #' for a missing column), the `facts` of each table, the counts of `officers`
 #' by supporting sources, the counts of the `officer_table`, the `badge`
 #' facts, the facts of the sources that declare `releases`, `changes` and
-#' `intervals`, the `tallies` of the sources that declare `tally` and the
-#' `later_hires` facts of the sources that declare `appointed_by`.
+#' `intervals`, the `tallies` of the sources that declare `tally`, the
+#' `later_hires` facts of the sources that declare `appointed_by` and the
+#' `birth_year` facts of those that declare `yob_fallback`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1663,6 +1700,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   change_facts <- NULL
   interval_facts <- NULL
   hire_facts <- NULL
+  birth_year_facts <- NULL
   for (s in sources) {
     rows <- numeric()
     distinct <- s$distinct
@@ -1704,6 +1742,11 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       checks[[length(checks) + 1L]] <- hires$checks
       hire_facts <- rbind(hire_facts, hires$facts)
     }
+    if (s$yob_fallback) {
+      fallen <- check_birth_year(s, root, officer$path)
+      checks[[length(checks) + 1L]] <- fallen$checks
+      birth_year_facts <- rbind(birth_year_facts, fallen$facts)
+    }
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
     if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
   }
@@ -1735,7 +1778,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
        officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
        releases = release_facts, changes = change_facts, intervals = interval_facts, tallies = tally_facts,
-       later_hires = hire_facts)
+       later_hires = hire_facts, birth_year = birth_year_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1853,6 +1896,20 @@ report <- function(result) {
       "| fact | value |",
       "|---|---:|",
       sprintf("| %s | %s |", result$later_hires$fact, result$later_hires$value)
+    ),
+    if (!is.null(result$birth_year)) c(
+      "",
+      "## Birth year fallback",
+      "",
+      "A source that declares `yob_fallback` in `proc/spec.R` joins a row whose key of first name, last",
+      "name, appointment date and birth year finds no alias, and that the star + date fallback, which",
+      "comes first, leaves unresolved, again on the key without the birth year. Where that key's",
+      "aliases have one `uid` and none is disputed, the row resolves to it, with `uid_reason`",
+      "`birth_year_mismatch` (`proc/uid.R`).",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$birth_year$fact, result$birth_year$value)
     ),
     if (!is.null(result$releases)) c(
       "",

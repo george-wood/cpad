@@ -197,8 +197,9 @@ test_that("the event sources, complaint tables, warrant and rank are distinct, w
   expect_identical(stop$unique, c("stop_id", "role"))
   keyed_vary <- Filter(function(s) length(s$keyed_vary) > 0L, sources)
   expect_identical(vapply(keyed_vary, function(s) s$name, ""),
-                   c("arrest", "complaint_investigator", "force_status", "warrant"))
+                   c("arrest", "complaint_investigator", "force_public", "force_status", "warrant"))
   expect_identical(spec$get("complaint_investigator")$keyed_vary, "star")
+  expect_identical(spec$get("force_public")$keyed_vary, "star")
   expect_identical(spec$get("arrest")$keyed_vary, c("race", "star", "beat_assignment"))
   expect_identical(spec$get("warrant")$keyed_vary, c("star", "unit", "beat_assignment"))
   expect_identical(spec$get("force_status")$keyed_vary, c("star", "rank"))

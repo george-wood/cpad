@@ -55,11 +55,11 @@
 #' stages that source goes through:
 #'   beat, complaint, complaint_allegation, complaint_force,
 #'   complaint_penalty, force_action, force_charge, force_discharge,
-#'   force_review, force_weapon
+#'   force_public_force, force_review, force_weapon
 #'                                 (1 stage)   -> db/<name>.parquet
 #'   award, education, force_status, military, rank, unit, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
-#'   arrest, complaint_accused, contact, force, stop
+#'   arrest, complaint_accused, contact, force, force_public, stop
 #'                                 (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
@@ -68,8 +68,11 @@
 #' the badge history at db/badge.parquet takes the place of its final table.
 #' The badge history also reads the keyed stages of the observed badge
 #' evidence (assignment and stop), and the UID join of a badge consumer
-#' (arrest, complaint_accused, complaint_investigator, force_status, rank and
-#' warrant) reads the badge history.
+#' (arrest, complaint_accused, complaint_investigator, force_public,
+#' force_status, rank and warrant) reads the badge history. A source declared
+#' `yob_fallback` (force_public) joins the rows that its key finds no alias
+#' for, and that the star + date fallback leaves unresolved, again on its key
+#' without the birth year.
 #' Roster's raw stage, with names, stays under db/stages/, and the officer
 #' table at db/officer.parquet takes the place of its final table.
 #'
@@ -272,7 +275,8 @@ appointed_by <- function(s) {
 # The UID join of a source's raw stage, as a call. A badge consumer's join
 # also takes the star + date fallback from the badge history, and a source
 # with a `partition` joins each row on the key of its value. A source with
-# `appointed_by` rules out later hires.
+# `appointed_by` rules out later hires, and one with `yob_fallback` joins the
+# rows that its key finds no alias for again without the birth year.
 uid_join <- function(s) {
   if (identical(s$key, "regular")) {
     consumer <- !is.null(s$badge_consumer)
@@ -287,6 +291,7 @@ uid_join <- function(s) {
                        list(IN = target_sym("raw", s), BY = s$by))
   }
   if (!is.null(s$appointed_by)) join$appointed_by <- appointed_by(s)
+  if (s$yob_fallback) join$yob_fallback <- TRUE
   join
 }
 

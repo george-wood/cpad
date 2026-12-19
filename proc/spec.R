@@ -129,6 +129,15 @@ box::use(
 #'            leaves unresolved.
 #'            `validation.md` counts the rows that resolve so and checks that
 #'            none is dated before its officer's first appointment date.
+#'   yob_fallback logical, optional (default FALSE), only with a regular UID
+#'            join without `partition` on a key `on` with the first name, last
+#'            name, appointment date and birth year. A row whose key finds no
+#'            alias and that the star + date fallback leaves unresolved joins
+#'            again on `on` without the birth year, and resolves where that
+#'            key's aliases have one `uid` and none is disputed, with
+#'            `uid_reason` `birth_year_mismatch` (`uid$join()`).
+#'            `validation.md` counts the rows that resolve so and checks that
+#'            each has the appointment date of an alias of its `uid`.
 #'   releases list, optional, only with an `id`, a UID join and `distinct`.
 #'            The source has a row per record and release, its release in the
 #'            column `column`, and the keyed stage applies the release rule of
@@ -372,6 +381,27 @@ sources <- function() {
          references = c(force = "force_id")),
     list(name = "force_discharge", key = "none", event = FALSE, tally = TRUE,
          order = discharge, unique = discharge, references = c(force = "force_id")),
+    # The public tactical response reports, one row per report and officer
+    # as released. A report number names one report of one officer, but 29
+    # name two rows, most of them two officers. Their officers join on first
+    # name, last name, appointment date and birth year, as the release gives
+    # no middle initial. A row whose key finds no alias takes the star + date
+    # fallback at the incident time, and one that it leaves unresolved the
+    # key without the birth year (`yob_fallback`). The officers never feed
+    # the officer lookup or the badge history, so that the lookup and the
+    # other tables stay as they are. An officer listed twice on one report
+    # with two stars is one row, with a null `star`. The importer counts the
+    # rows whose subject fields the release masks (`tally`).
+    list(name = "force_public", key = "regular", on = c("first_name", "last_name", "appointed", "yob"),
+         event = TRUE, distinct = TRUE, keyed_vary = "star", lookup = FALSE, tally = TRUE,
+         order = c("dt", "force_public_id"), id = "force_public_id", unique = c("force_public_id", "uid"),
+         badge_consumer = list(dates = "dt", floor = 0.995), yob_fallback = TRUE),
+    # The force report of each public report that is one: by report number
+    # and time for the integer numbers of the older releases, and by RD,
+    # incident date and officer for p583646. Each side has at most one link.
+    list(name = "force_public_force", key = "none", event = FALSE, tally = TRUE,
+         order = c("force_public_id", "force_id"), unique = "force_public_id",
+         references = c(force_public = "force_public_id", force = "force_id")),
     list(name = "force_review", key = "none", event = FALSE, tally = TRUE,
          order = c("force_id", "field", "recommendation"),
          unique = c("force_id", "field", "recommendation"),
@@ -471,8 +501,8 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "demographics", "fill_demographics", "appointed_by", "releases", "changes",
-            "intervals", "tally", "references")
+            "badge_consumer", "demographics", "fill_demographics", "appointed_by", "yob_fallback", "releases",
+            "changes", "intervals", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -496,7 +526,9 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' the demographics. Stops when a source declares a malformed `appointed_by`,
 #' one without a UID join on a key that lacks the appointment date and year,
 #' or one that names a source by columns that are not its unique key or
-#' identifier.
+#' identifier, and when a source declares `yob_fallback` without a regular UID
+#' join on a key with the first name, last name, appointment date and birth
+#' year, or with `partition`.
 #' @export
 check_sources <- function(sources) {
   fail <- function(name, ...) {
@@ -524,7 +556,7 @@ check_sources <- function(sources) {
       (is.null(rule$where) || where_ok(rule$where))
   }
   defaults <- list(shift = FALSE, distinct = FALSE, personnel = FALSE, lookup = FALSE, tally = FALSE,
-                   vary = character(), keyed_vary = character())
+                   yob_fallback = FALSE, vary = character(), keyed_vary = character())
   rosters <- character()
   badged <- FALSE
   described <- character()
@@ -547,7 +579,7 @@ check_sources <- function(sources) {
     if (identical(s$key, "asof") && is.null(s$by)) {
       fail(s$name, "lacks the field `by`, which an asof UID join requires.")
     }
-    for (field in c("event", "shift", "distinct", "personnel", "tally")) {
+    for (field in c("event", "shift", "distinct", "personnel", "tally", "yob_fallback")) {
       if (!is.null(s[[field]]) && !flag(s[[field]])) {
         fail(s$name, "declares `", field, "`, which must be TRUE or FALSE.")
       }
@@ -683,6 +715,12 @@ check_sources <- function(sources) {
         fail(s$name, "declares `appointed_by` without a UID join on a key that lacks the appointment date and ",
              "year.")
       }
+    }
+    if (isTRUE(s$yob_fallback) &&
+          (!identical(s$key, "regular") || !is.null(s$partition) ||
+             !all(c("first_name", "last_name", "appointed", "yob") %in% (if (is.null(s$on)) officer$key() else s$on)))) {
+      fail(s$name, "declares `yob_fallback` without a regular UID join, without `partition`, on a key with the ",
+           "first name, last name, appointment date and birth year.")
     }
     for (field in names(defaults)) {
       if (is.null(s[[field]])) s[[field]] <- defaults[[field]]

@@ -116,8 +116,8 @@ test_that("the spec declares one roster, observed evidence and a consumer, and r
   names(roles) <- vapply(sources, function(s) s$name, character(1))
   expect_identical(roles[roles != ""],
                    c(arrest = "consumer", assignment = "observed", complaint_accused = "consumer",
-                     complaint_investigator = "consumer", force_status = "consumer", rank = "consumer",
-                     star = "roster", stop = "observed", warrant = "consumer"))
+                     complaint_investigator = "consumer", force_public = "consumer", force_status = "consumer",
+                     rank = "consumer", star = "roster", stop = "observed", warrant = "consumer"))
   star <- spec$get("star")
   expect_true(isFALSE(star$lookup))
   expect_identical(spec$stage_path(star, "keyed"), "db/stages/keyed/star.parquet")
@@ -547,6 +547,50 @@ test_that("the fallback comes before ruling out later hires, and the checks foll
   expect_identical(failures(result), character())
   facts <- stats::setNames(result$later_hires$value, result$later_hires$fact)
   expect_identical(unname(facts[["`consumer`: resolved by ruling out later hires (`later_hires_ruled_out`)"]]), "1")
+})
+
+test_that("the key without the birth year comes after the fallback, and its rows need an alias's appointment date", {
+  # A ONE, appointed on u1's date, with a birth year that no alias has: r13
+  # has no star and resolves on the key without the birth year, r16 has u1's
+  # star and resolves by star and date first. The other rows have no
+  # appointment date, so their key is incomplete.
+  fallen <- merging
+  fallen[[1L]]$on <- c("first_name", "last_name", "appointed", "yob")
+  fallen[[1L]]$yob_fallback <- TRUE
+  consumer <- fallen[[1L]]
+  root <- badge_db()
+  on.exit(unlink(root, recursive = TRUE))
+  officer_path <- file.path(root, "private/officer.parquet")
+  edit(root, spec$stage_path(consumer, "raw"), function(frame) {
+    named <- pl$col("consumer_id")$is_in(pl$lit(c("r13", "r16"))$implode())
+    frame$with_columns(
+      pl$when(named)$then(pl$lit("A"))$otherwise(pl$col("first_name"))$alias("first_name"),
+      pl$when(named)$then(pl$lit(day("2000-01-01")))$otherwise(pl$lit(day(NA)))$alias("appointed"),
+      pl$when(named)$then(pl$lit(1999L))$otherwise(pl$col("yob"))$alias("yob")
+    )
+  })
+  raw <- file.path(root, spec$stage_path(consumer, "raw"))
+  join <- uid$join(raw, consumer$on, officer_path = officer_path, badge_path = file.path(root, spec$badge_path()),
+                   badge_dates = "date", yob_fallback = TRUE)
+  write_at(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root, spec$stage_path(consumer, "keyed"))
+  keyed <- as.data.frame(pl$read_parquet(file.path(root, spec$stage_path(consumer, "keyed")))$
+                           filter(pl$col("consumer_id")$is_in(pl$lit(c("r13", "r16"))$implode()))$
+                           sort("consumer_id")$select("uid", "uid_reason"))
+  expect_identical(keyed, data.frame(uid = id16(c(1, 1)), uid_reason = c(uid$birth_year_reason, "badge_date")))
+  removed <- list(consumer = c(repeats$tally(pl$scan_parquet(raw)), repeats$tally(join, resolved = TRUE, vary = "star")))
+  result <- integrity$check(fallen, root = root, removed = removed)
+  expect_identical(failures(result), character())
+  facts <- stats::setNames(result$birth_year$value, result$birth_year$fact)
+  expect_identical(unname(facts[c("`consumer`: rows resolved without the birth year (`birth_year_mismatch`)",
+                                  "`consumer`: officers of those rows")]), c("1", "1"))
+  # A row of the rule with an appointment date that no alias of its `uid` has.
+  edit(root, spec$stage_path(consumer, "keyed"), function(frame) {
+    frame$with_columns(pl$when(pl$col("consumer_id")$eq("r13"))$then(pl$lit(day("2000-01-02")))$
+                         otherwise(pl$col("appointed"))$alias("appointed"))
+  })
+  expect_identical(failures(integrity$check(fallen, root = root, removed = removed)),
+                   paste("db/consumer.parquet: every row with `uid_reason` `birth_year_mismatch` has the appointment",
+                         "date of an alias of its `uid` in private/officer.parquet"))
 })
 
 test_that("precision below the consumer's floor fails validation", {
