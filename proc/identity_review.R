@@ -7,13 +7,18 @@
 #' registry, which the next build reads (`officer$generate_key()`). They are
 #' the commands `./make.sh identity-review` and `./make.sh identity-apply`.
 #' Neither is a target, no target imports this module, and nothing in the
-#' build reads the sheet.
+#' build reads the sheet. The review also reads the p602033 records that the
+#' assignment release boundary leaves out of every stage (the release signal,
+#' `release_pairs()`).
 
 box::use(
-  polars[as_polars_series, pl],
+  import/assignment,
+  polars[as_polars_df, as_polars_series, pl],
   proc/identity,
   proc/officer,
-  proc/spec
+  proc/spec,
+  proc/uid,
+  proc/utility[data_files]
 )
 
 #' The review sheet, the UID registry and the officer lookup, relative to the
@@ -38,8 +43,10 @@ sides <- c("first_name", "last_name", "appointed", "yob", "middle_initials", "so
            "shifts", "events", "first_seen", "last_seen", "aliases")
 side_columns <- as.vector(rbind(paste0(sides, "_a"), paste0(sides, "_b")))
 evidence_columns <- c("signal", "stars", "star_overlap_days", "force_reports", "activity_lead_days",
+                      "release_shifts", "release_records",
                       paste0("same_", identity$fields), "fields_agree", "differs", side_columns,
-                      "shared_shift_days", "events_a_in_shifts_b", "events_b_in_shifts_a", "clear_differs")
+                      "shared_shift_days", "events_a_in_shifts_b", "events_b_in_shifts_a", "clear_differs",
+                      "suggestion", "suggestion_basis")
 sheet_columns <- c("uid_a", "uid_b", "decision", "keep", "note", "applied", evidence_columns)
 decisions <- c("", "merge", "distinct")
 
@@ -158,10 +165,128 @@ events_in_shifts <- function(found, uids, built) {
   list(a_in_b = count(found$uid_a, found$uid_b), b_in_a = count(found$uid_b, found$uid_a))
 }
 
+# ---------------------------------------------------------------------------
+# The release signal.
+# ---------------------------------------------------------------------------
+
+# A left-out p602033 record and a p254365 record give one shift of one member
+# when they agree on the shift columns, a null start, end or unit matching a
+# null, and on the person columns, which are never null.
+release_shift <- c("date", "dt_start", "dt_end", "unit", "star")
+release_person <- c("first_name", "yob")
+
+#' The p602033 records under `root` that the release boundary leaves out, as
+#' `assignment$replaced()` normalizes them (lazy), or NULL without p602033
+#' files. They enter no stage.
+#' @export
+left_out_records <- function(root = ".") {
+  folder <- file.path(root, "raw")
+  if (!dir.exists(file.path(folder, "assignment", "p602033"))) return(NULL)
+  assignment$replaced(list(p602033 = data_files("assignment/p602033", base = folder)))
+}
+
+# The distinct shifts of the records `rows` that have a UID, a date, a star,
+# a first name and a birth year, with the UID and the normalized person
+# columns.
+release_shifts_of <- function(rows) {
+  known <- lapply(c("uid", "date", "star", release_person), function(column) pl$col(column)$is_not_null())
+  officer$normalize(rows, release_person)$
+    filter(pl$all_horizontal(!!!known))$
+    select("uid", !!!release_shift, !!!release_person)$
+    unique()
+}
+
+# The distinct shifts of `frame` for each value of the columns `by`, in a
+# column `name`.
+count_shifts <- function(frame, by, name) {
+  frame$select(!!!by, !!!release_shift)$unique()$group_by(!!!by)$agg(pl$len()$cast(pl$Int32)$alias(name))
+}
+
+#' The pairs of the release signal, the pairs (`uid_a` before `uid_b`) of a
+#' UID of the left-out p602033 records `left_out` (lazy, see
+#' `left_out_records()`), as the officer lookup under `root` resolves their
+#' aliases, and a UID of the p254365 records in the stages under `root` that
+#' give one of the same shifts: the same `date`, start, end, unit and star,
+#' with the same first name and birth year. With `release_shifts`, the shifts
+#' of the left-out records that match, `release_records`, the shifts of the
+#' left-out records of that UID in all, and `release_side`, `a` or `b`, the
+#' side of that UID, the UID that the earlier releases gave the officer. A
+#' pair found both ways round sums the counts and takes the side of more
+#' matching shifts. A data frame, empty without `left_out`.
+#' @export
+release_pairs <- function(root, left_out) {
+  empty <- pl$DataFrame(uid_a = character(), uid_b = character(), release_shifts = integer(),
+                        release_records = integer(), release_side = character())
+  if (is.null(left_out)) return(as.data.frame(empty))
+  shift_source <- spec$shift_source()
+  officer_path <- file.path(root, files$officer)
+  # The UID join reads a file and drops the name columns, so the left-out
+  # records go to a private temporary file with copies of the person columns.
+  copies <- paste0(".release_", release_person)
+  mask <- Sys.umask("077")
+  on.exit(Sys.umask(mask))
+  path <- tempfile("cpad-release-", fileext = ".parquet")
+  on.exit(unlink(path), add = TRUE)
+  left_out$
+    select(!!!unique(c(officer$key(), release_shift)),
+           !!!lapply(seq_along(copies), function(i) pl$col(release_person[[i]])$alias(copies[[i]])))$
+    sink_parquet(path)
+  joined <- uid$join(path, shift_source$on, officer_path = officer_path)
+  old <- release_shifts_of(joined$rename(!!!stats::setNames(as.list(release_person), copies)))$collect()
+  if (!old$height) return(as.data.frame(empty))
+  last <- as.data.frame(old$select(pl$col("date")$max()))$date
+  stage <- function(name) pl$scan_parquet(file.path(root, spec$stage_path(shift_source, name)))
+  new <- release_shifts_of(
+    stage("raw")$
+      filter(pl$col("date")$ge(pl$lit(assignment$boundary)) & pl$col("date")$le(pl$lit(last)))$
+      select(shift_source$id, !!!release_shift, !!!release_person)$
+      join(stage("keyed")$select(shift_source$id, "uid"), on = shift_source$id)
+  )
+  matched <- old$lazy()$rename(uid = "uid_old")$
+    join(new$rename(uid = "uid_new"), on = c(release_shift, release_person), nulls_equal = TRUE)$
+    filter(pl$col("uid_old")$ne(pl$col("uid_new")))
+  first <- pl$col("uid_old")$lt(pl$col("uid_new"))
+  pairs <- count_shifts(matched, c("uid_old", "uid_new"), "release_shifts")$
+    join(count_shifts(old$lazy()$rename(uid = "uid_old"), "uid_old", "release_records"), on = "uid_old")$
+    select(pl$when(first)$then(pl$col("uid_old"))$otherwise(pl$col("uid_new"))$alias("uid_a"),
+           pl$when(first)$then(pl$col("uid_new"))$otherwise(pl$col("uid_old"))$alias("uid_b"),
+           pl$when(first)$then(pl$lit("a"))$otherwise(pl$lit("b"))$alias("release_side"),
+           "release_shifts", "release_records")$
+    group_by("uid_a", "uid_b")$
+    agg(pl$col("release_side")$sort_by("release_shifts", descending = TRUE)$first(),
+        pl$col("release_shifts")$sum(), pl$col("release_records")$sum())$
+    select("uid_a", "uid_b", "release_shifts", "release_records", "release_side")$
+    sort("uid_a", "uid_b")
+  as.data.frame(pairs$collect())
+}
+
+# The suggested decision of each described candidate pair `out`, `merge` or
+# blank, with its basis. A pair of the release signal is suggested for a
+# merge when most of the left-out shifts of its earlier UID match
+# (`release_shifts` at least half of `release_records`), the two never have
+# a shift on one date and they do not both rest on a CLEAR employee number.
+# The other pairs get no suggestion.
+suggest <- function(out) {
+  release <- out$release_shifts > 0L
+  share <- ifelse(release, out$release_shifts / pmax(out$release_records, 1L), 0)
+  merge <- release & share >= 0.5 & out$shared_shift_days == 0L & !out$clear_differs
+  blocked <- ifelse(share < 0.5, "under half of the left-out shifts match",
+                    ifelse(out$shared_shift_days > 0L, "the two have shifts on one date",
+                           "both rest on a CLEAR employee number"))
+  basis <- sprintf("release: %d of %d left-out shifts match; %s differs", out$release_shifts,
+                   out$release_records, ifelse(is.na(out$differs), "none", out$differs))
+  list(
+    suggestion = ifelse(merge, "merge", ""),
+    suggestion_basis = ifelse(!release, "", ifelse(merge, basis, paste0(basis, "; no merge: ", blocked)))
+  )
+}
+
 # The evidence of each candidate pair for the sheet, from the officer lookup
-# `current` and the built files `built`, and the suggested `keep`: the side
-# with more shifts, then more event rows, then `a`.
-describe <- function(found, current, built) {
+# `current` and the built files `built`, and the suggested `keep`: for a pair
+# of the release signal the side of its earlier UID (`release_side` of
+# `release`), and otherwise the side with more shifts, then more event rows,
+# then `a`. Also the suggested decision (`suggest()`).
+describe <- function(found, current, built, release = release_pairs(NULL, NULL)) {
   uids <- sort(unique(c(found$uid_a, found$uid_b)), method = "radix")
   aliases <- current[current$uid %in% uids, , drop = FALSE]
   by_uid <- split(seq_len(nrow(aliases)), aliases$uid)
@@ -188,7 +313,13 @@ describe <- function(found, current, built) {
   out$events_a_in_shifts_b <- inside$a_in_b
   out$events_b_in_shifts_a <- inside$b_in_a
   out$clear_differs <- a$clear_a & b$clear_b
-  out$keep <- ifelse(b$shifts_b > a$shifts_a | (b$shifts_b == a$shifts_a & b$events_b > a$events_a), "b", "a")
+  side <- release$release_side[match(paste(found$uid_a, found$uid_b), paste(release$uid_a, release$uid_b))]
+  out$keep <- ifelse(!is.na(side), side,
+                     ifelse(b$shifts_b > a$shifts_a | (b$shifts_b == a$shifts_a & b$events_b > a$events_a),
+                            "b", "a"))
+  suggested <- suggest(out)
+  out$suggestion <- suggested$suggestion
+  out$suggestion_basis <- suggested$suggestion_basis
   out
 }
 
@@ -315,11 +446,14 @@ write_private <- function(rows, path) {
 }
 
 #' Write or refresh the review sheet `files$sheet` under `root`, one row per
-#' candidate pair of the files under `root` (see `identity$candidates()`):
+#' candidate pair of the files under `root` (see `identity$candidates()`),
+#' with the pairs of the release signal from the left-out p602033 records
+#' `left_out` (`release_pairs()`):
 #' - `uid_a` and `uid_b`, and `decision` (blank, `merge` or `distinct`), `keep`
 #'   (`a` or `b`, the UID a merge keeps) and `note`, typed by the reviewer.
-#'   `keep` starts as the side with more shifts, then more event rows, then
-#'   `a`.
+#'   `keep` starts as the side of the earlier UID for a pair of the release
+#'   signal, and otherwise as the side with more shifts, then more event
+#'   rows, then `a`.
 #' - `applied`, kept by the tool: whether every alias recorded for either side
 #'   now has the UID that the row's group of merges keeps.
 #' - The pair's evidence from `identity$candidates()`, and per side (`_a`, `_b`) the
@@ -334,29 +468,34 @@ write_private <- function(rows, path) {
 #'   a shift that `uid_b` worked (`present_for_duty` true),
 #'   `events_b_in_shifts_a` the reverse, and
 #'   `clear_differs`, true when both sides rest on a CLEAR employee number.
+#' - `suggestion`, `merge` or blank, and `suggestion_basis`, the counts it
+#'   rests on (`suggest()`). Only pairs of the release signal get one.
 #' A refresh keeps the typed columns of every row, refreshes the evidence of
 #' the rows whose pair is still a candidate, keeps that of the others as it
 #' was, never drops a row and appends new candidates. The previous sheet is
 #' kept as `<sheet>.bak`. Prints counts only.
 #' @export
-review <- function(root = ".") {
+review <- function(root = ".", left_out = left_out_records(root)) {
   path <- file.path(root, files$sheet)
   old <- read_sheet(path)
   built <- identity$inputs(root)
   if (is.null(built)) stop("identity-review needs a badge history and a force source.", call. = FALSE)
-  found <- do.call(identity$candidates, built)
+  release <- release_pairs(root, left_out)
+  found <- do.call(identity$candidates, c(built, list(release = as_polars_df(release)$lazy())))
   current <- lookup(root)
-  rows <- refresh(old, describe(found, current, built))
+  rows <- refresh(old, describe(found, current, built, release))
   rows$applied <- ifelse(applied(rows, current), "TRUE", "FALSE")
   wrote <- write_private(rows, path)
   n <- function(x) format(sum(x), big.mark = ",")
   pair <- paste(rows$uid_a, rows$uid_b)
-  by_signal <- vapply(identity$signals, function(s) paste(n(found$signal == s), s), character(1))
-  cat(sprintf(paste("identity-review: %s candidate pairs (%s, %s combined).",
+  by_signal <- vapply(identity$review_signals, function(s) paste(n(found$signal == s), s), character(1))
+  cat(sprintf(paste("identity-review: %s candidate pairs (%s, %s combined; %s suggested for a merge).",
                     "The sheet has %s rows: %s new, %s no longer candidates, %s merge decisions (%s",
                     "applied) and %s distinct. %s\n"),
               n(rep(1L, nrow(found))), paste(by_signal, collapse = ", "),
-              n(!found$signal %in% identity$signals), n(rep(1L, nrow(rows))),
+              n(!found$signal %in% identity$review_signals), n(rows$suggestion == "merge" & pair %in%
+                                                                 paste(found$uid_a, found$uid_b)),
+              n(rep(1L, nrow(rows))),
               n(!pair %in% paste(old$uid_a, old$uid_b)), n(!pair %in% paste(found$uid_a, found$uid_b)),
               n(rows$decision == "merge"), n(rows$applied == "TRUE"), n(rows$decision == "distinct"),
               if (wrote) paste0("Wrote ", path, ".") else paste(path, "is unchanged.")))

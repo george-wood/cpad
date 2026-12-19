@@ -30,6 +30,13 @@
 #' two UIDs intersect. Nulls never match. `candidates()` is a function of the
 #' built files only, so a pair disappears once it is merged.
 #'
+#' The review sheet adds a fifth signal, which the build does not compute:
+#'
+#' - Release: in 2020, which both assignment releases cover, a p602033 record
+#'   that the release boundary leaves out and a p254365 record give one shift
+#'   of one member under an alias of each UID. `proc/identity_review.R` finds
+#'   these pairs and passes them to `candidates()` in `release`.
+#'
 #' `diagnostics.md` counts the candidates (`proc/diagnostics.R`), and
 #' `proc/identity_review.R` writes them to a private review sheet and turns
 #' its reviewed decisions into rows of the UID registry.
@@ -48,6 +55,11 @@ fields <- c("first_name", "last_name", "appointed", "yob")
 #' `star|name`.
 #' @export
 signals <- c("star", "force", "activity", "name")
+
+#' The signals of the review sheet: `signals` and then `release`, which only
+#' the review computes (`proc/identity_review.R`).
+#' @export
+review_signals <- c(signals, "release")
 
 #' Values of `differs`: the one field that differs when three agree, `none`
 #' when all four agree and otherwise `several`.
@@ -190,32 +202,45 @@ agreement <- function(pairs, officer_path) {
 #' of one UID falls before its own earliest appointment date and on or after
 #' that of the other, and the name signal finds the pairs of the last kind
 #' that it does not.
+#'
+#' With `release`, a lazy frame of pairs (`uid_a` before `uid_b`) with the
+#' counts `release_shifts` and `release_records` of the release signal, a
+#' pair with `release_shifts` above 0 is also a candidate, `signal` lists
+#' `release` last, and both counts follow `activity_lead_days`, 0 for the
+#' other pairs.
 #' @export
-candidates <- function(officer_path, badge_path, force_path, shift_path, event_paths) {
-  counts <- c("stars", "star_overlap_days", "force_reports", "activity_lead_days")
+candidates <- function(officer_path, badge_path, force_path, shift_path, event_paths, release = NULL) {
+  counts <- c("stars", "star_overlap_days", "force_reports", "activity_lead_days",
+              if (!is.null(release)) c("release_shifts", "release_records"))
   same <- paste0("same_", fields)
   on <- c("uid_a", "uid_b")
   pairs <- star_pairs(badge_path)$
     join(force_pairs(force_path), on = on, how = "full", coalesce = TRUE)$
     join(activity_pairs(officer_path, shift_path, event_paths), on = on, how = "full", coalesce = TRUE)$
-    join(name_pairs(officer_path), on = on, how = "full", coalesce = TRUE)$
-    with_columns(pl$col(counts)$fill_null(0L), pl$col("same_name")$fill_null(FALSE))
+    join(name_pairs(officer_path), on = on, how = "full", coalesce = TRUE)
+  if (!is.null(release)) {
+    pairs <- pairs$join(release$select(!!!on, pl$col(c("release_shifts", "release_records"))$cast(pl$Int32)),
+                        on = on, how = "full", coalesce = TRUE)
+  }
+  pairs <- pairs$with_columns(pl$col(counts)$fill_null(0L), pl$col("same_name")$fill_null(FALSE))
   agreed <- agreement(pairs, officer_path)$
     with_columns(Reduce(`+`, lapply(same, function(s) pl$col(s)$cast(pl$Int32)))$alias("fields_agree"))
   activity <- pl$col("activity_lead_days")$gt(0L)
+  used <- if (is.null(release)) signals else review_signals
   found_by <- list(
     star = pl$col("stars")$gt(0L) & pl$col("fields_agree")$ge(3L),
     force = pl$col("force_reports")$gt(0L),
     activity = activity,
-    name = pl$col("same_name") & !activity
-  )[signals]
+    name = pl$col("same_name") & !activity,
+    release = if (!is.null(release)) pl$col("release_shifts")$gt(0L)
+  )[used]
   differs <- pl$when(pl$col("fields_agree")$eq(4L))$then(pl$lit("none"))$
     when(pl$col("fields_agree")$lt(3L))$then(pl$lit("several"))
   for (field in fields) differs <- differs$when(!pl$col(paste0("same_", field)))$then(pl$lit(field))
   found <- agreed$
     filter(Reduce(`|`, found_by))$
     with_columns(
-      pl$concat_str(!!!lapply(signals, function(s) pl$when(found_by[[s]])$then(pl$lit(s))),
+      pl$concat_str(!!!lapply(used, function(s) pl$when(found_by[[s]])$then(pl$lit(s))),
                     separator = "|", ignore_nulls = TRUE)$alias("signal"),
       differs$otherwise(pl$lit(NA_character_))$alias("differs")
     )$

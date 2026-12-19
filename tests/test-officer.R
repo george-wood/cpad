@@ -566,3 +566,191 @@ test_that("an event row keyed on a placeholder alias is unmatched, and its star 
   expect_equal(badged$uid_status, c("unmatched", "resolved", "unmatched"))
   expect_equal(badged$uid_reason, c("placeholder_name", "badge_date", "placeholder_name"))
 })
+
+# A lookup of normalized aliases for the rule that rules out later hires,
+# as `officer$generate_key()` stores them: namesakes appointed before and
+# after the rows' dates. u6 has a later alias of its reappointment and an
+# earlier one; the unresolved aliases of JO EVANS and RAY FOX are disputed,
+# the first without an appointment date.
+hires <- function() {
+  frame <- data.frame(
+    first_name = c("KIM", "KIM", "LEE", "PAT", "PAT", "SAM", "SAM", "SAM", "JO", "JO", "RAY", "RAY", "MAX", "MAX"),
+    middle_initial = c(NA, NA, NA, NA, NA, NA, "Q", NA, NA, "Z", NA, "Z", NA, NA),
+    last_name = c("ADAMS", "ADAMS", "BAKER", "CRUZ", "CRUZ", "DIAZ", "DIAZ", "DIAZ", "EVANS", "EVANS", "FOX", "FOX",
+                  "GRAY", "GRAY"),
+    appointed = as.Date(c("2000-01-01", "2022-01-01", "2023-06-01", "2021-01-01", "2022-01-01", "2015-01-01",
+                          "1995-01-01", "2010-01-01", "2000-01-01", NA, "2000-01-01", "2021-01-01", "1990-01-01",
+                          "2021-01-01")),
+    yob = c(1970L, 1970L, 1980L, 1975L, 1976L, 1975L, 1975L, 1975L, 1960L, 1960L, 1961L, 1961L, 1965L, 1962L),
+    uid = c(id16(1), id16(2), id16(3), id16(4), id16(5), id16(6), id16(6), id16(7), id16(8), NA, id16(9), NA,
+            id16(10), id16(11)),
+    uid_reason = c(rep("officer_profile", 9), "conflicting_middle_initial", "officer_profile",
+                   "conflicting_middle_initial", "officer_profile", "officer_profile"),
+    uid_status = c(rep("resolved", 9), "ambiguous", "resolved", "ambiguous", "resolved", "resolved")
+  )
+  pl$DataFrame(!!!as.list(frame))
+}
+
+# Rows named by first and last name alone, dated by `on_date`.
+hired_rows <- function() {
+  data.frame(
+    row = 1:8,
+    first_name = c("kim", "KIM", "KIM", "LEE", "PAT", "SAM", "JO", "RAY"),
+    last_name = c("ADAMS", "ADAMS", "ADAMS", "BAKER", "CRUZ", "DIAZ", "EVANS", "FOX"),
+    on_date = as.Date(c("2015-05-01", "2023-01-01", NA, "2010-01-01", "2015-01-01", "2005-01-01", "2010-01-01",
+                        "2010-01-01")),
+    record = sprintf("r%d", 1:8)
+  )
+}
+
+test_that("a key without the appointment date rules out the officers appointed after the row's date", {
+  f <- fixture()
+  hires()$write_parquet(f$lookup)
+  write_officer_parquet(hired_rows(), f$other)
+  key <- c("first_name", "last_name")
+  joined <- function(...) {
+    out <- as.data.frame(uid$join(f$other, key, officer_path = f$lookup, ...)$collect())
+    out[order(out$row), ]
+  }
+  ruled <- joined(appointed_by = "on_date")
+  # 1: the namesake appointed later is ruled out. 2: both were appointed by
+  # then. 3: no date. 4: the one candidate, appointed later, stays. 5: both
+  # were appointed later, so both stay. 6: u6 was first appointed in 1995, by
+  # its earlier alias. 7: a disputed alias without a date stays. 8: a
+  # disputed alias appointed later is ruled out.
+  expect_equal(ruled$uid, c(id16(1), NA, NA, id16(3), NA, id16(6), NA, id16(9)))
+  expect_equal(ruled$uid_status, c("resolved", "ambiguous", "ambiguous", "resolved", "ambiguous", "resolved",
+                                   "ambiguous", "resolved"))
+  expect_equal(ruled$uid_reason, c(uid$later_hires_reason, "multiple_uid_candidates", "multiple_uid_candidates",
+                                   "officer_profile", "multiple_uid_candidates", uid$later_hires_reason,
+                                   "disputed_officer_candidates", uid$later_hires_reason))
+  expect_identical(uid$later_hires_reason, "later_hires_ruled_out")
+  # A resolved row takes the appointment date of its officer's aliases as of
+  # its date; the source keeps its columns and gains no other.
+  expect_equal(ruled$appointed, as.Date(c("2000-01-01", NA, NA, "2023-06-01", NA, NA, NA, "2000-01-01")))
+  expect_identical(names(ruled), c("row", "on_date", "record", "uid", "uid_status", "uid_reason", "appointed"))
+  # Without `appointed_by` every candidate stays.
+  plain <- joined()
+  expect_equal(plain$uid, c(NA, NA, NA, id16(3), NA, NA, NA, NA))
+  # The date can come from another table, by the record's key.
+  dates <- file.path(dirname(f$lookup), "dates.parquet")
+  pl$DataFrame(record = sprintf("r%d", 1:8), when = hired_rows()$on_date)$write_parquet(dates)
+  write_officer_parquet(hired_rows()[names(hired_rows()) != "on_date"], f$other)
+  elsewhere <- joined(appointed_by = list(path = dates, column = "when", by = "record"))
+  expect_equal(elsewhere$uid, ruled$uid)
+  expect_equal(elsewhere$uid_reason, ruled$uid_reason)
+  expect_identical(names(elsewhere), c("row", "record", "uid", "uid_status", "uid_reason", "appointed"))
+  # A key with the appointment date rules out later hires by itself, so the
+  # rule leaves it alone.
+  dated <- transform(hired_rows(), appointed = as.Date("2000-01-01"))
+  write_officer_parquet(dated, f$other)
+  with_date <- c(key, "appointed")
+  expect_equal(as.data.frame(uid$join(f$other, with_date, officer_path = f$lookup, appointed_by = "on_date")$collect()),
+               as.data.frame(uid$join(f$other, with_date, officer_path = f$lookup)$collect()))
+})
+
+test_that("the star + date fallback comes before ruling out later hires", {
+  f <- fixture()
+  hires()$write_parquet(f$lookup)
+  rows <- transform(hired_rows(), star = c("700", NA, NA, NA, NA, "800", NA, "900"))
+  write_officer_parquet(rows, f$other)
+  # u2, first appointed in 2022, holds star 700 in 2015; u6 holds star 800 in
+  # 2005; nobody holds star 900.
+  history <- file.path(dirname(f$lookup), "badge.parquet")
+  badge_rows(list(list("700", id16(2), "2014-01-01", "2016-12-31"),
+                  list("800", id16(6), "2004-01-01", "2006-12-31")))$write_parquet(history)
+  key <- c("first_name", "last_name")
+  out <- as.data.frame(uid$join(f$other, key, officer_path = f$lookup, badge_path = history,
+                                badge_dates = "on_date", appointed_by = "on_date")$collect())
+  out <- out[order(out$row), ]
+  # 1: the star resolves the row to its holder, whom the date would rule out.
+  # 6: the star resolves it to the officer the date would leave. 8: without a
+  # holder of its star, the date resolves it.
+  expect_equal(out$uid, c(id16(2), NA, NA, id16(3), NA, id16(6), NA, id16(9)))
+  expect_equal(out$uid_reason, c("badge_date", "multiple_uid_candidates", "multiple_uid_candidates",
+                                 "officer_profile", "multiple_uid_candidates", "badge_date",
+                                 "disputed_officer_candidates", uid$later_hires_reason))
+  # A row the star resolves takes the appointment date its officer's aliases
+  # share (u6 has two), and a row the date resolves that of its officer's
+  # aliases as of its date.
+  expect_equal(out$appointed, as.Date(c("2022-01-01", NA, NA, "2023-06-01", NA, NA, NA, "2000-01-01")))
+  expect_identical(names(out), c("row", "on_date", "record", "star", "uid", "uid_status", "uid_reason",
+                                 "appointed"))
+  # The checks' rerun of the fallback sees the outcome of all the candidates.
+  assessed <- as.data.frame(uid$badge_outcomes(f$other, key, "on_date", history, f$lookup)$collect())
+  assessed <- assessed[order(assessed$row), ]
+  expect_equal(assessed$row, c(1L, 6L, 8L))
+  expect_equal(assessed$uid_status, rep("ambiguous", 3))
+  expect_equal(assessed$.badge_outcome, c("resolved", "resolved", "no_holder"))
+  expect_equal(assessed$.badge_uid, c(id16(2), id16(6), NA))
+})
+
+test_that("the asof join rules out later hires too, also where one is the nearest birth year", {
+  f <- fixture()
+  hires()$write_parquet(f$lookup)
+  cards <- data.frame(
+    row = 1:4, first_name = c("KIM", "MAX", "MAX", "KIM"), last_name = c("ADAMS", "GRAY", "GRAY", "ADAMS"),
+    yob_lower = c(1970L, 1960L, 1960L, 1970L), date = as.Date(c("2015-01-01", "2012-01-01", "2022-01-01", NA))
+  )
+  write_officer_parquet(cards, f$other)
+  joined <- function(...) {
+    out <- as.data.frame(uid$join_asof(f$other, by = c("first_name", "last_name"), officer_path = f$lookup, ...)$collect())
+    out[order(out$row), ]
+  }
+  ruled <- joined(appointed_by = "date")
+  # 1: the tie of two birth years of 1970 breaks. 2: the nearest birth year
+  # is of an officer appointed later, so the farther one resolves. 3: by
+  # 2022 both were appointed. 4: no date.
+  expect_equal(ruled$uid, c(id16(1), id16(10), id16(11), NA))
+  expect_equal(ruled$uid_reason, c(uid$later_hires_reason, uid$later_hires_reason, "officer_profile",
+                                   "multiple_uid_candidates"))
+  expect_identical(names(ruled), c("row", "date", "uid", "uid_status", "uid_reason"))
+  plain <- joined()
+  expect_equal(plain$uid, c(NA, id16(11), id16(11), NA))
+})
+
+test_that("a source declares appointed_by only on a UID join with a key without the appointment date", {
+  base <- list(name = "joined", key = "regular", event = TRUE, order = c("dt", "joined_id"),
+               on = c("first_name", "last_name"))
+  expect_identical(spec$check_sources(list(c(base, list(appointed_by = "dt"))))[[1L]]$appointed_by, "dt")
+  without <- "declares `appointed_by` without a UID join on a key that lacks the appointment date and year"
+  for (on in list(officer$key(), c("first_name", "last_name", "appointed_year"), NULL)) {
+    declared <- c(base[names(base) != "on"], list(appointed_by = "dt"))
+    declared["on"] <- list(on)
+    expect_error(spec$check_sources(list(declared)), without, fixed = TRUE)
+  }
+  expect_error(spec$check_sources(list(modifyList(base, list(key = "none", appointed_by = "dt")))),
+               without, fixed = TRUE)
+  # A partition needs one key without the date; an asof join its `by`.
+  split <- modifyList(base, list(on = NULL, partition = "system", appointed_by = "dt"))
+  split$on <- list(a = officer$key(), b = c("first_name", "last_name"))
+  expect_identical(spec$check_sources(list(split))[[1L]]$appointed_by, "dt")
+  asof <- list(name = "joined", key = "asof", by = c("last_name", "first_name"), event = TRUE, order = "dt",
+               appointed_by = "dt")
+  expect_identical(spec$check_sources(list(asof))[[1L]]$appointed_by, "dt")
+  malformed <- "declares `appointed_by`, which must name one date column"
+  for (bad in list(c("a", "b"), list(source = "x", column = "d"), list(source = "x", column = c("d", "e"), by = "k"))) {
+    expect_error(spec$check_sources(list(modifyList(base, list(appointed_by = NULL)) |> c(list(appointed_by = bad)))),
+                 malformed, fixed = TRUE)
+  }
+  # A date of another source is found by its unique key or identifier.
+  parent <- list(name = "parent", key = "none", event = FALSE, order = "parent_id", unique = "parent_id")
+  child <- c(base, list(appointed_by = list(source = "parent", column = "made", by = "parent_id")))
+  checked <- spec$check_sources(list(parent, child))
+  expect_identical(spec$appointed_by_of(checked[[2L]], checked, root = "r"),
+                   list(path = file.path("r", "db/parent.parquet"), column = "made", by = "parent_id"))
+  expect_identical(spec$appointed_by_of(checked[[1L]], checked), NULL)
+  expect_error(spec$check_sources(list(parent, modifyList(child, list(appointed_by = list(by = "other"))))),
+               "which is not the unique key or the identifier of another source", fixed = TRUE)
+  expect_error(spec$check_sources(list(child)), "which is not the unique key or the identifier of another source",
+               fixed = TRUE)
+})
+
+test_that("the sources declare the date that rules out later hires where their key lacks the appointment date", {
+  dates <- vapply(Filter(function(s) !is.null(s$appointed_by), spec$sources()), function(s) {
+    if (is.list(s$appointed_by)) paste(s$name, s$appointed_by$source, s$appointed_by$column) else
+      paste(s$name, s$appointed_by)
+  }, character(1))
+  expect_identical(dates, c("complaint_accused incident_start", "complaint_witness complaint complaint_date",
+                            "contact date", "rank dt_start", "unit dt_start"))
+})

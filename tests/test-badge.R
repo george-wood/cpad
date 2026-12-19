@@ -515,6 +515,39 @@ test_that("a row the rule resolves keeps badge_date through a keyed merge unless
   expect_identical(merged_failures(ruled), settled)
 })
 
+test_that("the fallback comes before ruling out later hires, and the checks follow that order", {
+  # A namesake of u1 first appointed in 2011, after every date, so that A ONE
+  # has two candidates on its name alone. r16's star resolves it by star and
+  # date, although ruling out the later hire would resolve it too. r15's star
+  # belongs to no candidate, so ruling out the later hire resolves it.
+  dated <- merging
+  dated[[1L]]$on <- c("first_name", "middle_initial", "last_name")
+  dated[[1L]]$appointed_by <- "date"
+  consumer <- dated[[1L]]
+  root <- badge_db()
+  on.exit(unlink(root, recursive = TRUE))
+  officer_path <- file.path(root, "private/officer.parquet")
+  later <- officers()$filter(pl$col("uid")$eq(id16(1)))$with_columns(
+    pl$lit(day("2011-01-01"))$alias("appointed"), pl$lit(2011L)$alias("appointed_year"),
+    pl$lit(1985L)$alias("yob"), pl$lit(id16(9))$alias("uid")
+  )
+  pl$concat(pl$read_parquet(officer_path), later)$write_parquet(officer_path)
+  write_at(officer_table$build(officer_path)$collect(), root, spec$officer_table_path())
+  raw <- file.path(root, spec$stage_path(consumer, "raw"))
+  join <- uid$join(raw, consumer$on, officer_path = officer_path, badge_path = file.path(root, spec$badge_path()),
+                   badge_dates = "date", appointed_by = "date")
+  write_at(repeats$drop(join, resolved = TRUE, vary = "star")$collect(), root, spec$stage_path(consumer, "keyed"))
+  keyed <- as.data.frame(pl$read_parquet(file.path(root, spec$stage_path(consumer, "keyed")))$
+                           filter(pl$col("consumer_id")$is_in(pl$lit(c("r15", "r16"))$implode()))$
+                           sort("consumer_id")$select("uid", "uid_reason"))
+  expect_identical(keyed, data.frame(uid = id16(c(1, 1)), uid_reason = c(uid$later_hires_reason, "badge_date")))
+  removed <- list(consumer = c(repeats$tally(pl$scan_parquet(raw)), repeats$tally(join, resolved = TRUE, vary = "star")))
+  result <- integrity$check(dated, root = root, removed = removed)
+  expect_identical(failures(result), character())
+  facts <- stats::setNames(result$later_hires$value, result$later_hires$fact)
+  expect_identical(unname(facts[["`consumer`: resolved by ruling out later hires (`later_hires_ruled_out`)"]]), "1")
+})
+
 test_that("precision below the consumer's floor fails validation", {
   root <- badge_db()
   on.exit(unlink(root, recursive = TRUE))

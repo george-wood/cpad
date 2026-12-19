@@ -529,7 +529,8 @@ test_that("a sheet written before the name signal keeps its rows and gains the n
   utils::write.csv(old, sheet, row.names = FALSE)
 
   output <- utils::capture.output(identity_review$review(root))
-  expect_match(output, "3 candidate pairs \\(0 star, 1 force, 0 activity, 1 name, 1 combined\\)")
+  expect_match(output, paste("3 candidate pairs \\(0 star, 1 force, 0 activity, 1 name, 0 release, 1 combined;",
+                             "0 suggested for a merge\\)"))
   expect_match(output, "The sheet has 3 rows: 1 new, 0 no longer candidates")
   expect_false(any(grepl(paste(c(id16(41:48), "UNIFORM", "XRAY", "YANKEE"), collapse = "|"), output)))
   rows <- read_csv(sheet)
@@ -561,6 +562,126 @@ test_that("unknown decisions and keep values are rejected by row, without names 
   }
   check("decision", c("Merge", "yes"), "`decision` is not blank, merge or distinct")
   check("keep", c("", "c"), "`keep` is not a or b")
+})
+
+# Release: u82 is u81 under a new last name and u84 is u83 under a new
+# appointment date, as p254365 writes them on the records of 2020. The
+# left-out p602033 records of 2020 give u81's three shifts with star 9001 and
+# u83's two with star 9002, and p254365 two and one of them under u82 and
+# u84. u84 also has a shift of its own on a date of u83's. u85's shift with
+# star 9003 matches a record of u86 of another first name and one of u87 with
+# another star, which are no pair. A record of 2019 is not left out, and a
+# left-out record of an alias outside the lookup has no UID.
+release_officers <- function() {
+  rbind(
+    alias("MIKE", "OLD", "2005-01-01", 1980, id16(81)), alias("MIKE", "NEW", "2005-01-01", 1980, id16(82)),
+    alias("NOVEMBER", "SAME", "2006-01-01", 1981, id16(83)),
+    alias("NOVEMBER", "SAME", "2006-02-01", 1981, id16(84)),
+    alias("OSCAR", "SEVEN", "2007-01-01", 1982, id16(85)), alias("PAPA", "SEVEN", "2007-01-01", 1982, id16(86)),
+    alias("OSCAR", "EIGHT", "2007-01-01", 1982, id16(87))
+  )
+}
+
+# p602033 records with the release's columns: first name, last name,
+# appointment date, birth year, date, start and end time and star.
+p602033_csv <- function(rows, root) {
+  folder <- file.path(root, "raw", "assignment", "p602033")
+  dir.create(folder, recursive = TRUE, showWarnings = FALSE)
+  out <- data.frame(
+    AA_DATE = rows$date, UNIT = "5", WATCH = "1", BEAT = "", CAR_VEHICLE_NUMER = "",
+    START_TIME = rows$start, END_TIME = rows$end, LAST_NME = rows$last, FIRST_NME = rows$first,
+    MIDDLE_INITIAL = "", RANK = "PO", STAR_NO = rows$star, GENDER = "M", RACE = "WHI",
+    YEAR_OF_BIRTH = rows$yob, APPOINTMENT_DATE = rows$appointed, PRESENT_FOR_DUTY = "True",
+    ABSENCE_CD = "", ABSENCE_DESCR = "", MODIFIED_BY_LAST = "", MODIFIED_BY_FIRST = "", MODIFIED_DATE = ""
+  )
+  utils::write.csv(out, file.path(folder, "p602033_test.csv"), row.names = FALSE, na = "")
+}
+
+released_602033 <- function() {
+  data.frame(
+    first = c(rep("MIKE", 4), rep("NOVEMBER", 2), "OSCAR", "ROMEO"),
+    last = c(rep("OLD", 4), rep("SAME", 2), "SEVEN", "NINE"),
+    appointed = c(rep("2005-01-01", 4), rep("2006-01-01", 2), "2007-01-01", "2008-01-01"),
+    yob = c(rep(1980, 4), rep(1981, 2), 1982, 1983),
+    date = c("31-DEC-2019", "01-JAN-2020", "02-JAN-2020", "03-JAN-2020", "01-JAN-2020", "02-JAN-2020",
+             "01-JAN-2020", "01-JAN-2020"),
+    start = "800", end = "1600", star = c(rep("9001", 4), rep("9002", 2), "9003", "9004")
+  )
+}
+
+# The raw and keyed stages of the shift source with the p254365 records of
+# 2020: UID, first name, birth year, date, end time and star, each from 8:00.
+write_release_stages <- function(root) {
+  rows <- data.frame(
+    uid = id16(c(82, 82, 82, 82, 84, 84, 86, 87)),
+    first_name = c("MIKE", "MIKE", "Mike ", "MIKE", "NOVEMBER", "NOVEMBER", "PAPA", "OSCAR"),
+    yob = c(1980, 1980, 1980, 1980, 1981, 1981, 1982, 1982),
+    date = c("2019-12-31", "2020-01-01", "2020-01-02", "2020-01-03", "2020-01-01", "2020-01-03", "2020-01-01",
+             "2020-01-01"),
+    end = c("16:00", "16:00", "16:00", "17:00", "16:00", "16:00", "16:00", "16:00"),
+    star = c("9001", "9001", "9001", "9001", "9002", "9002", "9003", "9004")
+  )
+  shift <- spec$shift_source()
+  raw <- pl$DataFrame(assignment_row_id = id24(seq_len(nrow(rows))), date = as.Date(rows$date),
+                      dt_start = paste(rows$date, "08:00"), dt_end = paste(rows$date, rows$end),
+                      unit = "5", star = rows$star, first_name = rows$first_name,
+                      yob = as.integer(rows$yob))$
+    with_columns(pl$col(c("dt_start", "dt_end"))$str$to_datetime("%Y-%m-%d %H:%M"))
+  write_at(raw, root, spec$stage_path(shift, "raw"))
+  write_at(pl$DataFrame(assignment_row_id = id24(seq_len(nrow(rows))), uid = rows$uid),
+           root, spec$stage_path(shift, "keyed"))
+}
+
+release_project <- function() {
+  root <- project(release_officers(), list(list("900", id16(85), "2007-01-01", NA)),
+                  data.frame(force_id = character(), uid = character(), dt = character()),
+                  data.frame(uid = id16(c(82, 83, 84, 84)),
+                             date = c("2020-01-02", "2019-06-01", "2019-06-01", "2020-01-01")),
+                  data.frame(uid = character(), dt = character()))
+  # The UID join reads `uid_status` from the lookup.
+  path <- file.path(root, identity_review$files$officer)
+  pl$read_parquet(path)$with_columns(pl$lit("resolved")$alias("uid_status"))$write_parquet(path)
+  p602033_csv(released_602033(), root)
+  write_release_stages(root)
+  root
+}
+
+test_that("the release signal pairs a UID of left-out p602033 records with one of p254365 on the same shifts", {
+  root <- release_project()
+  left_out <- identity_review$left_out_records(root)
+  expect_equal(nrow(as.data.frame(left_out$collect())), 7L)
+  pairs <- identity_review$release_pairs(root, left_out)
+  expect_equal(pairs$uid_a, id16(c(81, 83)))
+  expect_equal(pairs$uid_b, id16(c(82, 84)))
+  # u81's shift on 2020-01-03 ends at 17:00 in p254365, and its record of
+  # 2019 is not left out. u83's on 2020-01-02 has no p254365 record.
+  expect_equal(pairs$release_shifts, c(2L, 1L))
+  expect_equal(pairs$release_records, c(3L, 2L))
+  expect_equal(pairs$release_side, c("a", "a"))
+  expect_equal(nrow(identity_review$release_pairs(root, NULL)), 0L)
+  expect_null(identity_review$left_out_records(tempfile("none")))
+
+  sheet <- file.path(root, identity_review$files$sheet)
+  output <- utils::capture.output(identity_review$review(root))
+  expect_match(output, paste("2 candidate pairs \\(0 star, 0 force, 0 activity, 0 name, 1 release, 1 combined;",
+                             "1 suggested for a merge\\)"))
+  expect_false(any(grepl(paste(c(id16(81:87), "MIKE", "NOVEMBER", "OLD", "SAME"), collapse = "|"), output)))
+  rows <- read_csv(sheet)
+  expect_equal(rows$signal, c("release", "name|release"))
+  expect_equal(rows$release_shifts, c("2", "1"))
+  expect_equal(rows$release_records, c("3", "2"))
+  expect_equal(rows$differs, c("last_name", "appointed"))
+  # The earlier UID is kept, though u82 and u84 have more shifts.
+  expect_equal(rows$keep, c("a", "a"))
+  # u83 and u84 have a shift on 2019-06-01 each.
+  expect_equal(rows$shared_shift_days, c("0", "1"))
+  expect_equal(rows$suggestion, c("merge", ""))
+  expect_equal(rows$suggestion_basis, c(
+    "release: 2 of 3 left-out shifts match; last_name differs",
+    "release: 1 of 2 left-out shifts match; appointed differs; no merge: the two have shifts on one date"
+  ))
+  expect_equal(match(c("release_shifts", "release_records"), names(rows)),
+               match("activity_lead_days", names(rows)) + 1:2)
 })
 
 # ---------------------------------------------------------------------------

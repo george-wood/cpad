@@ -426,6 +426,88 @@ test_that("the officer table facts count nulls and disagreements, from the looku
   expect_true(!"db/roster.parquet" %in% result$facts$table)
 })
 
+test_that("assignment fills the officer table where the roster gives no value, and each value names its source", {
+  # The roster gives the first two officers race and gender, in two races for
+  # the second; assignment gives the third, who has no roster row, both.
+  roster <- list(name = "roster", key = "none", event = FALSE, lookup = TRUE, demographics = c("race", "gender"),
+                 order = c("last_name", "first_name", "middle_initial", "appointed", "yob"))
+  specs <- c(list(modifyList(sources[[1L]], list(fill_demographics = c("race", "gender")))), sources[-1L],
+             list(roster))
+  rows <- pl$DataFrame(
+    first_name = c("A", "B", "B"), middle_initial = c(NA, "X", "X"), last_name = c("ONE", "TWO", "TWO"),
+    appointed = as.Date(c("2000-01-01", "2001-01-01", "2001-01-01")), yob = c(1970L, 1971L, 1971L),
+    race = c("WHITE", "BLACK", "HISPANIC"), gender = c("M", "F", "F")
+  )
+  # The raw assignment stage names the third officer on its last record.
+  named <- function(frame) {
+    frame$with_columns(
+      pl$Series("first_name", c("A", "A", "B", "C")), pl$Series("middle_initial", c(NA, NA, "X", NA)),
+      pl$Series("last_name", c("ONE", "ONE", "TWO", "THREE")),
+      pl$Series("appointed", as.Date(c("2000-01-01", "2000-01-01", "2001-01-01", "2002-01-01"))),
+      pl$Series("yob", c(1970L, 1970L, 1971L, NA)), pl$Series("race", c("BLACK", "BLACK", "WHITE", "ASIAN")),
+      pl$Series("gender", c("F", "F", "M", "M"))
+    )
+  }
+  described <- function(frame) {
+    frame$with_columns(pl$Series("race", c("WHITE", NA, "ASIAN")), pl$Series("gender", c("M", "F", "M")),
+                       pl$Series("race_source", c("roster", NA, "assignment")),
+                       pl$Series("gender_source", c("roster", "roster", "assignment")))
+  }
+  edits <- list("db/stages/raw/assignment.parquet" = named, "db/officer.parquet" = described)
+  root <- fixture(edits)
+  on.exit(unlink(root, recursive = TRUE))
+  write_at(rows, root, "db/stages/raw/roster.parquet")
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  facts <- stats::setNames(result$officer_table$count, result$officer_table$fact)
+  expect_equal(unname(facts[c(
+    "officers without a `roster` row", "`race`: null", "`race`: officers whose `roster` rows hold two or more values",
+    "`race`: officers without a `roster` value", "`race`: officers without a `roster` value, filled from `assignment`",
+    "`race`: officers without a `roster` value, whose `assignment` rows hold two or more values",
+    "`race`: officers without a `roster` value, without a `assignment` row", "`gender`: null",
+    "`gender`: officers without a `roster` value, filled from `assignment`"
+  )]), c(1, 1, 1, 1, 1, 0, 0, 0, 1))
+  # A source column that names no source beside a value, or one beside none.
+  check <- table_check("`race_source` is `roster` or `assignment` exactly where `race` has a value")
+  expect_identical(check %in% paste(result$checks$table, result$checks$check, sep = ": "), TRUE)
+  for (value in list(NA_character_, "roster ")) {
+    bad <- fixture(list("db/stages/raw/assignment.parquet" = named, "db/officer.parquet" = function(frame) {
+      set_value("race_source", 1L, value)(described(frame))
+    }))
+    write_at(rows, bad, "db/stages/raw/roster.parquet")
+    expect_identical(failures(run(bad, specs)), check)
+    unlink(bad, recursive = TRUE)
+  }
+})
+
+test_that("a source that rules out later hires checks the dates of the rows it resolves so", {
+  # Contact joins on the last name alone and rules out later hires by `dt`.
+  specs <- sources
+  specs[[2L]] <- modifyList(specs[[2L]], list(on = "last_name", appointed_by = "dt"))
+  ruled <- function(frame) set_value("uid_reason", 2L, "later_hires_ruled_out")(frame)
+  edits <- list("db/stages/keyed/contact.parquet" = ruled, "db/contact.parquet" = ruled)
+  root <- fixture(edits)
+  on.exit(unlink(root, recursive = TRUE))
+  result <- run(root, specs)
+  expect_identical(failures(result), character())
+  check <- paste("db/contact.parquet: every row with `uid_reason` `later_hires_ruled_out` is dated, by `dt`, on or",
+                 "after the first appointment date of its `uid` in private/officer.parquet")
+  expect_identical(check %in% paste(result$checks$table, result$checks$check, sep = ": "), TRUE)
+  values <- stats::setNames(result$later_hires$value, result$later_hires$fact)
+  expect_identical(unname(values), c("4", "1", "0"))
+  expect_match(names(values)[[2L]], "`contact`: resolved by ruling out later hires", fixed = TRUE)
+  # The officer of that row first appointed after its date.
+  late <- list("private/officer.parquet" = set_value("appointed", 2L, as.Date("2021-01-01")))
+  expect_failures(c(edits, late), check, specs = specs)
+  late_root <- fixture(c(edits, late))
+  on.exit(unlink(late_root, recursive = TRUE), add = TRUE)
+  expect_identical(run(late_root, specs)$later_hires$value, c("4", "1", "1"))
+  out <- file.path(root, "validation.md")
+  utils::capture.output(integrity$validate(out, sources = specs, root = root, removed = removed))
+  expect_true(all(c("## Later hires", "| `contact`: rows with a `uid` first appointed after their date | 0 |")
+                  %in% readLines(out)))
+})
+
 test_that("a repeated AID in the shift stage fails uniqueness and the row count", {
   expect_failures(
     list("db/assignment.parquet" = function(frame) pl$concat(frame, frame$head(1L))),

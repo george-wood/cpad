@@ -41,8 +41,12 @@ example_id = "f3804faa7cff85761870aa23"
 [recipe.assignment_row_id]
 label = "CPAD assignment row v2:"
 fields = ["date", "unit", "watch", "beat", "vehicle", "dt_start", "dt_end", "last_name", "first_name", "middle_initial", "rank", "star", "gender", "race", "yob", "appointed", "present_for_duty", "absence_code", "absence_description"]
+optional_fields = ["squad", "team"]
+optional = "The optional fields follow the fields only when one of them is non-null, as p254365 records can have. A p602033 record has neither."
 example_canonical = "CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:0019:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-014:true-:-:"
 example_id = "f05c81a1797570108484f1ea"
+example_optional_canonical = "CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:0019:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-014:true-:-:-:2:A1"
+example_optional_id = "e967d1cc396a7e92736e9cf7"
 
 [recipe.accused_id]
 label = "CPAD complaint accused v1:"

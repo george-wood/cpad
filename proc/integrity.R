@@ -66,7 +66,13 @@
 #' issued UIDs of the officer lookup, every non-null `uid` of the other files
 #' under db/ is one of its rows, and it has no column with officer names, in
 #' `check_officer_table()`. Its facts count its nulls and the officers whose
-#' aliases or demographics rows disagree (`proc/officer_table.R`).
+#' aliases or demographics rows disagree (`proc/officer_table.R`), and those
+#' that the source of `fill_demographics` fills. Each filled column's
+#' `<column>_source` must name a source exactly where the column has a value.
+#'
+#' A source that declares `appointed_by` rules out later hires in its UID
+#' join. `check_later_hires()` checks that no row it resolves so is dated
+#' before its officer's first appointment date and counts the rows.
 #'
 #' The badge history (`spec$badge_path()`) is checked when a source declares
 #' badge evidence or a badge consumer: its values, its unique key, its
@@ -649,20 +655,53 @@ check_officer_table <- function(entry, ctx, lookup, files, sources) {
   }
   out <- rbind(out, checks_of(path, held, length(columns), length(intersect(named, columns))))
 
-  # Facts, from the officer lookup and the source of the demographics as
+  # Facts, from the officer lookup and the sources of the demographics as
   # `officer_table$values()` reads them.
   source <- spec$demographics_source(sources)
   demographics <- if (!is.null(source)) {
-    list(path = file.path(root, spec$stage_path(source, "raw")), columns = source$demographics)
+    list(path = file.path(root, spec$stage_path(source, "raw")), columns = source$demographics, name = source$name)
+  }
+  filler <- if (!is.null(source)) spec$fill_demographics_source(sources)
+  fill <- if (!is.null(filler)) {
+    list(path = file.path(root, spec$stage_path(filler, "raw")), columns = filler$fill_demographics,
+         name = filler$name)
+  }
+  # Each column that `fill` fills names the source of its value: the source
+  # of the demographics or `fill`, where the column has a value, and nothing
+  # where it has none.
+  if (!is.null(fill)) {
+    sourced <- officer_table$source_column(fill$columns)
+    checks <- sprintf("%s is `%s` or `%s` exactly where %s has a value", sprintf("`%s`", sourced), source$name,
+                      fill$name, sprintf("`%s`", fill$columns))
+    named_by <- missing_checks(path, checks, c(fill$columns, sourced), columns)
+    if (is.null(named_by)) {
+      wrong <- collect_list(frame$select(!!!unname(Map(function(column, by) {
+        (pl$col(column)$is_null() & pl$col(by)$is_not_null() |
+           pl$col(column)$is_not_null() & !pl$col(by)$is_in(pl$lit(c(source$name, fill$name))$implode())$
+             fill_null(FALSE))$sum()$alias(by)
+      }, fill$columns, sourced))))
+      named_by <- checks_of(path, checks, count_rows(frame), unlist(wrong[sourced], use.names = FALSE))
+    }
+    out <- rbind(out, named_by)
   }
   derived <- c(officer_table$lookup_columns(), demographics$columns)
-  values <- officer_table$values(file.path(root, lookup), demographics)
+  values <- officer_table$values(file.path(root, lookup), demographics, fill)
+  none <- function(column) pl$col(paste0(".n_", column))$fill_null(0L)$eq(0L)
   counted <- collect_list(values$select(
     !!!if (!is.null(source)) list(pl$col(".rows")$is_null()$sum()$alias("unlisted")),
     !!!unlist(lapply(derived, function(column) list(
       pl$col(paste0(".n_", column))$gt(1L)$fill_null(FALSE)$sum()$alias(paste0("several_", column)),
       pl$col(paste0(".null_", column))$fill_null(FALSE)$sum()$alias(paste0("blank_", column))
-    )), recursive = FALSE)
+    )), recursive = FALSE),
+    !!!unlist(lapply(fill$columns, function(column) {
+      filled <- officer_table$fill_name(column)
+      list(
+        none(column)$sum()$alias(paste0("none_", column)),
+        (none(column) & pl$col(filled)$is_not_null())$sum()$alias(paste0("filled_", column)),
+        (none(column) & pl$col(paste0(".n_", filled))$gt(1L)$fill_null(FALSE))$sum()$alias(paste0("split_", column)),
+        (none(column) & pl$col(".fill_rows")$is_null())$sum()$alias(paste0("unfilled_", column))
+      )
+    }), recursive = FALSE)
   ))
   present <- intersect(derived, columns)
   nulls <- if (length(present)) {
@@ -676,23 +715,31 @@ check_officer_table <- function(entry, ctx, lookup, files, sources) {
       c(sprintf("`%s` rows hold", source$name), sprintf("a `%s` row", source$name))
     }
   }
-  facts <- data.frame(
-    fact = c(
-      sprintf("officers (rows of %s)", path),
-      if (!is.null(source)) sprintf("officers without a `%s` row", source$name),
-      unlist(lapply(derived, function(column) {
-        c(sprintf("`%s`: null", column),
-          sprintf("`%s`: officers whose %s two or more values", column, rows_of(column)[[1L]]),
-          sprintf("`%s`: officers with %s without one", column, rows_of(column)[[2L]]))
-      }))
-    ),
-    count = c(
-      count_rows(frame),
-      if (!is.null(source)) counted$unlisted,
-      unlist(lapply(derived, function(column) {
-        c(null_count(column), counted[[paste0("several_", column)]], counted[[paste0("blank_", column)]])
-      }))
+  fill_facts <- function(column) {
+    if (!column %in% fill$columns) return(NULL)
+    data.frame(
+      fact = sprintf("`%s`: officers without a `%s` value%s", column, source$name, c(
+        "", sprintf(", filled from `%s`", fill$name),
+        sprintf(", whose `%s` rows hold two or more values", fill$name),
+        sprintf(", without a `%s` row", fill$name))),
+      count = unlist(counted[paste0(c("none_", "filled_", "split_", "unfilled_"), column)], use.names = FALSE)
     )
+  }
+  facts <- rbind(
+    data.frame(
+      fact = c(sprintf("officers (rows of %s)", path),
+               if (!is.null(source)) sprintf("officers without a `%s` row", source$name)),
+      count = c(count_rows(frame), if (!is.null(source)) counted$unlisted)
+    ),
+    do.call(rbind, lapply(derived, function(column) rbind(
+      data.frame(
+        fact = c(sprintf("`%s`: null", column),
+                 sprintf("`%s`: officers whose %s two or more values", column, rows_of(column)[[1L]]),
+                 sprintf("`%s`: officers with %s without one", column, rows_of(column)[[2L]])),
+        count = c(null_count(column), counted[[paste0("several_", column)]], counted[[paste0("blank_", column)]])
+      ),
+      fill_facts(column)
+    )))
   )
   list(checks = rbind(generic$checks, out), facts = generic$facts, officer_table = facts)
 }
@@ -1390,14 +1437,15 @@ check_badge <- function(entry, ctx, sources) {
   list(checks = checks, facts = generic$facts, badge = facts)
 }
 
-# A badge consumer: the star + date rule rerun from its raw stage, against
-# the `badge_date` rows of its keyed stage, and its precision on the rows
-# resolved by name against the declared `floor`. The keyed stage of a
+# A badge consumer: the star + date rule rerun from its raw stage, on the
+# outcome of all the name-key candidates, as the fallback comes before ruling
+# out later hires, against the `badge_date` rows of its keyed stage, and its
+# precision on the rows resolved by name against the declared `floor`. The keyed stage of a
 # distinct source merges the rows of one `uid` that agree outside
 # `uid_reason` and `keyed_vary` (`proc/repeats.R`). Copies that the rule
 # resolves become one `badge_date` row, and a copy that the name key resolves
 # makes the merged row `repeats$aliases_reason`.
-check_consumer <- function(s, root, officer_path, badge_path) {
+check_consumer <- function(s, root, officer_path, badge_path, sources) {
   if (spec$nameless(s)) return(check_unnamed_consumer(s, root, badge_path))
   dates <- s$badge_consumer$dates
   floor <- s$badge_consumer$floor
@@ -1423,9 +1471,12 @@ check_consumer <- function(s, root, officer_path, badge_path) {
     select(!!!shared)
   actual <- keyed$filter(pl$col("uid_reason")$eq("badge_date"))
   if (merged) {
+    # The rows that the join resolves otherwise: by name, or by ruling out
+    # later hires, which applies only where the rule above does not resolve.
     named <- uid$join(raw_path, s$on, validate = FALSE, officer_path = file.path(root, officer_path),
-                      partition = s$partition)$
-      filter(pl$col("uid")$is_not_null())$select(!!!shared)$unique()$
+                      badge_path = file.path(root, badge_path), badge_dates = dates,
+                      partition = s$partition, appointed_by = spec$appointed_by_of(s, sources, root))$
+      filter(pl$col("uid")$is_not_null() & pl$col("uid_reason")$ne("badge_date"))$select(!!!shared)$unique()$
       with_columns(pl$lit(TRUE)$alias(".named"))
     ruled <- ruled$unique()
     expected <- ruled$join(named, on = shared, how = "left", nulls_equal = TRUE)$
@@ -1487,6 +1538,63 @@ check_consumer <- function(s, root, officer_path, badge_path) {
   list(checks = checks, facts = facts)
 }
 
+# A source that declares `appointed_by` rules out later hires on the keys of
+# its UID join without the appointment date and year (`uid$join()`). Every
+# row of its last stage with `uid_reason` `uid$later_hires_reason` must be
+# dated on or after the first appointment date of its `uid`, the earliest
+# appointment date of the aliases of the `uid` in the officer lookup. The
+# facts count the rows that join on such a key, those that resolve by the
+# rule, and those whose `uid` was first appointed after their date: the rule
+# leaves a row the outcome of all its candidates when it rules them all out.
+check_later_hires <- function(s, root, officer_path, sources) {
+  written <- spec$stages(s)
+  path <- spec$stage_path(s, written[[length(written)]])
+  frame <- pl$scan_parquet(file.path(root, path))
+  dating <- spec$appointed_by_of(s, sources, root)
+  dated <- if (is.list(dating)) {
+    frame$join(pl$scan_parquet(dating$path)$select(!!!dating$by, pl$col(dating$column)$cast(pl$Date)$alias(".date")),
+               on = dating$by, how = "left")
+  } else {
+    frame$with_columns(pl$col(dating)$cast(pl$Date)$alias(".date"))
+  }
+  first <- pl$scan_parquet(file.path(root, officer_path))$
+    filter(pl$col("uid")$is_not_null())$
+    group_by("uid")$
+    agg(pl$col("appointed")$min()$alias(".first"))
+  unkeyed <- function(key) !any(c("appointed", "appointed_year") %in% key)
+  keys <- if (identical(s$key, "asof")) list(s$by) else if (is.list(s$on)) s$on else list(s$on)
+  exposed <- if (is.null(s$partition)) pl$lit(TRUE) else {
+    in_set(s$partition, names(keys)[vapply(keys, unkeyed, logical(1))])
+  }
+  ruled <- pl$col("uid_reason")$eq(uid$later_hires_reason)$fill_null(FALSE)
+  early <- pl$col(".date")$lt(pl$col(".first"))$fill_null(FALSE)
+  n <- collect_list(dated$join(first, on = "uid", how = "left")$select(
+    (if (is.null(s$partition)) pl$len() else exposed$sum())$alias("exposed"),
+    ruled$sum()$alias("ruled"),
+    (ruled & (pl$col(".date")$is_null() | early))$sum()$alias("bad"),
+    (exposed & pl$col("uid")$is_not_null() & early)$sum()$alias("early")
+  ))
+  date_text <- if (is.list(dating)) {
+    sprintf("the `%s` of its record in `%s`", dating$column, s$appointed_by$source)
+  } else {
+    sprintf("`%s`", dating)
+  }
+  checks <- checks_of(path, sprintf(paste("every row with `uid_reason` `%s` is dated, by %s, on or after the",
+                                          "first appointment date of its `uid` in %s"),
+                                    uid$later_hires_reason, date_text, officer_path),
+                      n$ruled, n$bad)
+  label <- function(text) sprintf("`%s`: %s", s$name, text)
+  facts <- data.frame(
+    fact = label(c(
+      sprintf("rows that join on a key without the appointment date and year, dated by %s", date_text),
+      sprintf("resolved by ruling out later hires (`%s`)", uid$later_hires_reason),
+      "rows with a `uid` first appointed after their date"
+    )),
+    value = number(c(n$exposed, n$ruled, n$early))
+  )
+  list(checks = checks, facts = facts)
+}
+
 # A badge consumer without a name key (an empty `on`): every row of its keyed
 # stage has the `uid`, `uid_status` and `uid_reason` that the star + date rule
 # alone gives the row's star at its dates (`badge$unnamed()`). There are no
@@ -1538,7 +1646,8 @@ check_unnamed_consumer <- function(s, root, badge_path) {
 #' for a missing column), the `facts` of each table, the counts of `officers`
 #' by supporting sources, the counts of the `officer_table`, the `badge`
 #' facts, the facts of the sources that declare `releases`, `changes` and
-#' `intervals` and the `tallies` of the sources that declare `tally`.
+#' `intervals`, the `tallies` of the sources that declare `tally` and the
+#' `later_hires` facts of the sources that declare `appointed_by`.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1595,6 +1704,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   release_facts <- NULL
   change_facts <- NULL
   interval_facts <- NULL
+  hire_facts <- NULL
   for (s in sources) {
     rows <- numeric()
     distinct <- s$distinct
@@ -1631,6 +1741,11 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       checks[[length(checks) + 1L]] <- spans$checks
       interval_facts <- rbind(interval_facts, spans$facts)
     }
+    if (!is.null(s$appointed_by)) {
+      hires <- check_later_hires(s, root, officer$path, sources)
+      checks[[length(checks) + 1L]] <- hires$checks
+      hire_facts <- rbind(hire_facts, hires$facts)
+    }
     if (s$shift) checks[[length(checks) + 1L]] <- check_references(s, root)
     if (length(s$references)) checks[[length(checks) + 1L]] <- check_foreign_keys(s, root, sources)
   }
@@ -1646,7 +1761,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
     facts[[length(facts) + 1L]] <- history$facts
     badge_facts <- history$badge
     for (s in Filter(function(s) !is.null(s$badge_consumer), sources)) {
-      consumer <- check_consumer(s, root, officer$path, f$path)
+      consumer <- check_consumer(s, root, officer$path, f$path, sources)
       checks[[length(checks) + 1L]] <- consumer$checks
       badge_facts <- rbind(badge_facts, consumer$facts)
     }
@@ -1661,7 +1776,8 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   checks[[length(checks) + 1L]] <- supported$checks
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
        officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
-       releases = release_facts, changes = change_facts, intervals = interval_facts, tallies = tally_facts)
+       releases = release_facts, changes = change_facts, intervals = interval_facts, tallies = tally_facts,
+       later_hires = hire_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1754,11 +1870,31 @@ report <- function(result) {
       "declares as `demographics` in `proc/spec.R` from the rows of its raw stage whose alias has the",
       "`uid` in the lookup (`proc/officer_table.R`). Each column keeps the value on which the rows",
       "with a value agree, and is null where they hold two or more values or none. An alias or row",
-      "without a value leaves the others' value standing.",
+      "without a value leaves the others' value standing. Where the source of the demographics gives",
+      "an officer no value of a column that another source declares in `fill_demographics`, the",
+      "column takes that source's value by the same rule, as released, and `<column>_source` names",
+      "the source of each value.",
       "",
       "| fact | count |",
       "|---|---:|",
       sprintf("| %s | %s |", result$officer_table$fact, number(result$officer_table$count))
+    ),
+    if (!is.null(result$later_hires)) c(
+      "",
+      "## Later hires",
+      "",
+      "A source that declares `appointed_by` in `proc/spec.R` rules out later hires where its UID join",
+      "uses a key without the appointment date and year: a candidate whose officer was first appointed",
+      "after the row's date, by the earliest appointment date of the aliases of its `uid`, is left out,",
+      "and a row whose remaining candidates have one `uid`, none disputed, resolves to it with",
+      "`uid_reason` `later_hires_ruled_out` where it would otherwise be unresolved or resolved to",
+      "another officer and the star + date fallback, which comes first, leaves it unresolved",
+      "(`proc/uid.R`). A row whose candidates were all appointed after its date keeps",
+      "the outcome of all of them, so it can have a `uid` first appointed after its date.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$later_hires$fact, result$later_hires$value)
     ),
     if (!is.null(result$releases)) c(
       "",

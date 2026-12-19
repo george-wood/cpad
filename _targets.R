@@ -234,24 +234,45 @@ officer_target <- tar_target_raw(
 
 # The officer table, one row per issued UID of the officer lookup, with the
 # `demographics` columns of the raw stage of the source that declares them
-# (roster). It holds no names and takes the place of that source's final
-# table.
+# (roster), filled where it gives none from the raw stage of the source that
+# declares `fill_demographics` (assignment). It holds no names and takes the
+# place of the final table of the source of the demographics.
 demographics_spec <- spec$demographics_source(specs)
+fill_spec <- spec$fill_demographics_source(specs)
 officer_table_target <- tar_target_raw(
   "officer_table_parquet",
   substitute(
-    sink_lf(officer_table$build(officer_parquet, DEMOGRAPHICS), OUT, KEY),
+    sink_lf(officer_table$build(officer_parquet, DEMOGRAPHICS, FILL), OUT, KEY),
     list(DEMOGRAPHICS = if (!is.null(demographics_spec)) {
-      substitute(list(path = IN, columns = COLUMNS),
-                 list(IN = target_sym("raw", demographics_spec), COLUMNS = demographics_spec$demographics))
+      substitute(list(path = IN, columns = COLUMNS, name = NAME),
+                 list(IN = target_sym("raw", demographics_spec), COLUMNS = demographics_spec$demographics,
+                      NAME = demographics_spec$name))
+    }, FILL = if (!is.null(fill_spec)) {
+      substitute(list(path = IN, columns = COLUMNS, name = NAME),
+                 list(IN = target_sym("raw", fill_spec), COLUMNS = fill_spec$fill_demographics,
+                      NAME = fill_spec$name))
     }, OUT = spec$officer_table_path(), KEY = spec$officer_table_order())
   )
 )
 
+# The date that rules out later hires in a source's UID join, as a call
+# (`spec$appointed_by_of()`): the source's column, or a list of the last stage
+# of the source that gives the date, as its target, the date column and the
+# columns that find a row's record in it.
+appointed_by <- function(s) {
+  dating <- s$appointed_by
+  if (!is.list(dating)) return(dating)
+  other <- Find(function(o) identical(o$name, dating$source), specs)
+  written <- spec$stages(other)
+  substitute(list(path = IN, column = COLUMN, by = BY),
+             list(IN = target_sym(written[[length(written)]], other), COLUMN = dating$column, BY = dating$by))
+}
+
 # The UID join of a source's raw stage, as a call. A badge consumer's join
 # also takes the star + date fallback from the badge history, and a source
 # with a `partition` joins each row on the key of its value. A consumer
-# without a name key (`spec$nameless()`) does not read the officer lookup.
+# without a name key (`spec$nameless()`) does not read the officer lookup. A
+# source with `appointed_by` rules out later hires.
 uid_join <- function(s) {
   if (identical(s$key, "regular")) {
     consumer <- !is.null(s$badge_consumer)
@@ -262,11 +283,12 @@ uid_join <- function(s) {
     )
     if (!is.null(s$partition)) join$partition <- s$partition
     if (spec$nameless(s)) join$officer_path <- NULL
-    join
   } else {
-    substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
-               list(IN = target_sym("raw", s), BY = s$by))
+    join <- substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
+                       list(IN = target_sym("raw", s), BY = s$by))
   }
+  if (!is.null(s$appointed_by)) join$appointed_by <- appointed_by(s)
+  join
 }
 
 # The release rule of a source with `releases` on the UID join `join`, as a

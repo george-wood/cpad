@@ -16,16 +16,40 @@ release_csv <- function(lines, path = tempfile(fileext = ".csv")) {
   path
 }
 
-# The importer's `files`, shaped like `assignment$path()`.
-released <- function(files) list(p602033 = files)
+# A CSV of p254365's layout with the records `lines`.
+new_csv <- function(lines, path = tempfile(fileext = ".csv")) {
+  header <- c(
+    "Date", "Unit", "Watch", "Last Name", "First Name", "MI", "Title", "Star", "Present for Duty",
+    "Absence Code", "Absence Descr", "Car No", "Beat No", "Squad", "Team", "Start Time", "End Time",
+    "Sworn", "Appointed Date", "Sex", "Birth Year", "Race", "PTB Number", "Modified By Last",
+    "Modified By First", "Modified Date"
+  )
+  writeLines(c(paste(header, collapse = ","), lines), path)
+  path
+}
+
+# The importer's `files`, shaped like `assignment$path()`: p602033 files and
+# p254365 files, none by default.
+released <- function(files, new = character()) list(p602033 = files, p254365 = new)
 
 sample_row <- function(star = "001", start = "0800", end = "1600",
                        unit = "1", first = "FIRST", duty = "True",
-                       date = "01-Jan-2020", editor = "OTHER", middle = "A",
+                       date = "01-Jan-2019", editor = "OTHER", middle = "A",
                        rank = "PO") {
   paste(date, unit, "1", "11", "5", start, end, "PERSON", first, middle, rank,
         star, "G", "R", 1980, "2000-01-01", duty, "", "", editor, "SECOND",
         "2020-01-01", sep = ",")
+}
+
+# A record of p254365's layout. By default it is the record of `sample_row()`
+# dated 2020-01-01, in that layout.
+new_row <- function(date = "2020-01-01", unit = "001", star = "1", first = "FIRST", middle = "A",
+                    duty = "Y", absence = "", description = "", vehicle = "5", beat = "11", squad = "",
+                    team = "", start = "0800", end = "1600", sworn = "Y", appointed = "2000-01-01",
+                    editor = "OTHER") {
+  paste(date, unit, "1", "PERSON", first, middle, "PO", star, duty, absence, description, vehicle, beat,
+        squad, team, start, end, sworn, appointed, "G", 1980, "R", 12345678, editor, "SECOND",
+        "2021-01-01 10:00", sep = ",")
 }
 
 # Mirror the keyed schema: uid$join adds the UID columns and drops the names.
@@ -106,17 +130,17 @@ test_that("released payload IDs are stable and source occurrences remain traceab
   # Fixed vectors for the first row, computed outside R from these strings.
   expect_identical(
     as.data.frame(raw$filter(pl$col("star")$eq("001"))$select(
-      assignment_id$canonical(raw$collect_schema(), assignment_id$row_label,
-                              setdiff(names(raw), c("assignment_row_id", "assignment_source_rows", "tenure")))
+      assignment_id$canonical(raw$collect_schema(), assignment_id$row_label, assignment$payload,
+                              assignment$extension)
     )$collect())[[1]],
-    paste0("CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:00",
-           "19:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-01",
+    paste0("CPAD assignment row v2:10:2019-01-011:11:12:111:519:2019-01-01T08:00:00",
+           "19:2019-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-01",
            "4:true-:-:")
   )
-  expect_identical(keyed$assignment_row_id[[1]], "f05c81a1797570108484f1ea")
-  # "CPAD AID v2:1:x10:2020-01-0119:2020-01-01T08:00:0019:2020-01-01T16:00:00"
+  expect_identical(keyed$assignment_row_id[[1]], "19fe95256f55e20704ea828e")
+  # "CPAD AID v2:1:x10:2019-01-0119:2019-01-01T08:00:0019:2019-01-01T16:00:00"
   # followed by "1:11:12:111:54:true-:"
-  expect_identical(keyed$aid[[1]], "d7354f62565b9ace0196c60d")
+  expect_identical(keyed$aid[[1]], "3177536b8191f865b6ac7def")
 
   refs <- collect_data(raw$
     select("star", "assignment_source_rows")$
@@ -142,15 +166,158 @@ test_that("the row ID payload is a fixed list that the column table cannot reord
                "first_name", "middle_initial", "rank", "star", "gender", "race", "yob", "appointed",
                "present_for_duty", "absence_code", "absence_description")
   expect_identical(assignment$payload, payload)
-  # Every released column is in the payload or is a modifier field, which
-  # `assignment_source_rows` keeps for each occurrence.
+  # The squad and team of p254365 extend it where one is non-null.
+  expect_identical(assignment$extension, c("squad", "team"))
+  # Every released column of p602033 is in the payload or is a modifier
+  # field, which `assignment_source_rows` keeps for each occurrence. Those of
+  # p254365 are also in the extension, or its `Sworn` and PTB number, which
+  # are not kept.
+  modifiers <- c("modified_by_last", "modified_by_first", "modified_date")
   released_columns <- unname(assignment$columns()$p602033)
   expect_true(all(payload %in% released_columns))
-  expect_identical(setdiff(released_columns, payload),
-                   c("modified_by_last", "modified_by_first", "modified_date"))
-  raw <- assignment$build(released(release_csv(sample_row())))
+  expect_identical(setdiff(released_columns, payload), modifiers)
+  new_columns <- unname(assignment$columns()$p254365)
+  expect_true(all(c(payload, assignment$extension) %in% new_columns))
+  expect_identical(sort(setdiff(new_columns, c(payload, assignment$extension))),
+                   sort(c(modifiers, "sworn", "ptb")))
+  raw <- assignment$build(released(release_csv(sample_row()), new_csv(new_row())))
   expect_identical(names(raw$collect_schema()),
-                   c("assignment_row_id", payload, "assignment_source_rows", "tenure"))
+                   c("assignment_row_id", payload, "squad", "team", "assignment_source_rows", "tenure"))
+})
+
+test_that("the p254365 layout parses to the columns and types of p602033", {
+  # Header-only files of both layouts give no row and the stage's columns.
+  empty <- assignment$build(released(release_csv(character()), new_csv(character())))
+  expect_identical(nrow(collect_data(empty)), 0L)
+  expect_identical(names(empty$collect_schema()),
+                   c("assignment_row_id", assignment$payload, assignment$extension, "assignment_source_rows",
+                     "tenure"))
+
+  # The README's example record, released in each layout on its side of the
+  # boundary, is parsed alike: the p602033 record of 2019-12-31 and the
+  # p254365 record of 2020-01-01 differ only in their date.
+  old <- release_csv(sample_row(date = "31-Dec-2019"))
+  new <- new_csv(c(
+    new_row(star = "001"),
+    # An overnight shift, a day off with the redacted absence code, the
+    # placeholders of the beat and the vehicle, a blank middle initial, a
+    # squad and a team, and no appointment date.
+    new_row(star = "002", start = "2300", end = "0700", duty = "N", absence = "--", description = "REDACTED",
+            vehicle = "N/A", beat = "N/A", middle = " ", squad = "TEAM A", team = "A1", appointed = ""),
+    new_row(star = "003", vehicle = " ", beat = ".", unit = "610", start = "", end = "")
+  ))
+  raw <- assignment$build(released(old, new))
+  schema <- raw$collect_schema()
+  reference <- assignment$build(released(old))$collect_schema()
+  expect_identical(vapply(schema, format, ""), vapply(reference, format, ""))
+  rows <- collect_data(raw$sort("date", "star")$with_columns(
+    pl$col(c("dt_start", "dt_end"))$dt$strftime("%Y-%m-%d %H:%M")
+  ))
+  expect_equal(rows$date, as.Date(c("2019-12-31", "2020-01-01", "2020-01-01", "2020-01-01")))
+  expect_identical(rows$unit, c("1", "1", "1", "610"))
+  expect_identical(rows$dt_start, c("2019-12-31 08:00", "2020-01-01 08:00", "2020-01-01 23:00", NA))
+  expect_identical(rows$dt_end, c("2019-12-31 16:00", "2020-01-01 16:00", "2020-01-02 07:00", NA))
+  expect_identical(rows$present_for_duty, c(TRUE, TRUE, FALSE, TRUE))
+  expect_identical(rows$absence_code, c(NA, NA, "--", NA))
+  expect_identical(rows$absence_description, c(NA, NA, "REDACTED", NA))
+  # The beat loses its spaces and punctuation and the vehicle its edge
+  # whitespace, as in p602033. The placeholders are not mapped.
+  expect_identical(rows$beat, c("11", "11", "NA", ""))
+  expect_identical(rows$vehicle, c("5", "5", "N/A", ""))
+  expect_identical(rows$middle_initial, c("A", "A", " ", "A"))
+  expect_equal(rows$appointed, as.Date(c("2000-01-01", "2000-01-01", NA, "2000-01-01")))
+  expect_identical(rows$yob, rep(1980L, 4))
+  expect_identical(rows$squad, c(NA, NA, "TEAM A", NA))
+  expect_identical(rows$team, c(NA, NA, "A1", NA))
+  expect_false(any(c("sworn", "ptb") %in% names(rows)))
+
+  # The p254365 record without a squad or team has the README's canonical
+  # string and ID (Identifier recipes), as its p602033 twin would on that
+  # date. A squad or team extends the string.
+  text <- function(frame) {
+    as.data.frame(frame$select(assignment_id$canonical(frame$collect_schema(), assignment_id$row_label,
+                                                       assignment$payload, assignment$extension))$collect())[[1]]
+  }
+  example <- paste0("CPAD assignment row v2:10:2020-01-011:11:12:111:519:2020-01-01T08:00:00",
+                    "19:2020-01-01T16:00:006:PERSON5:FIRST1:A2:PO3:0011:G1:R4:198010:2000-01-01",
+                    "4:true-:-:")
+  readme <- raw$filter(pl$col("star")$eq("001") & pl$col("date")$eq(as.Date("2020-01-01")))
+  expect_identical(text(readme), example)
+  expect_identical(collect_data(readme)$assignment_row_id, "f05c81a1797570108484f1ea")
+  base <- readme$select(!!!assignment$payload)
+  frame <- pl$concat(
+    base$with_columns(pl$lit("TEAM A")$alias("squad"), pl$lit(NA_character_)$alias("team")),
+    base$with_columns(pl$lit(NA_character_)$alias("squad"), pl$lit("A1")$alias("team"))
+  )
+  expect_identical(text(frame), paste0(example, c("6:TEAM A-:", "-:2:A1")))
+  ids <- collect_data(assignment_id$with_id(frame, "id", assignment_id$row_label, assignment$payload,
+                                            optional = assignment$extension))$id
+  expect_identical(ids, c("f3348c66fdac7624f02a471e", "e967d1cc396a7e92736e9cf7"))
+})
+
+test_that("p254365 supplies the records from 2020-01-01 and p602033 those before it", {
+  old <- release_csv(c(
+    sample_row(date = "31-Dec-2019", start = "2300", end = "0700"),
+    sample_row(date = "01-Jan-2020"),
+    sample_row(date = "12-Dec-2020", star = "002"),
+    sample_row(date = "")
+  ))
+  new <- new_csv(c(new_row(date = "2019-12-31"), new_row(date = "2020-01-01"), new_row(date = "2026-11-20")))
+  files <- released(old, new)
+  rows <- collect_data(assignment$records(files)$sort("date", nulls_last = TRUE))
+  # The p602033 record of 2019-12-31, its shift into 2020 included, and the
+  # one without a date are kept. None of p254365 before 2020 is.
+  expect_identical(rows$source_file, c(old, new, new, old))
+  expect_equal(rows$source_row, c(1L, 2L, 3L, 4L))
+  expect_equal(rows$date, as.Date(c("2019-12-31", "2020-01-01", "2026-11-20", NA)))
+  # The p602033 records that p254365 replaces are the review's.
+  replaced <- collect_data(assignment$replaced(files)$sort("source_row"))
+  expect_equal(replaced$source_row, c(2L, 3L))
+  expect_identical(names(replaced), names(rows))
+  expect_equal(replaced$date, as.Date(c("2020-01-01", "2020-12-12")))
+  expect_equal(unname(assignment$tally(files)), c(4, 2, 3, 0, 1, 2))
+  expect_identical(names(assignment$tally(files)), c(
+    "p602033: rows read", "p602033: rows left out: dated on or after 2020-01-01, which p254365 supplies",
+    "p254365: rows read", "p254365: rows left out: civilian members (`Sworn` N)",
+    "p254365: rows left out: dated before 2020-01-01, which p602033 supplies",
+    "p254365: units written without their leading zeros, of the rows kept"
+  ))
+  # The boundary leaves the IDs of the p602033 records it keeps as they were
+  # built without p254365.
+  ids <- function(files) {
+    collect_data(assignment$build(files)$filter(pl$col("date")$lt(as.Date("2020-01-01")))$
+                   select("assignment_row_id", "assignment_source_rows")$sort("assignment_row_id"))
+  }
+  alone <- release_csv(c(sample_row(date = "31-Dec-2019", start = "2300", end = "0700")))
+  expect_identical(ids(files)$assignment_row_id, ids(released(alone))$assignment_row_id)
+  expect_identical(nrow(ids(files)), 1L)
+  expect_identical(spec$get("assignment")$tally, TRUE)
+})
+
+test_that("civilian members of p254365 are left out and counted", {
+  new <- new_csv(c(new_row(star = "1"), new_row(star = "2", sworn = "N"), new_row(star = "3"),
+                   new_row(star = "4", sworn = "N")))
+  files <- released(release_csv(character()), new)
+  rows <- collect_data(assignment$build(files))
+  expect_identical(sort(rows$star), c("1", "3"))
+  expect_equal(assignment$tally(files)[["p254365: rows left out: civilian members (`Sworn` N)"]], 2)
+  # Any other `Sworn`, a blank among them, stops the build and the counts.
+  for (sworn in c("", "y", "X")) {
+    bad <- released(release_csv(character()), new_csv(c(new_row(), new_row(star = "2", sworn = sworn))))
+    expect_error(assignment$build(bad), "1 records of p254365 have a `Sworn` other than Y or N", fixed = TRUE)
+    expect_error(assignment$tally(bad), "1 records of p254365 have a `Sworn` other than Y or N", fixed = TRUE)
+  }
+})
+
+test_that("p254365 units lose their leading zeros and p602033 units stay as released", {
+  units <- c("005", "010", "610", "000", "044")
+  new <- new_csv(vapply(seq_along(units), function(i) new_row(unit = units[[i]], star = as.character(i)), ""))
+  old <- release_csv(c(sample_row(unit = "5", date = "31-Dec-2019"), sample_row(unit = "007", date = "30-Dec-2019")))
+  rows <- collect_data(assignment$build(released(old, new))$sort("date", "star"))
+  expect_identical(rows$unit, c("007", "5", "5", "10", "610", "0", "44"))
+  expect_equal(assignment$tally(released(old, new))[["p254365: units written without their leading zeros, of the rows kept"]], 4)
+  expect_identical(collect_data(pl$DataFrame(unit = c("005", "5", NA))$lazy()$select(assignment$unpadded()))$unit,
+                   c("5", "5", NA))
 })
 
 test_that("grouping the records one year at a time matches one grouping of them all", {
@@ -158,17 +325,17 @@ test_that("grouping the records one year at a time matches one grouping of them 
   # midnight, the one of 31 December into the next year. Two records have no
   # date that parses.
   first <- release_csv(c(
-    sample_row(date = "31-Dec-2019"),
-    sample_row(date = "01-Jan-2020"),
-    sample_row(date = "01-Jan-2020", editor = "CHANGED"),
-    sample_row(date = "31-Dec-2019", star = "002"),
-    sample_row(date = "31-Dec-2019", start = "2300", end = "0700"),
+    sample_row(date = "31-Dec-2018"),
+    sample_row(date = "01-Jan-2019"),
+    sample_row(date = "01-Jan-2019", editor = "CHANGED"),
+    sample_row(date = "31-Dec-2018", star = "002"),
+    sample_row(date = "31-Dec-2018", start = "2300", end = "0700"),
     sample_row(date = "not a date")
   ))
   second <- release_csv(c(
-    sample_row(date = "01-Jan-2020"),
-    sample_row(date = "31-Dec-2019", star = "002", editor = "CHANGED"),
-    sample_row(date = "01-Jan-2020", start = "2300", end = "0700"),
+    sample_row(date = "01-Jan-2019"),
+    sample_row(date = "31-Dec-2018", star = "002", editor = "CHANGED"),
+    sample_row(date = "01-Jan-2019", start = "2300", end = "0700"),
     sample_row(date = "")
   ))
   files <- released(c(first, second))
@@ -244,7 +411,7 @@ test_that("the final assignment table has one row per shift", {
   expect_identical(final$uid_reason, c("officer_aliases", "officer_profile", "no_officer_candidate",
                                        "no_officer_candidate", "officer_profile"))
   expect_identical(final$uid, c("y", "x", NA, NA, "x"))
-  expect_equal(final$tenure, rep(7305, 5))
+  expect_equal(final$tenure, rep(6940, 5))
   expect_identical(final$aid[[5]], keyed$aid[keyed$star == "001"])
 
   # A single-variant shift passes through unchanged.
@@ -314,11 +481,11 @@ test_that("event linkage checks every eligible shift and abstains from ties", {
     uid = c(rep("x", 8), NA_character_, rep("y", 5), "x"),
     uid_status = c(rep("resolved", 8), "ambiguous", rep("resolved", 6)),
     dt = as.POSIXct(c(
-      "2020-01-01 08:30:00", "2020-01-01 13:00:00", "2020-01-01 15:45:00",
-      "2020-01-01 18:00:00", "2020-01-01 05:00:00", NA,
-      "2020-01-01 13:00:00", "2020-01-01 07:00:00", "2020-01-01 13:00:00",
-      "2020-01-02 04:00:00", "2020-01-02 04:00:01", "2020-01-01 20:30:00",
-      "2020-01-01 22:30:00", "2020-01-02 02:00:00", "2020-01-01 19:15:00"
+      "2019-01-01 08:30:00", "2019-01-01 13:00:00", "2019-01-01 15:45:00",
+      "2019-01-01 18:00:00", "2019-01-01 05:00:00", NA,
+      "2019-01-01 13:00:00", "2019-01-01 07:00:00", "2019-01-01 13:00:00",
+      "2019-01-02 04:00:00", "2019-01-02 04:00:01", "2019-01-01 20:30:00",
+      "2019-01-01 22:30:00", "2019-01-02 02:00:00", "2019-01-01 19:15:00"
     ), tz = "UTC")
   )
   events$write_parquet(events_path)
@@ -360,8 +527,8 @@ test_that("events of officers without an eligible shift have no assignment recor
     id = 1:6,
     uid = c("x", "x", "y", "z", NA, "z"),
     dt = as.POSIXct(c(
-      "2020-01-01 10:00:00", "2020-03-01 10:00:00", "2020-01-01 12:00:00",
-      "2020-01-01 10:00:00", "2020-01-01 10:00:00", NA
+      "2019-01-01 10:00:00", "2019-03-01 10:00:00", "2019-01-01 12:00:00",
+      "2019-01-01 10:00:00", "2019-01-01 10:00:00", NA
     ), tz = "UTC")
   )$write_parquet(events_path)
   linked <- collect_data(aid$join_asof(events_path, assignment_path = paths$final)$sort("id"))
@@ -380,29 +547,29 @@ test_that("events of officers without an eligible shift have no assignment recor
 test_that("tied events list their best-ranked candidate shifts, each pair once", {
   paths <- shift_sample(c(
     # 1 Jan: two shifts with the same start and end in different units.
-    sample_row(star = "001", unit = "1", date = "01-Jan-2020"),
-    sample_row(star = "002", unit = "2", date = "01-Jan-2020"),
+    sample_row(star = "001", unit = "1", date = "01-Jan-2019"),
+    sample_row(star = "002", unit = "2", date = "01-Jan-2019"),
     # 2 Jan: two overlapping shifts.
-    sample_row(star = "003", unit = "1", start = "0800", end = "1600", date = "02-Jan-2020"),
-    sample_row(star = "004", unit = "2", start = "1000", end = "1800", date = "02-Jan-2020"),
+    sample_row(star = "003", unit = "1", start = "0800", end = "1600", date = "02-Jan-2019"),
+    sample_row(star = "004", unit = "2", start = "1000", end = "1800", date = "02-Jan-2019"),
     # 3 Jan: one interval twice, but only one shift is present for duty.
-    sample_row(star = "005", unit = "1", date = "03-Jan-2020"),
-    sample_row(star = "006", unit = "2", date = "03-Jan-2020", duty = "False"),
+    sample_row(star = "005", unit = "1", date = "03-Jan-2019"),
+    sample_row(star = "006", unit = "2", date = "03-Jan-2019", duty = "False"),
     # 4 Jan: three units with one interval.
-    sample_row(star = "007", unit = "1", date = "04-Jan-2020"),
-    sample_row(star = "008", unit = "2", date = "04-Jan-2020"),
-    sample_row(star = "009", unit = "3", date = "04-Jan-2020"),
+    sample_row(star = "007", unit = "1", date = "04-Jan-2019"),
+    sample_row(star = "008", unit = "2", date = "04-Jan-2019"),
+    sample_row(star = "009", unit = "3", date = "04-Jan-2019"),
     # 5 Jan: a gap between two shifts.
-    sample_row(star = "010", unit = "1", start = "0600", end = "1000", date = "05-Jan-2020"),
-    sample_row(star = "011", unit = "2", start = "1200", end = "1600", date = "05-Jan-2020")
+    sample_row(star = "010", unit = "1", start = "0600", end = "1000", date = "05-Jan-2019"),
+    sample_row(star = "011", unit = "2", start = "1200", end = "1600", date = "05-Jan-2019")
   ))
   times <- as.POSIXct(c(
     # Inside both identical shifts, inside both overlapping shifts, and inside
     # only the later of them.
-    "2020-01-01 12:00:00", "2020-01-02 12:00:00", "2020-01-02 17:00:00",
+    "2019-01-01 12:00:00", "2019-01-02 12:00:00", "2019-01-02 17:00:00",
     # The duty class breaks the tie. A three-way tie. One hour after one shift
     # ends and one hour before the next starts.
-    "2020-01-03 12:00:00", "2020-01-04 12:00:00", "2020-01-05 11:00:00"
+    "2019-01-03 12:00:00", "2019-01-04 12:00:00", "2019-01-05 11:00:00"
   ), tz = "UTC")
   first <- tempfile(fileext = ".parquet")
   second <- tempfile(fileext = ".parquet")

@@ -116,6 +116,25 @@ box::use(
 #'            `officer$key()`, so the table holds no names. The officer table
 #'            stands in for the source's final table, so its stages are
 #'            written under db/stages/. At most one source declares it.
+#'   fill_demographics character, optional, only with `lookup`. Columns of the
+#'            source of the `demographics` that the officer table takes from
+#'            this source's raw stage for a `uid` that the source of the
+#'            demographics gives no value, from the rows whose alias has the
+#'            `uid` in the officer lookup (`proc/officer_table.R`). At most
+#'            one source declares it, and only besides a source of the
+#'            demographics. The source stays in its usual stages.
+#'   appointed_by character or list, optional, only with a UID join whose key
+#'            (`on`, a key of `on` with `partition`, or `by`) lacks the
+#'            appointment date and year. The date of a row by which its
+#'            officer must have been appointed: a column of the source, or a
+#'            list of another `source`, its date `column` and the columns `by`
+#'            of its unique key or identifier that find the row's record in
+#'            its last stage. On such a key the UID join rules out the
+#'            candidates first appointed after that date (`uid$join()`), on
+#'            the rows that the star + date fallback, which comes first,
+#'            leaves unresolved.
+#'            `validation.md` counts the rows that resolve so and checks that
+#'            none is dated before its officer's first appointment date.
 #'   releases list, optional, only with an `id`, a UID join and `distinct`.
 #'            The source has a row per record and release, its release in the
 #'            column `column`, and the keyed stage applies the release rule of
@@ -206,7 +225,10 @@ sources <- function() {
   # the rows with a `uid`. Their importers count the rows they leave out and
   # the values they set to null (`tally`).
   # Assignment keeps every released record in
-  # `assignment_source_rows` instead. The sources declared `lookup` feed the
+  # `assignment_source_rows` instead. Its two releases meet on 2020-01-01,
+  # from which p254365 supplies every record, and its importer counts the
+  # p602033 records it leaves out for that and the p254365 records of
+  # civilian members (`tally`). The sources declared `lookup` feed the
   # officer lookup. Beat has no officer names, contact no middle initial,
   # appointment date or birth year, and warrant the appointment year in
   # place of the date.
@@ -247,7 +269,8 @@ sources <- function() {
          keyed_vary = "race", order = c("dt", "arrest_id", "role"), id = "arrest_id",
          unique = c("arrest_id", "role", "uid")),
     list(name = "assignment", key = "regular", on = k, event = FALSE, shift = TRUE,
-         personnel = TRUE, lookup = TRUE, order = c("uid", "dt_start", "aid"),
+         personnel = TRUE, lookup = TRUE, tally = TRUE, fill_demographics = c("race", "gender"),
+         order = c("uid", "dt_start", "aid"),
          stages = list(raw = c(officer_name, "dt_start", "assignment_row_id"),
                        keyed = c("uid", "dt_start", "assignment_row_id")),
          id = "assignment_row_id", unique = "assignment_row_id",
@@ -267,7 +290,7 @@ sources <- function() {
          partition = "system", event = TRUE, distinct = TRUE, lookup = "complete",
          vary = c("race", "gender", "unit_at_complaint", "position_at_complaint", "on_duty", "finding"),
          order = c("dt", "complaint_id", "accused_id"), id = "accused_id", unique = "accused_id",
-         references = c(complaint = "complaint_id"),
+         references = c(complaint = "complaint_id"), appointed_by = "incident_start",
          badge_consumer = list(dates = c("incident_start", "incident_end"), floor = 0.995)),
     list(name = "complaint_allegation", key = "none", event = FALSE, distinct = TRUE,
          vary = "recommended_finding", order = c("complaint_id", "accused_id", "category_code"),
@@ -299,10 +322,11 @@ sources <- function() {
          on = list(clear = k, cms = c("first_name", "middle_initial", "last_name", "yob")),
          partition = "system", event = FALSE, distinct = TRUE, lookup = FALSE, tally = TRUE,
          order = c("complaint_id", "uid"), stages = list(raw = c("complaint_id", officer_name)),
-         unique = c("complaint_id", "uid"), references = c(complaint = "complaint_id")),
+         unique = c("complaint_id", "uid"), references = c(complaint = "complaint_id"),
+         appointed_by = list(source = "complaint", column = "complaint_date", by = "complaint_id")),
     list(name = "contact", key = "asof", by = c("last_name", "first_name"), event = TRUE,
          distinct = TRUE, order = c("dt", "contact_id", "role"), id = "contact_id",
-         unique = c("contact_id", "role")),
+         unique = c("contact_id", "role"), appointed_by = "date"),
     # The education sheet of p606699, beside its military sheet: one row per
     # released record of a college that a member attended. Its officers join
     # on the full key, as military's do, but never feed the officer lookup,
@@ -382,7 +406,7 @@ sources <- function() {
          stages = list(raw = c("last_name", "first_name", "middle_initial", "dt_start")),
          unique = c("uid", "dt_start", "rank_from", "rank"),
          changes = list(date = "dt_start", end = "dt_end", from = "rank_from", to = "rank"),
-         badge_consumer = list(dates = "dt_start", floor = 0.995)),
+         badge_consumer = list(dates = "dt_start", floor = 0.995), appointed_by = "dt_start"),
     # The roster lists each officer with names, race and gender. Its race and
     # gender give those of the officer table, which replaces its final table,
     # so its rows with names stay in its raw stage.
@@ -432,6 +456,7 @@ sources <- function() {
          on = list(p052262 = k, p584936 = c("first_name", "middle_initial", "last_name")),
          partition = "release", event = FALSE, lookup = FALSE, tally = TRUE, order = c("uid", "dt_start"),
          stages = list(raw = c(officer_name, "dt_start")), unique = c("uid", "dt_start", "dt_end", "unit"),
+         appointed_by = "dt_start",
          changes = list(date = "dt_start", end = "dt_end", from = "unit_from", to = "unit",
                         where = list(release = "p584936"), close = TRUE),
          intervals = list(start = "dt_start", end = "dt_end", value = "unit", as_of = "2016-10-12",
@@ -453,7 +478,8 @@ sources <- function() {
 # The fields a source can declare, documented at `sources()`.
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
-            "badge_consumer", "demographics", "releases", "changes", "intervals", "tally", "references")
+            "badge_consumer", "demographics", "fill_demographics", "appointed_by", "releases", "changes",
+            "intervals", "tally", "references")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -472,7 +498,14 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' declares an empty `on` without being a badge consumer, and when a consumer
 #' with an empty `on` declares a `floor`. Stops when a source
 #' declares `demographics` without `lookup`, or naming `uid`, a column of
-#' `officer$key()` or a column twice, and when two sources declare it.
+#' `officer$key()` or a column twice, and when two sources declare it. Stops
+#' when a source declares `fill_demographics` without `lookup` or naming a
+#' column twice or a column that the source of the demographics does not
+#' declare, or when two sources declare it or one does without a source of
+#' the demographics. Stops when a source declares a malformed `appointed_by`,
+#' one without a UID join on a key that lacks the appointment date and year,
+#' or one that names a source by columns that are not its unique key or
+#' identifier.
 #' @export
 check_sources <- function(sources) {
   fail <- function(name, ...) {
@@ -504,6 +537,7 @@ check_sources <- function(sources) {
   rosters <- character()
   badged <- FALSE
   described <- character()
+  filled <- character()
   for (i in seq_along(sources)) {
     s <- sources[[i]]
     if (!text(s$name) || length(s$name) != 1L) {
@@ -640,6 +674,34 @@ check_sources <- function(sources) {
       }
       described <- c(described, s$name)
     }
+    if (!is.null(s$fill_demographics)) {
+      if (!text(s$fill_demographics) || anyDuplicated(s$fill_demographics)) {
+        fail(s$name, "declares `fill_demographics`, which must name distinct columns.")
+      }
+      if (is.null(s$lookup) || isFALSE(s$lookup)) {
+        fail(s$name, "declares `fill_demographics` without `lookup`, so its aliases are not in the officer ",
+             "lookup.")
+      }
+      filled <- c(filled, s$name)
+    }
+    if (!is.null(s$appointed_by)) {
+      dating <- s$appointed_by
+      if (!(text(dating) && length(dating) == 1L) &&
+            !(is.list(dating) && length(dating) == 3L && setequal(names(dating), c("source", "column", "by")) &&
+                text(dating$source) && length(dating$source) == 1L && text(dating$column) &&
+                length(dating$column) == 1L && text(dating$by))) {
+        fail(s$name, "declares `appointed_by`, which must name one date column, or be a list of another ",
+             "`source`, its date `column` and the columns `by` that find a row's record in it.")
+      }
+      keys <- if (identical(s$key, "asof")) list(s$by) else if (is.list(s$on)) s$on else {
+        list(if (is.null(s$on)) officer$key() else s$on)
+      }
+      if (identical(s$key, "none") || nameless(s) ||
+            all(vapply(keys, function(k) !is.null(k) && any(c("appointed", "appointed_year") %in% k), logical(1)))) {
+        fail(s$name, "declares `appointed_by` without a UID join on a key that lacks the appointment date and ",
+             "year.")
+      }
+    }
     for (field in names(defaults)) {
       if (is.null(s[[field]])) s[[field]] <- defaults[[field]]
     }
@@ -654,8 +716,29 @@ check_sources <- function(sources) {
     stop(sprintf("proc/spec.R: at most one source declares `demographics`, not %d.", length(described)),
          call. = FALSE)
   }
+  if (length(filled) > 1L || length(filled) && !length(described)) {
+    stop(sprintf("proc/spec.R: at most one source declares `fill_demographics`, and only besides a source of the %s",
+                 "`demographics`."), call. = FALSE)
+  }
+  if (length(filled)) {
+    fill <- sources[[which(vapply(sources, function(s) s$name, character(1)) == filled)]]$fill_demographics
+    columns <- Find(function(s) !is.null(s$demographics), sources)$demographics
+    if (!all(fill %in% columns)) {
+      stop(sprintf("proc/spec.R: source `%s` declares `fill_demographics` with columns that are not `demographics`.",
+                   filled), call. = FALSE)
+    }
+  }
   declared <- vapply(sources, function(s) s$name, character(1))
   for (s in sources) {
+    dating <- s$appointed_by
+    if (is.list(dating)) {
+      referred <- sources[declared == dating$source]
+      if (!length(referred) || identical(dating$source, s$name) ||
+            !(identical(referred[[1L]]$unique, dating$by) || identical(referred[[1L]]$id, dating$by))) {
+        fail(s$name, "declares `appointed_by` on `", dating$source, "` by `", paste(dating$by, collapse = "`, `"),
+             "`, which is not the unique key or the identifier of another source.")
+      }
+    }
     for (target in names(s$references)) {
       column <- reference_column(s$references[[target]])
       referred <- sources[declared == target]
@@ -776,6 +859,28 @@ badge_roster <- function(s) identical(s$badge_evidence$kind, "roster")
 #' @export
 demographics_source <- function(specs = sources()) {
   Find(function(s) !is.null(s$demographics), specs)
+}
+
+#' The source whose raw stage fills the officer table's `fill_demographics`
+#' columns where the source of the demographics gives none, or NULL without
+#' one.
+#' @export
+fill_demographics_source <- function(specs = sources()) {
+  Find(function(s) !is.null(s$fill_demographics), specs)
+}
+
+#' The date that rules out later hires in the UID join of source `s`, as
+#' `uid$join()` takes it: NULL, the column of `appointed_by`, or for a date of
+#' another source, a list of the `path` of that source's last stage under
+#' `root`, its date `column` and `by`.
+#' @export
+appointed_by_of <- function(s, specs = sources(), root = ".") {
+  dating <- s$appointed_by
+  if (!is.list(dating)) return(dating)
+  other <- Find(function(o) identical(o$name, dating$source), specs)
+  written <- stages(other)
+  list(path = file.path(root, stage_path(other, written[[length(written)]])), column = dating$column,
+       by = dating$by)
 }
 
 # Whether another table stands in for a source's final table: the badge

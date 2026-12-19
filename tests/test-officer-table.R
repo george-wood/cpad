@@ -114,14 +114,18 @@ test_that("roster gives the officer table race and gender, and keeps its names i
                         resolved = FALSE))
   expect_identical(spec$officer_table_path(), "db/officer.parquet")
   # In the pipeline, the officer table reads the lookup and the raw roster
-  # stage, and the checks and the manifest read the officer table.
+  # and assignment stages, and the checks and the manifest read the officer
+  # table.
   home <- setwd(normalizePath(if (file.exists("_targets.R")) "." else ".."))
   on.exit(setwd(home))
   commands <- targets::tar_manifest(names = c("officer_table_parquet", "raw_roster", "validation_md",
                                               "manifest_tsv"))
   command <- stats::setNames(gsub("[[:space:]]", "", commands$command), commands$name)
-  expect_true(grepl('officer_table$build(officer_parquet,list(path=raw_roster,columns=c("race","gender")))',
+  expect_true(grepl(paste0('officer_table$build(officer_parquet,list(path=raw_roster,columns=c("race","gender"),',
+                           'name="roster"),list(path=raw_assignment,columns=c("race","gender"),name="assignment"))'),
                     command[["officer_table_parquet"]], fixed = TRUE))
+  expect_identical(spec$fill_demographics_source()$name, "assignment")
+  expect_identical(spec$get("assignment")$fill_demographics, c("race", "gender"))
   expect_true(grepl('"db/officer.parquet","uid")', command[["officer_table_parquet"]], fixed = TRUE))
   expect_true(grepl('"db/stages/raw/roster.parquet"', command[["raw_roster"]], fixed = TRUE))
   expect_true(all(vapply(c("validation_md", "manifest_tsv"), function(name) {
@@ -154,4 +158,66 @@ test_that("a source declares demographics with lookup, once, and never a name or
                    "db/plain.parquet")
   expect_identical(spec$demographics_source(list(filled))$name, "plain")
   expect_identical(spec$demographics_source(list()), NULL)
+})
+
+# Assignment rows as released, before normalizing, which fill what the
+# roster does not give: u3, without a roster row, has one race and two
+# genders; u2's race, which its roster rows give in two values, and u4's,
+# which they give, are not filled.
+assignment <- function() {
+  pl$DataFrame(
+    last_name = c("THREE", "three", "TWO", "FOUR"),
+    first_name = c("CHARLIE", "Charlie", "BRAVO", "DELTA"),
+    middle_initial = c(NA, NA, "Q", NA),
+    appointed = as.Date(c("2002-01-01", "2002-01-01", "2001-01-01", "2003-01-01")),
+    yob = c(1972L, 1973L, 1971L, 1974L),
+    race = c("BLACK", "BLACK", "WHITE", "WHITE"),
+    gender = c("F", "M", "F", "F")
+  )
+}
+
+fill <- function(paths) {
+  list(path = paths[["assignment"]], columns = c("race", "gender"), name = "assignment")
+}
+
+test_that("assignment fills the race and gender that the roster does not give, and names each value's source", {
+  paths <- written()
+  on.exit(unlink(dirname(paths[[1L]]), recursive = TRUE))
+  paths[["assignment"]] <- file.path(dirname(paths[[1L]]), "assignment.parquet")
+  assignment()$write_parquet(paths[["assignment"]])
+  given <- c(demographics(paths), name = "roster")
+  table <- as.data.frame(officer_table$build(paths[["lookup"]], given, fill(paths))$sort("uid")$collect())
+  expect_identical(names(table), c("uid", "appointed", "yob", "race", "gender", "race_source", "gender_source"))
+  # u3 takes its one assignment race; its two genders give none. u2's race
+  # stays null where its roster rows disagree.
+  expect_identical(table$race, c("WHITE", NA, "BLACK", "ASIAN"))
+  expect_identical(table$race_source, c("roster", NA, "assignment", "roster"))
+  expect_identical(table$gender, c("M", "F", NA, "F"))
+  expect_identical(table$gender_source, c("roster", "roster", NA, "roster"))
+  values <- as.data.frame(officer_table$values(paths[["lookup"]], given, fill(paths))$sort("uid")$collect())
+  expect_equal(values$.n_fill_gender, c(NA, 1, 2, 1))
+  expect_equal(values$.fill_rows, c(NA, 1, 2, 1))
+  # Without the fill, the table is as before.
+  expect_identical(names(as.data.frame(officer_table$build(paths[["lookup"]], given)$collect())),
+                   c("uid", "appointed", "yob", "race", "gender"))
+})
+
+test_that("a source fills demographics with lookup, once, only columns of the source of the demographics", {
+  roster <- list(name = "roster", key = "none", event = FALSE, order = "x", lookup = TRUE,
+                 demographics = c("race", "gender"))
+  filler <- list(name = "filler", key = "none", event = FALSE, order = "x", lookup = TRUE,
+                 fill_demographics = c("race", "gender"))
+  checked <- spec$check_sources(list(roster, filler))
+  expect_identical(spec$fill_demographics_source(checked)$name, "filler")
+  # The filling source keeps its final table.
+  expect_identical(spec$stage_path(checked[[2L]], "raw"), "db/filler.parquet")
+  expect_error(spec$check_sources(list(filler)), "only besides a source of the `demographics`", fixed = TRUE)
+  expect_error(spec$check_sources(list(roster, filler, modifyList(filler, list(name = "other")))),
+               "at most one source declares `fill_demographics`", fixed = TRUE)
+  expect_error(spec$check_sources(list(roster, modifyList(filler, list(fill_demographics = "age")))),
+               "columns that are not `demographics`", fixed = TRUE)
+  expect_error(spec$check_sources(list(roster, modifyList(filler, list(fill_demographics = c("race", "race"))))),
+               "declares `fill_demographics`, which must name distinct columns", fixed = TRUE)
+  expect_error(spec$check_sources(list(roster, modifyList(filler, list(lookup = FALSE)))),
+               "declares `fill_demographics` without `lookup`", fixed = TRUE)
 })

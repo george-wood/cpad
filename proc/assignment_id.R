@@ -12,7 +12,10 @@
 #'   naive Datetime   YYYY-MM-DDTHH:MM:SS
 #'   Boolean          true or false
 #'   integer          decimal
-#' Any other type is an error. `README.md` documents a worked example.
+#' Any other type is an error. Optional fields follow the payload, encoded
+#' alike, only where one of them is non-null: the squad and team of the
+#' assignment row ID, which p602033 records lack. `README.md` documents a
+#' worked example.
 
 box::use(
   digest[getVDigest],
@@ -32,8 +35,8 @@ aid_fields <- c(
 )
 
 #' Domain label for the released assignment row ID. The importer supplies the
-#' ordered payload, which is every normalized released column except the
-#' modifier fields.
+#' ordered payload, which is every normalized released column of p602033
+#' except the modifier fields, and the optional squad and team of p254365.
 #' @export
 row_label <- "CPAD assignment row v2:"
 
@@ -54,17 +57,25 @@ render <- function(name, dtype) {
   }
 }
 
-#' Canonical string expression for the named fields of a frame schema.
+#' Canonical string expression for the named fields of a frame schema. The
+#' fields of `optional` follow, encoded alike, only on the rows where one of
+#' them is non-null. A row where all are null has the string of `fields`
+#' alone. Every field is self-delimiting, so a string with them never equals
+#' one without them.
 #' @export
-canonical <- function(schema, label, fields) {
-  absent <- setdiff(fields, names(schema))
+canonical <- function(schema, label, fields, optional = character()) {
+  absent <- setdiff(c(fields, optional), names(schema))
   if (length(absent)) stop("ID payload columns are missing: ", paste(absent, collapse = ", "))
-  parts <- lapply(fields, function(name) {
+  part <- function(name) {
     value <- render(name, schema[[name]])
     pl$when(pl$col(name)$is_null())$then(pl$lit("-:"))$
       otherwise(pl$concat_str(value$str$len_bytes()$cast(pl$String), pl$lit(":"), value))
-  })
-  pl$concat_str(pl$lit(label), !!!parts)
+  }
+  text <- pl$concat_str(pl$lit(label), !!!lapply(fields, part))
+  if (!length(optional)) return(text)
+  present <- pl$any_horizontal(!!!lapply(optional, function(name) pl$col(name)$is_not_null()))
+  pl$concat_str(text, pl$when(present)$then(pl$concat_str(!!!lapply(optional, part)))$
+                  otherwise(pl$lit("")))
 }
 
 # Full SHA-256 hex digests of canonical strings. Missing input stays missing.
@@ -80,9 +91,11 @@ digest_hex <- function(text) {
 #' The frame is materialized once to a temporary Parquet file. Each chunk is
 #' read back, hashed, and written with its IDs to a temporary Parquet part.
 #' The returned lazy frame scans those parts, which stay in the session
-#' temporary directory. Rows where `when` is false or null get a null ID.
+#' temporary directory. Rows where `when` is false or null get a null ID. The
+#' fields of `optional` extend the payload where one of them is non-null
+#' (`canonical()`).
 #' @export
-with_id <- function(frame, name, label, fields, when = NULL, chunk_size = 1e6) {
+with_id <- function(frame, name, label, fields, when = NULL, chunk_size = 1e6, optional = character()) {
   dir <- tempfile("cpad-id-")
   dir.create(dir)
   input <- file.path(dir, "input.parquet")
@@ -90,7 +103,7 @@ with_id <- function(frame, name, label, fields, when = NULL, chunk_size = 1e6) {
   frame$sink_parquet(input)
 
   staged <- pl$scan_parquet(input)
-  text <- canonical(staged$collect_schema(), label, fields)
+  text <- canonical(staged$collect_schema(), label, fields, optional)
   if (!is.null(when)) text <- pl$when(when)$then(text)
   n <- as.data.frame(staged$select(pl$len())$collect())[[1]]
   chunk_size <- as.integer(chunk_size)
