@@ -1,19 +1,19 @@
 # CPAD pipeline diagnostics
 
-_Assignment window: 2014-01-01 to 2020-12-13._
+_Assignment window: 2014-01-01 to 2026-11-21._
 
 Among the rows in timeframe, those with a `uid` and a time in the assignment window, _no assignment records_ is the share whose officer has no eligible shift in the assignment table and _no shift near event_ the share whose officer has eligible shifts but none whose linkage window contains the event.
 
 | source | rows | in timeframe | strict match | loose match | no assignment records | no shift near event |
 |---|---:|---:|---:|---:|---:|---:|
-| arrest | 3,629,088 | 70.6% | 88.1% | 1.0% | 7.5% | 3.2% |
-| complaint_accused | 148,063 | 10.7% | 76.2% | 2.5% | 7.8% | 13.3% |
-| contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 8.0% | 3.3% |
-| force | 84,584 | 34.8% | 89.3% | 1.0% | 5.8% | 3.7% |
-| stop | 1,725,729 | 96.6% | 89.7% | 1.1% | 3.8% | 5.2% |
-| ticket | 28,286,791 | 12.9% | 93.8% | 0.7% | 1.1% | 4.3% |
+| arrest | 3,629,088 | 75.1% | 88.3% | 1.1% | 0.9% | 9.5% |
+| complaint_accused | 148,063 | 10.8% | 76.2% | 2.5% | 1.6% | 19.4% |
+| contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 1.3% | 10.0% |
+| force | 84,584 | 34.8% | 89.2% | 1.0% | 1.2% | 8.4% |
+| stop | 1,725,729 | 100.0% | 89.6% | 1.2% | 0.1% | 9.0% |
+| ticket | 28,286,791 | 12.9% | 93.8% | 0.7% | 0.2% | 5.3% |
 
-_Tied candidates (`db/tie.parquet`): 23,375 rows for 11,658 officer-time pairs whose events are `ambiguous_assignment`. In 66.6% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 24,102 rows for 12,021 officer-time pairs whose events are `ambiguous_assignment`. In 66.6% of the pairs, every candidate shift has the same start and end._
 
 _A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
@@ -24,7 +24,7 @@ The rows of `db/complaint_accused.parquet` by system. _Unnamed_ counts the rows 
 | system | rows | unnamed | placeholder name | with uid | by star + date | without event time | midnight rule | incident date in window |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | clear | 142,232 | 34,582 | 0 | 104,185 | 15,881 | 15,958 | 14,304 | 15,334 |
-| cms | 5,831 | 987 | 985 | 4,061 | 87 | 822 | 0 | 5,217 |
+| cms | 5,831 | 987 | 985 | 4,062 | 111 | 822 | 0 | 5,339 |
 
 ## Parking tickets
 
@@ -50,17 +50,17 @@ The rows of `db/ticket.parquet` by year of issue and by agency. A ticket names i
 | 2011 | 998,406 | 85.5% | 0.1% | 0 | — | — | — | — | — |
 | 2012 | 859,674 | 95.8% | 0.1% | 0 | — | — | — | — | — |
 | 2013 | 1,029,871 | 95.9% | 0.1% | 0 | — | — | — | — | — |
-| 2014 | 1,013,452 | 96.5% | 0.2% | 977,643 | 93.6% | 92.9% | 0.8% | 1.0% | 5.3% |
-| 2015 | 958,221 | 97.1% | 0.1% | 930,822 | 94.9% | 94.2% | 0.7% | 0.8% | 4.2% |
-| 2016 | 805,259 | 98.6% | 0.1% | 794,014 | 94.4% | 93.7% | 0.7% | 1.6% | 3.9% |
-| 2017 | 732,301 | 98.5% | 0.1% | 721,093 | 94.7% | 94.1% | 0.6% | 1.2% | 4.0% |
-| 2018 | 240,053 | 98.7% | 0.2% | 236,863 | 95.2% | 94.8% | 0.4% | 0.9% | 3.3% |
+| 2014 | 1,013,452 | 96.5% | 0.2% | 977,544 | 93.6% | 92.9% | 0.8% | 0.2% | 6.0% |
+| 2015 | 958,221 | 97.1% | 0.1% | 930,711 | 94.9% | 94.2% | 0.7% | 0.2% | 4.9% |
+| 2016 | 805,259 | 98.6% | 0.1% | 793,946 | 94.4% | 93.7% | 0.7% | 0.2% | 5.4% |
+| 2017 | 732,301 | 98.5% | 0.1% | 721,037 | 94.7% | 94.1% | 0.6% | 0.1% | 5.0% |
+| 2018 | 240,053 | 98.7% | 0.2% | 236,853 | 95.2% | 94.8% | 0.4% | 0.1% | 4.1% |
 
 | agency | rows | with uid | ambiguous | in timeframe | with aid | strict match | loose match | no assignment records | no shift near ticket |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| CPD | 27,669,739 | 90.0% | 0.1% | 3,359,841 | 94.7% | 94.1% | 0.6% | 1.0% | 4.2% |
+| CPD | 27,669,739 | 90.0% | 0.1% | 3,359,575 | 94.7% | 94.1% | 0.6% | 0.1% | 5.0% |
 | CPD-Airport | 259,054 | 93.9% | 0.0% | 78,278 | 93.7% | 93.1% | 0.5% | 0.0% | 6.1% |
-| CPD-Other | 357,998 | 94.3% | 0.5% | 222,316 | 90.3% | 88.8% | 1.5% | 3.0% | 6.3% |
+| CPD-Other | 357,998 | 94.3% | 0.5% | 222,238 | 90.3% | 88.8% | 1.5% | 0.6% | 8.7% |
 
 ## Penalties of accused officers
 
@@ -112,12 +112,12 @@ A candidate is a pair of UIDs that are the officer of one use-of-force report (f
 
 | differing field | star | force | activity | name | combined | total |
 |---|---:|---:|---:|---:|---:|---:|
-| `first_name` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `last_name` | 0 | 3 | 0 | 0 | 0 | 3 |
-| `appointed` | 0 | 0 | 0 | 67 | 0 | 67 |
-| `yob` | 0 | 0 | 0 | 22 | 0 | 22 |
+| `first_name` | 20 | 0 | 0 | 0 | 0 | 20 |
+| `last_name` | 196 | 3 | 0 | 0 | 0 | 199 |
+| `appointed` | 0 | 0 | 6 | 75 | 120 | 201 |
+| `yob` | 0 | 0 | 0 | 22 | 2 | 24 |
 | none | 0 | 0 | 0 | 1 | 0 | 1 |
 | several | 0 | 2 | 0 | 0 | 0 | 2 |
-| total | 0 | 5 | 0 | 90 | 0 | 95 |
+| total | 216 | 5 | 6 | 98 | 122 | 447 |
 
-_UIDs in a candidate pair: 187._
+_UIDs in a candidate pair: 890._
