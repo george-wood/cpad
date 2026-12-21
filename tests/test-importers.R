@@ -54,7 +54,13 @@ promised <- function(s) {
       c(spec$reference_column(reference), names(spec$reference_where(reference)))
     }), use.names = FALSE)),
     `UID join key` = switch(s$key, none = NULL, regular = c(unique(unlist(s$on)), s$partition),
-                            asof = c(s$by, "yob_lower")),
+                            asof = c(s$by, "yob_lower"), member = s$members$column),
+    members = if (!is.null(s$members)) {
+      m <- s$members
+      c(m$column, m$beat, m$unit, if (!is.null(m$arrest)) {
+        c(spec$reference_column(m$arrest), names(spec$reference_where(m$arrest)))
+      }, m$others, "role")
+    },
     `event time` = if (s$event) "dt",
     vary = s$vary,
     keyed_vary = s$keyed_vary,

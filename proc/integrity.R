@@ -62,6 +62,13 @@
 #' Their checks and the officers by supporting sources are in
 #' `check_officer_sources()`.
 #'
+#' The officer crosswalk (`spec$member_path()`) and its private copy with
+#' names are checked when a source declares `members`, in `check_members()`:
+#' their values and rules, their member IDs against the sources' raw stages,
+#' and the rows that the crosswalk resolves. Its facts count the member IDs by
+#' source, the coverage of the first-officer rows, an arrest check against a
+#' baseline and the rows before the officer's first appointment.
+#'
 #' The officer table (`spec$officer_table_path()`) has a row for exactly the
 #' issued UIDs of the officer lookup, every non-null `uid` of the other files
 #' under db/ is one of its rows, and it has no column with officer names, in
@@ -94,6 +101,8 @@ box::use(
   polars[as_polars_series, pl],
   proc/aid[eligible_shifts, match_statuses, matched_statuses, window_us],
   proc/badge,
+  proc/member,
+  proc/officer,
   proc/officer_table,
   proc/repeats,
   proc/spec,
@@ -1628,6 +1637,272 @@ check_birth_year <- function(s, root, officer_path) {
   list(checks = checks, facts = facts)
 }
 
+# The officer crosswalk at `entry$path` (`proc/member.R`), its private copy
+# with names at `named$path`, and the rows of the sources declared with
+# `members` that it resolves. The checks: the crosswalk's values; each named
+# member ID meets the rule of its source, and only the beat names one at low
+# confidence, on fewer than `member$low_days` stop-days; each inferred member
+# ID has a row as the first or second officer; the member IDs are those of
+# the sources' raw stages; each exact member ID's resolved rows have its
+# `uid`; no row of a source's last stage is left `uid$anonymized_reason`, and
+# each row with a crosswalk reason has the crosswalk's `uid` and reason for
+# its member ID; and the private copy has the crosswalk's rows and the
+# aliases of their UIDs in the officer lookup. The facts count the member IDs
+# by source, the UIDs named by two or more, the beat check, the coverage of
+# the first-officer rows, the arrest check and the rows before the officer's
+# first appointment.
+check_members <- function(entry, named, ctx, sources, officer_path) {
+  root <- ctx$root
+  path <- entry$path
+  crosswalk <- pl$scan_parquet(file.path(root, path))
+  specs <- spec$member_sources(sources)
+  last <- function(s) spec$stage_path(s, utils::tail(spec$stages(s), 1L))
+  rule_frame <- data.frame(source = names(member$rules),
+                           n = vapply(member$rules, function(r) r[["n"]], 0),
+                           share = vapply(member$rules, function(r) r[["share"]], 0) / 100,
+                           margin = vapply(member$rules, function(r) r[["margin"]], 0) / 100)
+  rules <- pl$DataFrame(!!!as.list(rule_frame))$lazy()
+  tolerance <- 1e-9
+  source <- pl$col("source")
+  confidence <- pl$col("confidence")
+  inferred <- source$is_in(pl$lit(names(member$rules))$implode())$fill_null(FALSE)
+  values <- collect_list(crosswalk$join(rules, on = "source", how = "left")$select(
+    pl$len()$alias("rows"),
+    inferred$sum()$alias("inferred"),
+    ((source$is_not_null() & !source$is_in(pl$lit(member$methods)$implode())) |
+       pl$col("uid")$is_not_null()$ne(source$is_not_null()))$fill_null(TRUE)$sum()$alias("source"),
+    (!pl$when(source$is_null())$then(confidence$is_null())$
+       when(source$eq("exact"))$then(confidence$eq("exact"))$
+       when(source$eq("beat"))$then(confidence$is_in(pl$lit(c("high", "low"))$implode()))$
+       otherwise(confidence$eq("high"))$fill_null(FALSE))$sum()$alias("confidence"),
+    (inferred & !(pl$col("evidence_n")$ge(pl$col("n")) &
+                    pl$col("evidence_share")$ge(pl$col("share") - tolerance) &
+                    (pl$col("evidence_share") - pl$col("runner_up_share"))$ge(pl$col("margin") - tolerance))$
+       fill_null(FALSE))$sum()$alias("rule"),
+    (confidence$eq("low") & !(source$eq("beat") & pl$col("evidence_n")$lt(member$low_days)))$fill_null(FALSE)$
+      sum()$alias("low"),
+    (inferred & (pl$col("stops_as_first_officer") + pl$col("stops_as_second_officer"))$eq(0L))$sum()$
+      alias("roles")
+  ))
+
+  # The member IDs of the sources' raw stages.
+  ids <- pl$concat(!!!unlist(lapply(specs, function(s) {
+    raw <- pl$scan_parquet(file.path(root, spec$stage_path(s, "raw")))
+    lapply(c(s$members$column, s$members$others), function(column) raw$select(pl$col(column)$alias("member_id")))
+  }), recursive = FALSE), how = "vertical")$drop_nulls()$unique()
+  listed <- crosswalk$select("member_id")
+  unlisted <- count_rows(ids$join(listed, on = "member_id", how = "anti"))
+  extra <- count_rows(listed$join(ids, on = "member_id", how = "anti"))
+
+  # The exact member IDs against the resolved rows of the keyed stages.
+  exact <- crosswalk$filter(source$eq("exact"))$select("member_id", pl$col("uid")$alias(".exact_uid"))
+  keyed <- Filter(function(s) identical(s$key, "regular"), specs)
+  exact_bad <- sum(vapply(keyed, function(s) {
+    count_rows(pl$scan_parquet(file.path(root, spec$stage_path(s, "keyed")))$
+      filter(pl$col("uid")$is_not_null())$
+      select(pl$col(s$members$column)$alias("member_id"), "uid")$
+      join(exact, on = "member_id")$filter(pl$col("uid")$ne(pl$col(".exact_uid"))))
+  }, 0))
+  exact_rows <- sum(vapply(keyed, function(s) {
+    count_rows(pl$scan_parquet(file.path(root, spec$stage_path(s, "keyed")))$
+      filter(pl$col("uid")$is_not_null())$
+      select(pl$col(s$members$column)$alias("member_id"))$join(exact, on = "member_id", how = "semi"))
+  }, 0))
+
+  # The rows the crosswalk resolves, in each source's last stage.
+  expected <- crosswalk$select("member_id", pl$col("uid")$alias(".member_uid"),
+                               uid$member_reason()$alias(".member_reason"))
+  reasons <- unname(uid$member_reasons)
+  stage_rows <- lapply(specs, function(s) {
+    pl$scan_parquet(file.path(root, last(s)))$select(
+      pl$col(s$members$column)$alias("member_id"), "role", "dt", "uid", "uid_reason",
+      pl$lit(s$name)$alias(".source")
+    )
+  })
+  resolved <- pl$concat(!!!stage_rows, how = "vertical")
+  through <- collect_list(resolved$join(expected, on = "member_id", how = "left")$select(
+    pl$col("uid_reason")$eq(uid$anonymized_reason)$fill_null(FALSE)$sum()$alias("pending"),
+    in_set("uid_reason", reasons)$sum()$alias("rows"),
+    (in_set("uid_reason", reasons) & (pl$col("uid")$ne_missing(pl$col(".member_uid")) |
+                                        pl$col("uid_reason")$ne_missing(
+                                          pl$col(".member_reason")$fill_null(uid$member_reasons[["unmatched"]]))))$
+      sum()$alias("bad")
+  ))
+  total_rows <- sum(vapply(specs, function(s) count_rows(pl$scan_parquet(file.path(root, last(s)))), 0))
+
+  # The private copy against the crosswalk and the officer lookup.
+  names_path <- named$path
+  copy <- pl$scan_parquet(file.path(root, names_path))
+  shared <- c("member_id", "uid", "source", "confidence")
+  copied <- copy$select(!!!shared)$unique()
+  differ <- count_rows(copied$join(crosswalk$select(!!!shared), on = shared, how = "anti", nulls_equal = TRUE)) +
+    count_rows(crosswalk$select(!!!shared)$join(copied, on = shared, how = "anti", nulls_equal = TRUE))
+  key <- officer$key()
+  aliases <- pl$scan_parquet(file.path(root, officer_path))$filter(pl$col("uid")$is_not_null())$
+    select("uid", !!!key)
+  copy_n <- collect_list(copy$select(pl$len()$alias("rows"), pl$col("uid")$is_not_null()$sum()$alias("named")))
+  strays <- count_rows(copy$filter(pl$col("uid")$is_not_null())$select("uid", !!!key)$
+                         join(aliases, on = c("uid", key), how = "anti", nulls_equal = TRUE)) +
+    count_rows(crosswalk$filter(pl$col("uid")$is_not_null())$select("member_id", "uid")$
+                 join(aliases, on = "uid")$select("member_id", "uid", !!!key)$
+                 join(copy$select("member_id", "uid", !!!key), on = c("member_id", "uid", key), how = "anti",
+                      nulls_equal = TRUE))
+
+  checks <- rbind(
+    checks_of(path, c(
+      sprintf("`source` is null or one of %s, and `uid` is non-null exactly when `source` is",
+              and_list(sprintf("`%s`", member$methods), "or")),
+      "`confidence` is `exact` for the exact source, `high` or `low` for the beat, `high` otherwise, null without a source",
+      sprintf("every inferred member ID meets its source's rule (%s)",
+              and_list(sprintf("%s: %d, %d%%, %d%%", names(member$rules),
+                               vapply(member$rules, function(r) r[["n"]], 0L),
+                               vapply(member$rules, function(r) r[["share"]], 0L),
+                               vapply(member$rules, function(r) r[["margin"]], 0L)))),
+      sprintf("`confidence` is `low` only for the beat source on fewer than %d stop-days", member$low_days),
+      "every inferred member ID has a row as the first or second officer",
+      "every member ID of the raw stages of the sources with `members` is a row",
+      "every row is a member ID of the raw stages of the sources with `members`"
+    ), c(values$rows, values$rows, values$inferred, values$rows, values$inferred, count_rows(ids), values$rows),
+    c(values$source, values$confidence, values$rule, values$low, values$roles, unlisted, extra)),
+    checks_of(paste(and_list(vapply(keyed, function(s) spec$stage_path(s, "keyed"), "")), "and", path),
+              "every resolved keyed row of an exact member ID has the member ID's `uid`", exact_rows, exact_bad),
+    checks_of(paste(and_list(vapply(specs, last, "")), "and", path), c(
+      sprintf("no row keeps `uid_reason` `%s`", uid$anonymized_reason),
+      "every row with a crosswalk `uid_reason` has the crosswalk's `uid` and reason for its member ID"
+    ), c(total_rows, through$rows), c(through$pending, through$bad)),
+    checks_of(names_path, c(
+      sprintf("the rows' %s are those of %s", and_list(sprintf("`%s`", shared)), path),
+      sprintf("each named row is an alias of its `uid` in %s, and each alias of a crosswalk `uid` is a row",
+              officer_path)
+    ), c(copy_n$rows, copy_n$named), c(differ, strays))
+  )
+
+  # Facts.
+  label <- function(text) sprintf("`%s`: %s", basename(path), text)
+  by_source <- as.data.frame(crosswalk$with_columns(
+    pl$when(source$is_null())$then(pl$lit("unmatched"))$otherwise(source)$alias("source"),
+    (pl$col("stops_as_first_officer") + pl$col("stops_as_second_officer") + pl$col("stops_as_supervisor"))$
+      alias(".stops")
+  )$group_by("source", "confidence")$agg(pl$len()$alias("ids"), pl$col(".stops")$sum()$alias("stops"))$
+    sort("source", "confidence", nulls_last = TRUE)$collect())
+  kinds <- collect_list(crosswalk$filter(source$is_null())$select(
+    (pl$col("stops_as_first_officer") + pl$col("stops_as_second_officer"))$gt(0L)$sum()$alias("roles"),
+    ((pl$col("stops_as_first_officer") + pl$col("stops_as_second_officer"))$eq(0L) &
+       pl$col("stops_as_supervisor")$gt(0L))$sum()$alias("supervisor"),
+    (pl$col("stops_as_first_officer") + pl$col("stops_as_second_officer") + pl$col("stops_as_supervisor"))$
+      eq(0L)$sum()$alias("others"),
+    pl$col("beat_check")$eq("disagreed")$fill_null(FALSE)$sum()$alias("disagreed")
+  ))
+  shared_uids <- count_rows(crosswalk$filter(pl$col("uid")$is_not_null())$group_by("uid")$agg(pl$len()$alias("n"))$
+                              filter(pl$col("n")$gt(1L)))
+  checked <- as.data.frame(crosswalk$filter(pl$col("beat_check")$is_not_null())$group_by("source", "beat_check")$
+                             agg(pl$len()$alias("n"))$sort("source", "beat_check")$collect())
+
+  # Coverage of the first-officer rows: the share with a `uid`, and without
+  # the low tier.
+  after <- pl$lit(member$named_until)
+  first <- resolved$filter(pl$col("role")$eq("first"))$with_columns(
+    pl$col("dt")$dt$year()$alias(".year"),
+    pl$col("dt")$cast(pl$Date)$gt(after)$alias(".after"),
+    pl$col("uid")$is_not_null()$alias(".named"),
+    (pl$col("uid")$is_not_null() & pl$col("uid_reason")$ne_missing(uid$member_reasons[["beat_low"]]))$alias(".high")
+  )
+  share <- function(frame) frame$agg(pl$len()$alias("rows"), pl$col(".named")$sum()$alias("named"),
+                                     pl$col(".high")$sum()$alias("high"))
+  scopes <- c("all", sprintf("after %s", member$named_until), "year")
+  cover <- rbind(
+    cbind(scope = scopes[[1L]], as.data.frame(share(first$with_columns(pl$lit(NA_integer_)$cast(pl$Int32)$
+                                                                          alias(".year"))$group_by(".source", ".year"))$collect())),
+    cbind(scope = scopes[[2L]], as.data.frame(share(first$filter(pl$col(".after"))$
+                                                      with_columns(pl$lit(NA_integer_)$cast(pl$Int32)$alias(".year"))$
+                                                      group_by(".source", ".year"))$collect())),
+    cbind(scope = scopes[[3L]], as.data.frame(share(first$group_by(".source", ".year"))$collect()))
+  )
+  cover <- cover[order(cover$.source, match(cover$scope, scopes), cover$.year), ]
+  cover_label <- ifelse(cover$scope == "year", sprintf("%s %s", cover$.source, cover$.year),
+                        sprintf("%s, %s", cover$.source, cover$scope))
+
+  # The arrest check: the rows after `named_until` with a crosswalk `uid` and
+  # a cited arrest of the arrest table, whose officers include the `uid`, by
+  # source, and for a baseline, with the `uid` of another member ID: the
+  # member IDs with a `uid` in order, each with the `uid` of the one half the
+  # list further on.
+  arrest <- spec$arrest_source(sources)
+  arrests <- member$arrest_officers(file.path(root, last(arrest)))
+  cited <- pl$concat(!!!lapply(specs, function(s) {
+    reference <- s$members$arrest
+    where <- spec$reference_where(reference)
+    rows <- pl$scan_parquet(file.path(root, last(s)))
+    if (!is.null(where)) rows <- rows$filter(in_where(where))
+    rows$filter(in_set("role", member$evidence_roles) & in_set("uid_reason", reasons) &
+                  pl$col("dt")$cast(pl$Date)$gt(after))$
+      select(pl$col(s$members$column)$alias("member_id"), "uid", "uid_reason",
+             member$arrest_code(pl$col(spec$reference_column(reference)))$alias("cb"))
+  }), how = "vertical")$filter(pl$col("cb")$is_not_null() & pl$col("uid")$is_not_null())$
+    join(arrests$select("cb")$unique(), on = "cb", how = "semi")
+  order <- crosswalk$filter(pl$col("uid")$is_not_null())$select("member_id", "uid")$sort("member_id")$
+    with_row_index(".i")
+  size <- count_rows(order)
+  shift <- size %/% 2L
+  other <- order$select(((pl$col(".i") + shift) %% size)$cast(pl$UInt32)$alias(".i"),
+                        pl$col("uid")$alias(".other_uid"))
+  baseline <- order$join(other, on = ".i")$select("member_id", ".other_uid")
+  hits <- arrests$with_columns(pl$lit(TRUE)$alias(".hit"))
+  scored <- cited$join(baseline, on = "member_id", how = "left")$
+    join(hits, on = c("cb", "uid"), how = "left")$
+    join(hits$rename(uid = ".other_uid", .hit = ".other_hit"), on = c("cb", ".other_uid"), how = "left")
+  arrest_facts <- as.data.frame(scored$group_by("uid_reason")$agg(
+    pl$len()$alias("rows"), pl$col(".hit")$is_not_null()$sum()$alias("hits")
+  )$sort("uid_reason")$collect())
+  random <- collect_list(scored$select(pl$len()$alias("rows"), pl$col(".other_hit")$is_not_null()$sum()$alias("hits")))
+
+  # The rows dated before the first appointment of their officer.
+  hired <- pl$scan_parquet(file.path(root, officer_path))$filter(pl$col("uid")$is_not_null())$
+    group_by("uid")$agg(pl$col("appointed")$min()$alias(".hired"))
+  early <- as.data.frame(resolved$filter(in_set("uid_reason", reasons) & pl$col("uid")$is_not_null())$
+    join(hired, on = "uid", how = "left")$
+    group_by("uid_reason")$agg(
+      pl$len()$alias("rows"),
+      pl$col("dt")$cast(pl$Date)$lt(pl$col(".hired"))$fill_null(FALSE)$sum()$alias("early"),
+      pl$col("member_id")$filter(pl$col("dt")$cast(pl$Date)$lt(pl$col(".hired"))$fill_null(FALSE))$n_unique()$
+        alias("ids")
+    )$sort("uid_reason")$collect())
+
+  facts <- data.frame(
+    fact = c(
+      label("member IDs"),
+      label(sprintf("member IDs, %s%s", by_source$source,
+                    ifelse(is.na(by_source$confidence), "", sprintf(" (%s)", by_source$confidence)))),
+      label(sprintf("records of the member IDs, %s%s", by_source$source,
+                    ifelse(is.na(by_source$confidence), "", sprintf(" (%s)", by_source$confidence)))),
+      label("unmatched member IDs with a first- or second-officer row"),
+      label("unmatched member IDs only in the supervisor role"),
+      label("unmatched member IDs in no role (creators and modifiers alone)"),
+      label("unmatched member IDs whose earlier name the beat check removed"),
+      label("UIDs named by two or more member IDs"),
+      label(sprintf("beat check of the %s member IDs: %s", checked$source, checked$beat_check)),
+      label(sprintf("first-officer rows with a `uid`, %s", cover_label)),
+      label(sprintf("first-officer rows with a `uid` without the low tier, %s", cover_label)),
+      label(sprintf("arrest check after %s, `%s`: rows whose cited arrest names their `uid`",
+                    member$named_until, arrest_facts$uid_reason)),
+      label(sprintf("arrest check after %s, baseline (another member ID's `uid`)", member$named_until)),
+      label(sprintf("`%s` rows dated before their officer's first appointment (member IDs)", early$uid_reason))
+    ),
+    value = c(
+      number(values$rows), number(by_source$ids), number(by_source$stops),
+      number(c(kinds$roles, kinds$supervisor, kinds$others, kinds$disagreed, shared_uids)),
+      number(checked$n),
+      sprintf("%s of %s (%s)", number(cover$named), number(cover$rows), mapply(percent, cover$named, cover$rows)),
+      sprintf("%s of %s (%s)", number(cover$high), number(cover$rows), mapply(percent, cover$high, cover$rows)),
+      sprintf("%s of %s (%s)", number(arrest_facts$hits), number(arrest_facts$rows),
+              mapply(percent, arrest_facts$hits, arrest_facts$rows)),
+      sprintf("%s of %s (%s)", number(random$hits), number(random$rows), percent(random$hits, random$rows)),
+      sprintf("%s of %s (%s)", number(early$early), number(early$rows), number(early$ids))
+    )
+  )
+  list(checks = checks, facts = facts)
+}
+
 #' Run every check on the files of `spec$files(sources)` under `root`.
 #' `removed` has, for each source declared distinct, a vector of its
 #' importer's rows (`source`), the rows removed as exact repeats at the `raw`
@@ -1641,8 +1916,9 @@ check_birth_year <- function(s, root, officer_path) {
 #' by supporting sources, the counts of the `officer_table`, the `badge`
 #' facts, the facts of the sources that declare `releases`, `changes` and
 #' `intervals`, the `tallies` of the sources that declare `tally`, the
-#' `later_hires` facts of the sources that declare `appointed_by` and the
-#' `birth_year` facts of those that declare `yob_fallback`.
+#' `later_hires` facts of the sources that declare `appointed_by`, the
+#' `birth_year` facts of those that declare `yob_fallback` and the `members`
+#' facts of the officer crosswalk.
 #' @export
 check <- function(sources = spec$sources(), root = ".", removed = list(), tallies = list()) {
   sources <- spec$check_sources(sources)
@@ -1767,6 +2043,18 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
       badge_facts <- rbind(badge_facts, consumer$facts)
     }
   }
+  member_facts <- NULL
+  for (f in of_table("stop_member")) {
+    named <- of_table("stop_member_names")[[1L]]
+    for (g in list(f, named)) {
+      generic <- check_table(g, ctx)
+      checks[[length(checks) + 1L]] <- generic$checks
+      facts[[length(facts) + 1L]] <- generic$facts
+    }
+    crosswalk <- check_members(f, named, ctx, sources, officer$path)
+    checks[[length(checks) + 1L]] <- crosswalk$checks
+    member_facts <- crosswalk$facts
+  }
   table <- check_officer_table(of_table("officer_table")[[1L]], ctx, officer$path, files, sources)
   checks[[length(checks) + 1L]] <- table$checks
   facts[[length(facts) + 1L]] <- table$facts
@@ -1778,7 +2066,7 @@ check <- function(sources = spec$sources(), root = ".", removed = list(), tallie
   list(checks = do.call(rbind, checks), facts = do.call(rbind, facts),
        officers = supported$facts, officer_table = table$officer_table, badge = badge_facts,
        releases = release_facts, changes = change_facts, intervals = interval_facts, tallies = tally_facts,
-       later_hires = hire_facts, birth_year = birth_year_facts)
+       later_hires = hire_facts, birth_year = birth_year_facts, members = member_facts)
 }
 
 # ---------------------------------------------------------------------------
@@ -1910,6 +2198,28 @@ report <- function(result) {
       "| fact | value |",
       "|---|---:|",
       sprintf("| %s | %s |", result$birth_year$fact, result$birth_year$value)
+    ),
+    if (!is.null(result$members)) c(
+      "",
+      "## Officer crosswalk",
+      "",
+      "The officer crosswalk (`proc/member.R`) names the officer of each anonymized member ID of the",
+      "sources that declare `members` in `proc/spec.R`: by the exact join of the stop cards that",
+      "both releases hold, then by the cited arrests, the submitting unit and the submitting beat,",
+      "each by its least evidence, share and margin. The beat names a member ID at low confidence on",
+      "fewer than four stop-days when none of its cited arrests names that officer. A source's rows",
+      "take the crosswalk's `uid` with a `uid_reason` of `member_exact`, `member_arrest`, `member_unit`,",
+      "`member_beat`, `member_beat_low` or `member_unmatched`. Records count the distinct records of a",
+      "member ID's rows in each role. Coverage counts the first-officer rows of each source. The arrest",
+      "check counts the first- and second-officer rows after the last date of the named cards that",
+      "cite an arrest of the arrest table with a resolved officer, and those among them whose arrest",
+      "names the row's `uid`; the baseline gives each row the `uid` of the member ID half the list",
+      "further on. The appointment check counts the rows dated before the earliest appointment date of",
+      "the aliases of their `uid`, and the member IDs of those rows.",
+      "",
+      "| fact | value |",
+      "|---|---:|",
+      sprintf("| %s | %s |", result$members$fact, result$members$value)
     ),
     if (!is.null(result$releases)) c(
       "",

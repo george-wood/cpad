@@ -157,7 +157,11 @@ test_that("the defaults are filled once and the selectors read them", {
                      "stop"))
   expect_identical(spec$complete_sources(), "complaint_accused")
   expect_identical(named(spec$event_sources()),
-                   c("arrest", "complaint_accused", "contact", "force", "force_public", "stop"))
+                   c("arrest", "complaint_accused", "contact", "force", "force_public", "stop", "stop_report"))
+  expect_identical(named(spec$member_sources()), c("stop", "stop_report"))
+  expect_identical(spec$arrest_source()$name, "arrest")
+  expect_identical(spec$member_path(), "db/stop_member.parquet")
+  expect_identical(spec$member_names_path(), "private/stop_member.parquet")
   expect_identical(spec$shift_source()$name, "assignment")
   expect_identical(spec$force_source()$name, "force")
   expect_identical(spec$accused_source()$name, "complaint_accused")

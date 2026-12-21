@@ -19,6 +19,33 @@ later_hires_reason <- "later_hires_ruled_out"
 #' @export
 birth_year_reason <- "birth_year_mismatch"
 
+#' The `uid_reason` at the keyed stage of a row that names its officer by an
+#' anonymized member ID alone, without a name, which the event stage resolves
+#' through the officer crosswalk (see `join()` and `join_member()`).
+#' @export
+anonymized_reason <- "anonymized_member"
+
+#' The `uid_reason` of a row resolved through the officer crosswalk
+#' (`proc/member.R`), by the crosswalk's `source` and `confidence`: named by
+#' the exact join, the arrests, the unit or the beat, by the beat at low
+#' confidence, or unresolved (see `join_member()`).
+#' @export
+member_reasons <- c(exact = "member_exact", arrest = "member_arrest", unit = "member_unit",
+                    beat = "member_beat", beat_low = "member_beat_low", unmatched = "member_unmatched")
+
+#' The `uid_reason` of `member_reasons` of each row of the officer crosswalk,
+#' by its `source` and `confidence`, as an expression: `member_unmatched`
+#' without a source.
+#' @export
+member_reason <- function() {
+  source <- pl$col("source")
+  reason <- pl$when(source$eq("beat") & pl$col("confidence")$eq("low"))$then(pl$lit(member_reasons[["beat_low"]]))
+  for (name in c("exact", "arrest", "unit", "beat")) {
+    reason <- reason$when(source$eq(name))$then(pl$lit(member_reasons[[name]]))
+  }
+  reason$otherwise(pl$lit(member_reasons[["unmatched"]]))
+}
+
 # Keep original source fields while normalizing the match columns.
 with_key <- function(frame, columns) {
   officer$normalize(frame, columns, output = comparison_key(columns))
@@ -329,16 +356,20 @@ officer_appointed <- function(frame, officer_path) {
 #' key's aliases have one `uid` and none is disputed, the row resolves to it,
 #' with `uid_reason` `birth_year_reason`: the lookup has the officer's name
 #' and appointment date, but not with the row's birth year.
+#'
+#' With `member`, a column of anonymized member IDs, a row without a first or
+#' last name and with a member ID is unmatched, with `uid_reason`
+#' `anonymized_reason`, for `join_member()` to resolve.
 #' @export
 join <- function(db, on, validate = TRUE,
                  officer_path = spec$officer_path(),
                  badge_path = NULL, badge_dates = NULL, partition = NULL, where = NULL,
-                 appointed_by = NULL, yob_fallback = FALSE) {
+                 appointed_by = NULL, yob_fallback = FALSE, member = NULL) {
   if (missing(on)) on <- officer$key()
   if (!is.null(partition)) {
     parts <- lapply(partitions(db, on, partition), function(p) {
       join(db, p$on, validate, officer_path, badge_path, badge_dates, where = p$where,
-           appointed_by = appointed_by, yob_fallback = yob_fallback)
+           appointed_by = appointed_by, yob_fallback = yob_fallback, member = member)
     })
     return(pl$concat(!!!unname(parts), how = "vertical"))
   }
@@ -353,9 +384,56 @@ join <- function(db, on, validate = TRUE,
   if (".uid_ruled" %in% names(result$collect_schema())) result <- apply_ruled(result)
   if (yob_fallback) result <- without_birth_year(result, on, officer_path)
   if (!is.null(badge_path)) result <- result$drop(".uid_candidates", ".badge_settled")
+  if (!is.null(member)) result <- anonymized(result, member)
   finalize(result, original, validate,
     c(keys, setdiff(unique(c(on, officer$key())), "appointed"))
   )
+}
+
+# The rows of `result`, a join before its key columns are dropped, with the
+# rows that name no officer but by a member ID in the column `member`
+# unmatched, with `uid_reason` `anonymized_reason`.
+anonymized <- function(result, member) {
+  named <- intersect(c("first_name", "last_name"), names(result$collect_schema()))
+  anonymous <- pl$col(member)$is_not_null() &
+    pl$all_horizontal(!!!lapply(named, function(name) pl$col(name)$is_null()))
+  result$with_columns(
+    pl$when(anonymous)$then(pl$lit(NA_character_))$otherwise(pl$col("uid"))$alias("uid"),
+    pl$when(anonymous)$then(pl$lit("unmatched"))$otherwise(pl$col("uid_status"))$alias("uid_status"),
+    pl$when(anonymous)$then(pl$lit(anonymized_reason))$otherwise(pl$col("uid_reason"))$alias("uid_reason")
+  )
+}
+
+#' The rows of `db`, a path or a lazy frame, resolved through the officer
+#' crosswalk at `member_path` (`proc/member.R`) by their member ID in the
+#' column `column`. Rows without UID columns all resolve so; rows with them,
+#' only those with `uid_reason` `anonymized_reason` (see `join()`), and the
+#' others keep theirs. A resolved row takes the crosswalk's `uid` for its
+#' member ID, `uid_status` resolved where it has one and unmatched otherwise,
+#' and the `uid_reason` of `member_reasons` for the crosswalk's `source` and
+#' `confidence`: `member_unmatched` for a member ID without a `uid` or not in
+#' the crosswalk, or a row without one.
+#' @export
+join_member <- function(db, member_path, column = "member_id") {
+  frame <- if (is.character(db)) pl$scan_parquet(db) else db
+  if (!"uid_reason" %in% names(frame$collect_schema())) {
+    frame <- frame$with_columns(pl$lit(NA_character_)$alias("uid"), pl$lit("unmatched")$alias("uid_status"),
+                                pl$lit(anonymized_reason)$alias("uid_reason"))
+  }
+  crosswalk <- pl$scan_parquet(member_path)$select(
+    pl$col("member_id")$alias(column), pl$col("uid")$alias(".member_uid"), member_reason()$alias(".member_reason")
+  )
+  pending <- pl$col("uid_reason")$eq(anonymized_reason)$fill_null(FALSE)
+  found <- pl$col(".member_uid")$is_not_null()
+  frame$join(crosswalk, on = column, how = "left", validate = "m:1")$
+    with_columns(
+      pl$when(pending)$then(pl$col(".member_uid"))$otherwise(pl$col("uid"))$alias("uid"),
+      pl$when(pending & found)$then(pl$lit("resolved"))$when(pending)$then(pl$lit("unmatched"))$
+        otherwise(pl$col("uid_status"))$alias("uid_status"),
+      pl$when(pending)$then(pl$col(".member_reason")$fill_null(pl$lit(member_reasons[["unmatched"]])))$
+        otherwise(pl$col("uid_reason"))$alias("uid_reason")
+    )$
+    drop(".member_uid", ".member_reason")
 }
 
 #' The outcome of the star + date rule on every row of `db` with a star and a

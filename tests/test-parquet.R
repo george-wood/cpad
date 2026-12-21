@@ -66,19 +66,20 @@ test_that("every output file declares a sort key", {
   for (f in files) {
     expect_true(is.character(f$order) && length(f$order) > 0L && !anyDuplicated(f$order))
     # The file at db/<name>.parquet always uses the final key.
-    if (!f$stage %in% c("badge", "tie", "officer_table", "officer") &&
+    if (!f$stage %in% c("badge", "tie", "member", "member_names", "officer_table", "officer") &&
           identical(f$path, spec$final_path(f$table))) {
       expect_identical(f$order, spec$get(f$table)$order)
     }
   }
   # Each stage of each source, then the badge history, the tied candidates,
-  # the officer table and the officer lookup, each at its own path.
+  # the officer crosswalk and its private copy, the officer table and the
+  # officer lookup, each at its own path.
   staged <- unlist(lapply(spec$sources(), function(s) {
     vapply(spec$stages(s), function(stage) spec$stage_path(s, stage), "")
   }), use.names = FALSE)
   paths <- vapply(files, function(f) f$path, "")
-  expect_identical(paths, c(staged, spec$badge_path(), spec$tie_path(), spec$officer_table_path(),
-                            spec$officer_path()))
+  expect_identical(paths, c(staged, spec$badge_path(), spec$tie_path(), spec$member_path(),
+                            spec$member_names_path(), spec$officer_table_path(), spec$officer_path()))
   expect_identical(anyDuplicated(paths), 0L)
   assignment <- spec$get("assignment")
   expect_identical(spec$sort_key(assignment, "raw"),

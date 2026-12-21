@@ -17,6 +17,12 @@
 #'                                time (`aid$ties()`)
 #'   db/officer.parquet           officer table: one row per issued UID,
 #'                                without names (`proc/officer_table.R`)
+#'   db/stop_member.parquet       officer crosswalk: one row per anonymized
+#'                                member ID of the public stop files and the
+#'                                Stops Report, with the UID it names and how
+#'                                (`proc/member.R`), without names
+#'   private/stop_member.parquet  the crosswalk with the names of each UID's
+#'                                aliases, not in manifest.tsv
 #'   private/officer.parquet      officer lookup: one row per officer alias,
 #'                                with names, its UID, and the sources of
 #'                                each alias and officer
@@ -59,8 +65,8 @@
 #'                                 (1 stage)   -> db/<name>.parquet
 #'   award, education, force_status, military, rank, unit, warrant
 #'                                 (2 stages)  -> db/<name>.parquet
-#'   arrest, complaint_accused, contact, force, force_public, stop
-#'                                 (3 stages)  -> db/<name>.parquet
+#'   arrest, complaint_accused, contact, force, force_public, stop,
+#'   stop_report                   (3 stages)  -> db/<name>.parquet
 #'   assignment                    (3 stages, the last one row per AID)
 #'                                             -> db/<name>.parquet
 #' The exceptions are star, the badge roster source, and roster, the source
@@ -75,6 +81,18 @@
 #' without the birth year.
 #' Roster's raw stage, with names, stays under db/stages/, and the officer
 #' table at db/officer.parquet takes the place of its final table.
+#'
+#' The sources declared with `members` name officers by anonymized member IDs:
+#' stop's public rows and stop_report. The officer crosswalk at
+#' db/stop_member.parquet reads their raw stages, stop's keyed stage (the
+#' exact source), the arrest event table and the shift-level assignment table.
+#' Stop's keyed stage leaves its public rows unmatched (`uid_reason`
+#' `anonymized_member`) and its event stage resolves them through the
+#' crosswalk; stop_report (key "member") resolves its rows through it at its
+#' keyed stage. The badge history and the officer lookup read stop's raw and
+#' keyed stages, before the crosswalk, so the crosswalk adds nothing to them,
+#' and the arrest UID join reads the badge history, so the crosswalk comes
+#' after it without a cycle.
 #'
 #' Source stages are generated from `spec$sources()` with one template, and
 #' each source's importer is the module import/<name>.R. Input file targets
@@ -107,6 +125,7 @@ box::use(
   proc/identity,
   proc/integrity,
   proc/manifest,
+  proc/member,
   proc/parquet,
   proc/releases,
   proc/repeats,
@@ -158,6 +177,13 @@ sink_officer <- function(paths, complete, clear, supplemental, uid_key, registry
   out_path
 }
 
+# Sink a lazy frame with names to parquet, readable by its owner alone.
+sink_private <- function(lf, out_path, key) {
+  sink_lf(lf, out_path, key)
+  Sys.chmod(out_path, "0600")
+  out_path
+}
+
 # ---------------------------------------------------------------------------
 # Pipeline — generated from spec$sources().
 #
@@ -170,8 +196,10 @@ sink_officer <- function(paths, complete, clear, supplemental, uid_key, registry
 #   removed_<name>          iff spec$distinct
 #   tally_<name>            iff spec$tally
 # once, from the badge roster source, badge_parquet (the badge history),
-# once, from the event sources, tie_parquet (the tied candidates), and once,
-# from the officer lookup and the source of the demographics,
+# once, from the event sources, tie_parquet (the tied candidates), once,
+# from the sources declared with `members`, member_parquet (the officer
+# crosswalk) and member_names_parquet (its private copy with names), and
+# once, from the officer lookup and the source of the demographics,
 # officer_table_parquet (the officer table).
 #
 # Target names are bare symbols; tar_target_raw + substitute preserves the
@@ -276,8 +304,15 @@ appointed_by <- function(s) {
 # also takes the star + date fallback from the badge history, and a source
 # with a `partition` joins each row on the key of its value. A source with
 # `appointed_by` rules out later hires, and one with `yob_fallback` joins the
-# rows that its key finds no alias for again without the birth year.
+# rows that its key finds no alias for again without the birth year. A
+# regular source with `members` leaves its rows named by a member ID alone
+# unmatched, for its event stage to resolve through the officer crosswalk,
+# and a source with key "member" resolves every row through it.
 uid_join <- function(s) {
+  if (identical(s$key, "member")) {
+    return(substitute(uid$join_member(IN, member_parquet, COLUMN),
+                      list(IN = target_sym("raw", s), COLUMN = s$members$column)))
+  }
   if (identical(s$key, "regular")) {
     consumer <- !is.null(s$badge_consumer)
     join <- substitute(
@@ -286,6 +321,7 @@ uid_join <- function(s) {
            DATES = s$badge_consumer$dates)
     )
     if (!is.null(s$partition)) join$partition <- s$partition
+    if (!is.null(s$members)) join$member <- s$members$column
   } else {
     join <- substitute(uid$join_asof(IN, by = BY, officer_path = officer_parquet),
                        list(IN = target_sym("raw", s), BY = s$by))
@@ -317,7 +353,9 @@ shift_sym <- target_sym("shift", spec$shift_source(specs))
 #          then gets the end of each change's window (`proc/changes.R`), and a
 #          source with a shift stage its AIDs, one row per released record.
 #   shift  the keyed stage collapsed to one row per AID.
-#   event  the keyed stage with each event linked to the shifts.
+#   event  the keyed stage with each event linked to the shifts. A regular
+#          source with `members` first resolves its rows named by a member
+#          ID alone through the officer crosswalk.
 stage_rows <- function(s, stage) {
   switch(
     stage,
@@ -341,8 +379,14 @@ stage_rows <- function(s, stage) {
       if (s$shift) substitute(aid$assign(ROWS), list(ROWS = rows)) else rows
     },
     shift = substitute(aid$collapse(IN), list(IN = target_sym("keyed", s))),
-    event = substitute(aid$join_asof(IN, assignment_path = SHIFT),
-                       list(IN = target_sym("keyed", s), SHIFT = shift_sym))
+    event = {
+      keyed <- target_sym("keyed", s)
+      if (identical(s$key, "regular") && !is.null(s$members)) {
+        keyed <- substitute(uid$join_member(IN, member_parquet, COLUMN),
+                            list(IN = keyed, COLUMN = s$members$column))
+      }
+      substitute(aid$join_asof(IN, assignment_path = SHIFT), list(IN = keyed, SHIFT = shift_sym))
+    }
   )
 }
 
@@ -463,6 +507,37 @@ tie_targets <- if (length(event_specs)) list(tar_target_raw(
   )
 ))
 
+# The officer crosswalk of the sources declared with `members`
+# (`proc/member.R`), from their raw stages, the keyed stages of those with a
+# regular UID join, the arrest event table and the shift-level assignment
+# table, and its private copy with the names of each UID's aliases in the
+# officer lookup, readable by its owner alone and left out of manifest.tsv.
+member_specs <- spec$member_sources(specs)
+member_targets <- if (length(member_specs)) {
+  sources_call <- call_of("list", stats::setNames(lapply(member_specs, function(s) {
+    substitute(list(name = NAME, id = ID, members = MEMBERS, raw = RAW, keyed = KEYED),
+               list(NAME = s$name, ID = s$id, MEMBERS = s$members, RAW = target_sym("raw", s),
+                    KEYED = if (identical(s$key, "regular")) target_sym("keyed", s)))
+  }), vapply(member_specs, function(s) s$name, character(1))))
+  list(
+    tar_target_raw(
+      "member_parquet",
+      substitute(
+        sink_lf(member$build(SOURCES, ARREST, SHIFT), OUT, KEY),
+        list(SOURCES = sources_call, ARREST = target_sym("event", spec$arrest_source(specs)), SHIFT = shift_sym,
+             OUT = spec$member_path(), KEY = spec$member_order())
+      )
+    ),
+    tar_target_raw(
+      "member_names_parquet",
+      substitute(
+        sink_private(member$names_of(member_parquet, officer_parquet), OUT, KEY),
+        list(OUT = spec$member_names_path(), KEY = spec$member_names_order())
+      )
+    )
+  )
+}
+
 # Pipeline-health report. `diagnostics$build()` reads the files that
 # proc/spec.R lays out: the event tables, the shift-level assignment table
 # (for the coverage bounds) and the tied candidates; for the copied force
@@ -506,11 +581,15 @@ diagnostics_target <- tar_target_raw(
 # reads the files of `spec$files()`; the block lists their targets, so the
 # checks rerun when one of them changes.
 file_target <- function(f) {
-  if (f$stage %in% c("badge", "tie", "officer_table", "officer")) as.symbol(paste0(f$stage, "_parquet"))
-  else as.symbol(paste0(f$stage, "_", f$table))
+  if (f$stage %in% c("badge", "tie", "member", "member_names", "officer_table", "officer")) {
+    as.symbol(paste0(f$stage, "_parquet"))
+  } else {
+    as.symbol(paste0(f$stage, "_", f$table))
+  }
 }
 output_files <- spec$files(specs)
-outputs <- call_of("c", lapply(Filter(function(f) f$stage != "officer", output_files), file_target))
+outputs <- call_of("c", lapply(Filter(function(f) !f$stage %in% c("officer", "member_names"), output_files),
+                               file_target))
 removed <- call_of("list", targets_of(distinct_specs, "removed"))
 tallies <- call_of("list", targets_of(tally_specs, "tally"))
 validation_target <- tar_target_raw(
@@ -556,6 +635,7 @@ c(
   repeats_targets,
   tally_targets,
   tie_targets,
+  member_targets,
   list(diagnostics_target, validation_target),
   manifest_targets
 )

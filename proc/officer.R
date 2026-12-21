@@ -80,9 +80,10 @@ empty_key <- function() {
 
 # The distinct normalized aliases of each source, with the source name in
 # `source`. Source names are the names of `paths`, or else the file names
-# without their extension. A source named in `complete` gives only its
-# aliases with a complete name and appointment date. Stops when a source
-# lacks a key column.
+# without their extension. A row whose key columns are all null, such as an
+# officer named by an anonymized member ID alone, gives no alias. A source
+# named in `complete` gives only its aliases with a complete name and
+# appointment date. Stops when a source lacks a key column.
 collect_key <- function(paths, complete = character()) {
   if (is.null(names(paths))) names(paths) <- sub("[.][^.]*$", "", basename(paths))
   keys <- Map(function(path, name) {
@@ -93,7 +94,8 @@ collect_key <- function(paths, complete = character()) {
                          "source with every key column can be declared `lookup` in proc/spec.R."),
                    name, paste(sprintf("`%s`", absent), collapse = ", ")), call. = FALSE)
     }
-    rows <- as.data.frame(normalize(frame$select(key())$unique())$unique()$collect())
+    named <- !pl$all_horizontal(!!!lapply(key(), function(name) pl$col(name)$is_null()))
+    rows <- as.data.frame(normalize(frame$select(key())$filter(named)$unique())$unique()$collect())
     if (name %in% complete) rows <- rows[stats::complete.cases(rows[name_date]), , drop = FALSE]
     rows$source <- rep(name, nrow(rows))
     rows

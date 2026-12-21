@@ -10,7 +10,8 @@
 #' windows of a source of changes, the released windows of a source of
 #' intervals, the sources that feed the badge history or take the star + date
 #' fallback, the source of the officers' demographics, the table of tied shift
-#' candidates and the officer table.
+#' candidates, the officer crosswalk of anonymized member IDs and the officer
+#' table.
 #'
 #' Consumed by `_targets.R` to build the DAG programmatically — change
 #' the table here and both the target graph and the path layout pick it
@@ -27,7 +28,9 @@ box::use(
 #' asof UID join. `check_sources()` rejects any other field name and fills
 #' the defaults of the optional fields.
 #'   name     character. Source name (also the final parquet stem).
-#'   key      "none" | "regular" | "asof". Whether/how the UID stage joins.
+#'   key      "none" | "regular" | "asof" | "member". Whether/how the UID
+#'            stage joins. "member" resolves every row by its anonymized
+#'            member ID through the officer crosswalk (`members`).
 #'   on       character vector, optional (default `officer$key()`). Join key
 #'            for regular UID joins. With `partition`, a list of such keys
 #'            named by the values of the partition column.
@@ -193,9 +196,27 @@ box::use(
 #'            be a list of the `column` and `where`, a list of values named by
 #'            column: the check then covers only the rows whose value in each
 #'            such column is one of its values.
+#'   members  list, optional, only with an event stage and a regular or
+#'            "member" UID join. The source names officers by an anonymized
+#'            member ID in the column `column`, one row per record and role
+#'            (`role`: first, second or supervisor), which the officer
+#'            crosswalk at `member_path()` resolves (`proc/member.R`). With a
+#'            regular UID join, the rows without an officer name and with a
+#'            member ID have `uid_reason` `uid$anonymized_reason` at the keyed
+#'            stage, and the event stage resolves them through the crosswalk;
+#'            the rows that the name key resolves and that carry a member ID
+#'            are the crosswalk's exact evidence. With key "member", the keyed
+#'            stage resolves every row through the crosswalk. The crosswalk
+#'            takes the first and second officers' rows as evidence: `beat`
+#'            and `unit` name the columns of the submitting beat and unit, and
+#'            `arrest` the column of the cited arrest's CB number, or a list of
+#'            the `column` and `where`, as in `references`. `others` names the
+#'            other columns of member IDs, such as the creator's, which the
+#'            crosswalk lists without resolving. At most one source declares
+#'            a regular UID join with `members`.
 #' `proc/parquet.R` completes each key into a total order. `proc/integrity.R`
 #' checks `id`, `unique`, `distinct`, `vary`, `keyed_vary`, `releases`,
-#' `changes`, `intervals` and `references` in the built files.
+#' `changes`, `intervals`, `references` and `members` in the built files.
 #' @export
 sources <- function() {
   k <- officer$key()
@@ -456,10 +477,32 @@ sources <- function() {
          stages = list(raw = c(officer_name, "star", "dt_start")),
          badge_evidence = list(kind = "roster",
                                precedence = c("p596580_star", "p540798", "p596580_title"))),
+    # The investigatory stop reports of two releases. p646845 names the
+    # officers of the cards to 2021-03-26. The public files name them by an
+    # anonymized member ID alone, and supply every card that p646845 does
+    # not hold, which their importer counts with the cards it leaves out
+    # (`tally`). The public rows have no officer name, so they add no alias,
+    # no badge evidence and no officer to the lookup: the officer crosswalk
+    # resolves them at the event stage (`members`). The p646845 rows carry
+    # the member ID that the public files give their card and role, and those
+    # with a `uid` are the crosswalk's exact evidence.
     list(name = "stop", key = "regular", on = k, event = TRUE, distinct = TRUE, vary = "star",
-         lookup = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
+         lookup = TRUE, tally = TRUE, order = c("dt", "stop_id", "role"), id = "stop_id",
          unique = c("stop_id", "role"),
-         badge_evidence = list(kind = "observed", date = "dt")),
+         badge_evidence = list(kind = "observed", date = "dt"),
+         members = list(column = "member_id", beat = "submitting_beat", unit = "submitting_unit",
+                        arrest = list(column = "enforcement_id", where = list(enforcement_type = "ARR")),
+                        others = c("created_by_id", "modified_by_id"))),
+    # The public Stops Report of 2026-02-03 to 2026-09-30: one row per report,
+    # person and officer role, the officers by member ID alone, resolved
+    # through the officer crosswalk at the keyed stage. A dispersal report
+    # names no person and has one person row without an individual report
+    # number. The importer counts them and the masked values (`tally`).
+    list(name = "stop_report", key = "member", event = TRUE, distinct = TRUE, tally = TRUE,
+         order = c("dt", "stop_report_id", "individual_report_number", "role"), id = "stop_report_id",
+         unique = c("stop_report_id", "individual_report_number", "role"),
+         members = list(column = "member_id", beat = "submitting_beat", arrest = "disposition_cb",
+                        others = "created_by_id")),
     # The unit history of two releases, by `release`. p052262 has one row per
     # released assignment window of an officer, from its start to its end as
     # released, drawn on 2016-10-12. Its officers join on the full key. p584936
@@ -502,7 +545,7 @@ sources <- function() {
 fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct", "vary",
             "keyed_vary", "order", "stages", "id", "unique", "personnel", "lookup", "badge_evidence",
             "badge_consumer", "demographics", "fill_demographics", "appointed_by", "yob_fallback", "releases",
-            "changes", "intervals", "tally", "references")
+            "changes", "intervals", "tally", "references", "members")
 
 #' Check the fields of `sources` and return `sources` with the defaults of
 #' their optional fields filled in. Stops, naming the field, when a source
@@ -528,7 +571,10 @@ fields <- c("name", "key", "on", "partition", "by", "event", "shift", "distinct"
 #' or one that names a source by columns that are not its unique key or
 #' identifier, and when a source declares `yob_fallback` without a regular UID
 #' join on a key with the first name, last name, appointment date and birth
-#' year, or with `partition`.
+#' year, or with `partition`. Stops when a source declares a malformed
+#' `members` or one without an event stage and a regular or "member" UID join,
+#' key "member" without `members`, or when two sources declare `members` with
+#' a regular UID join.
 #' @export
 check_sources <- function(sources) {
   fail <- function(name, ...) {
@@ -561,6 +607,7 @@ check_sources <- function(sources) {
   badged <- FALSE
   described <- character()
   filled <- character()
+  crosswalked <- character()
   for (i in seq_along(sources)) {
     s <- sources[[i]]
     if (!text(s$name) || length(s$name) != 1L) {
@@ -570,8 +617,8 @@ check_sources <- function(sources) {
     if (length(unknown)) {
       fail(s$name, "declares `", unknown[[1L]], "`, which is not a field of a source.")
     }
-    if (!identical(length(s$key), 1L) || !s$key %in% c("none", "regular", "asof")) {
-      fail(s$name, "needs `key`, one of \"none\", \"regular\" or \"asof\".")
+    if (!identical(length(s$key), 1L) || !s$key %in% c("none", "regular", "asof", "member")) {
+      fail(s$name, "needs `key`, one of \"none\", \"regular\", \"asof\" or \"member\".")
     }
     if (is.null(s$event)) fail(s$name, "lacks the required field `event`.")
     if (is.null(s$order)) fail(s$name, "lacks the required field `order`.")
@@ -722,6 +769,24 @@ check_sources <- function(sources) {
       fail(s$name, "declares `yob_fallback` without a regular UID join, without `partition`, on a key with the ",
            "first name, last name, appointment date and birth year.")
     }
+    members <- s$members
+    if (!is.null(members)) {
+      one <- function(x) is.null(x) || (text(x) && length(x) == 1L)
+      if (!is.list(members) || !all(names(members) %in% c("column", "beat", "unit", "arrest", "others")) ||
+            anyDuplicated(names(members)) || is.null(members$column) || !one(members$column) ||
+            !one(members$beat) || !one(members$unit) ||
+            !(is.null(members$arrest) || reference_ok(members$arrest)) ||
+            !(is.null(members$others) || text(members$others))) {
+        fail(s$name, "declares `members`, which must be a list of one `column` and optionally one `beat` and one ",
+             "`unit` column, an `arrest` column or a list of its `column` and `where`, and `others` columns.")
+      }
+      if (!isTRUE(s$event) || !s$key %in% c("regular", "member")) {
+        fail(s$name, "declares `members` without an event stage and a regular or \"member\" UID join.")
+      }
+      if (identical(s$key, "regular")) crosswalked <- c(crosswalked, s$name)
+    } else if (identical(s$key, "member")) {
+      fail(s$name, "has key \"member\" without `members`.")
+    }
     for (field in names(defaults)) {
       if (is.null(s[[field]])) s[[field]] <- defaults[[field]]
     }
@@ -735,6 +800,10 @@ check_sources <- function(sources) {
   if (length(described) > 1L) {
     stop(sprintf("proc/spec.R: at most one source declares `demographics`, not %d.", length(described)),
          call. = FALSE)
+  }
+  if (length(crosswalked) > 1L) {
+    stop(sprintf("proc/spec.R: at most one source declares `members` with a regular UID join, not %d.",
+                 length(crosswalked)), call. = FALSE)
   }
   if (length(filled) > 1L || length(filled) && !length(described)) {
     stop(sprintf("proc/spec.R: at most one source declares `fill_demographics`, and only besides a source of the %s",
@@ -812,6 +881,18 @@ shift_source <- function(specs = sources()) {
 #' @export
 force_source <- function(specs = sources()) {
   Find(function(s) identical(s$name, "force"), event_sources(specs))
+}
+
+#' The sources that name officers by anonymized member IDs (`members`), whose
+#' rows the officer crosswalk takes as evidence and resolves.
+#' @export
+member_sources <- function(specs = sources()) Filter(function(s) !is.null(s$members), specs)
+
+#' The source of the arrests, whose event stage gives the arrest evidence of
+#' the officer crosswalk (`proc/member.R`), or NULL without one.
+#' @export
+arrest_source <- function(specs = sources()) {
+  Find(function(s) identical(s$name, "arrest"), event_sources(specs))
 }
 
 #' The source of the accused officers of complaints, whose rows
@@ -907,6 +988,34 @@ tie_order <- function() c("uid", "dt", "aid")
 #' @export
 tie_unique <- function() c("uid", "dt", "aid")
 
+#' Path of the officer crosswalk: one row per anonymized member ID of the
+#' sources that declare `members`, with the `uid` that `proc/member.R` gives
+#' it, without names.
+#' @export
+member_path <- function() "db/stop_member.parquet"
+
+#' Leading sort key of the officer crosswalk.
+#' @export
+member_order <- function() "member_id"
+
+#' Unique key of the officer crosswalk.
+#' @export
+member_unique <- function() "member_id"
+
+#' Path of the officer crosswalk with names: one row per member ID and alias
+#' of its `uid` in the officer lookup, or one row without names for a member
+#' ID without a `uid`. It is private.
+#' @export
+member_names_path <- function() "private/stop_member.parquet"
+
+#' Leading sort key of `private/stop_member.parquet`.
+#' @export
+member_names_order <- function() c("member_id", officer$key())
+
+#' Unique key of `private/stop_member.parquet`, with nulls comparing equal.
+#' @export
+member_names_unique <- function() c("member_id", officer$key())
+
 #' Path of the officer table, one row per issued officer `uid`, without
 #' names, which `proc/officer_table.R` builds from the officer lookup and the
 #' source of the demographics. Every `uid` under db/ is in it.
@@ -997,20 +1106,25 @@ unique_key <- function(s, stage) {
 
 #' One entry per output file: each of the `stages()` of each source, in the
 #' order of `specs`, then the badge history when a source is the badge roster,
-#' the tied candidates when a source is an event source, the officer table
-#' and the officer lookup. Each entry has
+#' the tied candidates when a source is an event source, the officer crosswalk
+#' and its private copy with names when a source declares `members`, the
+#' officer table and the officer lookup. Each entry has
 #'   path     the file, relative to the project root.
-#'   table    the source's name, or "badge", "tie", "officer_table" (the
-#'            officer table, db/officer.parquet) or "officer" (the officer
-#'            lookup, private/officer.parquet).
-#'   stage    the source's stage, or "badge", "tie", "officer_table" or
-#'            "officer".
-#'   id       the source's `id`, or NULL. A shift stage has none.
+#'   table    the source's name, or "badge", "tie", "stop_member" (the
+#'            officer crosswalk, db/stop_member.parquet), "stop_member_names"
+#'            (private/stop_member.parquet), "officer_table" (the officer
+#'            table, db/officer.parquet) or "officer" (the officer lookup,
+#'            private/officer.parquet).
+#'   stage    the source's stage, or "badge", "tie", "member",
+#'            "member_names", "officer_table" or "officer".
+#'   id       the source's `id`, "member_id" for the officer crosswalk, or
+#'            NULL. A shift stage has none.
 #'   unique   the unique key (`unique_key()`), or NULL.
 #'   resolved whether the unique key holds only among the rows with a
 #'            non-null `uid`: a source's key with `uid` (`resolved_key()`).
 #'            The keys of the badge history, the tied candidates, the
-#'            officer table and the officer lookup hold on every row.
+#'            officer crosswalk, the officer table and the officer lookup
+#'            hold on every row.
 #'   order    the leading sort key (`sort_key()`).
 #' `proc/integrity.R` checks these files, `_targets.R` lists their targets,
 #' and `tests/verify-builds.py` compares them.
@@ -1034,6 +1148,11 @@ files <- function(specs = sources()) {
     },
     if (length(event_sources(specs))) {
       list(entry(tie_path(), "tie", "tie", NULL, tie_unique(), tie_order()))
+    },
+    if (length(member_sources(specs))) {
+      list(entry(member_path(), "stop_member", "member", "member_id", member_unique(), member_order()),
+           entry(member_names_path(), "stop_member_names", "member_names", "member_id", member_names_unique(),
+                 member_names_order()))
     },
     list(entry(officer_table_path(), "officer_table", "officer_table", NULL, officer_table_unique(),
                officer_table_order()),

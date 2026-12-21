@@ -7,11 +7,13 @@ aid = "Analytical identifier of one operational shift of a resolved officer, 24 
 event_id = "Source event identifier, named <table>_id (see [alias]). Event outputs may contain several rows per identifier."
 complaint_id = "Released LOG_NO of a complaint, as trimmed text. A CMS log keeps its year prefix. Unique in db/complaint.parquet."
 accused_id = "Identifier of one accused officer in one complaint, 24 lowercase hexadecimal characters (recipe.accused_id). Unique in db/complaint_accused.parquet."
+member_id = "Anonymized member ID of an officer in CPD's public stop files: FO_EMPLOYEE_ID, SO_EMPLOYEE_ID and SUPV_EMPLOYEE_ID of the public ISR files, and REPORTING_MEMBER_1_ID, REPORTING_MEMBER_2_ID and APPROVED_BY_ID of the Stops Report, which share one ID space, as released text. Unique in db/stop_member.parquet, the officer crosswalk, which gives the uid it names (null when unnamed) and how (source, confidence). In db/stop.parquet, filled on the p646845 rows from the public file's card and role, and on the public rows. created_by_id and modified_by_id hold IDs of the same space."
 
 [alias]
 arrest_id = "CB, CB NO or CB No, by release"
 contact_id = "p058306 packet-relative CSV path and 1-based record number."
-stop_id = "CONTACT_CARD_ID"
+stop_id = "CONTACT_CARD_ID, in p646845 and the public ISR files alike. A card of p646845 comes from p646845 alone; the public files supply every other card."
+stop_report_id = "REPORT_NUMBER of the Stops Report. A report has one row per person stopped (INDIVIDUAL_REPORT_NUMBER, individual_report_number, unique in the release) and officer role; a dispersal report has one row without an individual report number. Unique key in db/stop_report.parquet: (stop_report_id, individual_report_number, role), with nulls comparing equal."
 force_id = "TRR_REPORT_ID, or TRR_NO in the CLEAR case file (db/complaint_force.parquet). A p456008 report that copies a p583646 report, released under the p583646 ID plus 2,000,000, takes the p583646 TRR_REPORT_ID in every force table (copy in proc/force_files.R)."
 force_public_id = "REPORTNO of the public tactical response reports, as released text: a whole number, the force_id of a report of p046360 or p456008, for incidents through 2017-10-16, and YYYY-NNNNN after. A report has one row per officer, and 29 numbers have two rows. db/force_public_force.parquet links a public report to its force_id."
 warrant_id = "WARRANT_NO"

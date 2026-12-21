@@ -171,11 +171,12 @@ duty_penalty <- function() pl$lit(window_us[["after"]] + 1)$cast(pl$Int64)
 #' `match_statuses`. An event of an officer without any eligible shift is
 #' `no_assignment_records`, and one of an officer whose eligible shifts all
 #' lie outside its window is `no_eligible_assignment`. The shift-level
-#' assignment table has one row per AID.
+#' assignment table has one row per AID. `db` is the path of the events or a
+#' lazy frame of them.
 #' @export
 join_asof <- function(db, validate = TRUE,
                       assignment_path = "db/assignment.parquet") {
-  events <- pl$scan_parquet(db)
+  events <- if (is.character(db)) pl$scan_parquet(db) else db
   event_dt <- pl$col("dt")
   shifts <- eligible_shifts(assignment_path)
 

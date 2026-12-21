@@ -9,13 +9,13 @@ box::use(
 #' searched recursively, in sorted order. `pattern` is a regular expression
 #' matched against the file name only, never against a folder, and a file
 #' is selected only if its name also ends in `.csv`. Directories are never
-#' selected.
+#' selected. With `recurse = FALSE`, only the files directly in `path`.
 #'
 #' Renamed from `ls` to avoid shadowing `base::ls` — reading
 #' `ls("arrest/p701162")` in an import module looked like an R primitive.
 #' @export
-data_files <- function(path, pattern = "[.]csv$", base = "raw") {
-  files <- dir_ls(path = file.path(base, path), type = "file", recurse = TRUE)
+data_files <- function(path, pattern = "[.]csv$", base = "raw", recurse = TRUE) {
+  files <- dir_ls(path = file.path(base, path), type = "file", recurse = recurse)
   name <- basename(files)
   sort(files[grepl("[.]csv$", name) & grepl(pattern, name)], method = "radix")
 }
@@ -95,9 +95,10 @@ yob_lower <- function(age = "age") {
     alias("yob_lower")
 }
 
-#' Expand dotted officer aliases into one row per populated role.
+#' Expand dotted officer aliases into one row per populated role: a role
+#' whose column `present` (after the role's prefix) is non-null.
 #' @export
-expand_officer_roles <- function(lf, columns) {
+expand_officer_roles <- function(lf, columns, present = "last_name") {
   columns <- unique(columns)
   role_cols <- columns[grepl(".", columns, fixed = TRUE)]
   base_cols <- setdiff(columns, role_cols)
@@ -115,7 +116,7 @@ expand_officer_roles <- function(lf, columns) {
   })
 
   pl$concat(!!!role_frames, how = "vertical")$
-    filter(pl$col("last_name")$is_not_null())
+    filter(pl$col(present)$is_not_null())
 }
 
 #' Drop the rows of an event source without an event time (`dt`), and warn
