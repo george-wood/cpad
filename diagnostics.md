@@ -6,15 +6,15 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 
 | source | rows | in timeframe | strict match | loose match | no assignment records | no shift near event |
 |---|---:|---:|---:|---:|---:|---:|
-| arrest | 4,821,794 | 81.1% | 89.9% | 1.1% | 0.7% | 8.2% |
-| complaint_accused | 148,063 | 10.8% | 76.2% | 2.5% | 1.6% | 19.4% |
+| arrest | 4,821,794 | 81.1% | 90.4% | 1.1% | 0.6% | 7.8% |
+| complaint_accused | 148,063 | 10.8% | 76.4% | 2.5% | 1.6% | 19.2% |
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 1.3% | 10.0% |
-| force | 84,584 | 34.8% | 89.2% | 1.0% | 1.2% | 8.4% |
-| force_public | 63,209 | 99.9% | 90.5% | 1.5% | 0.7% | 7.1% |
-| stop | 2,780,570 | 99.6% | 89.2% | 1.3% | 0.1% | 9.2% |
-| stop_report | 168,752 | 98.3% | 90.8% | 1.2% | 0.0% | 7.8% |
+| force | 84,581 | 34.8% | 89.4% | 1.0% | 1.1% | 8.3% |
+| force_public | 63,209 | 99.9% | 91.3% | 1.5% | 0.6% | 6.4% |
+| stop | 2,780,570 | 99.6% | 89.8% | 1.3% | 0.1% | 8.6% |
+| stop_report | 168,752 | 98.5% | 91.9% | 1.2% | 0.0% | 6.7% |
 
-_Tied candidates (`db/tie.parquet`): 21,398 rows for 10,669 officer-time pairs whose events are `ambiguous_assignment`. In 60.1% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 21,490 rows for 10,715 officer-time pairs whose events are `ambiguous_assignment`. In 60.1% of the pairs, every candidate shift has the same start and end._
 
 _A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
@@ -25,7 +25,7 @@ The rows of `db/complaint_accused.parquet` by system. _Unnamed_ counts the rows 
 | system | rows | unnamed | placeholder name | with uid | by star + date | without event time | midnight rule | incident date in window |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | clear | 142,232 | 34,582 | 0 | 104,185 | 15,881 | 15,958 | 14,304 | 15,334 |
-| cms | 5,831 | 987 | 985 | 4,062 | 111 | 822 | 0 | 5,339 |
+| cms | 5,831 | 987 | 985 | 4,063 | 93 | 822 | 0 | 5,339 |
 
 ## Penalties of accused officers
 
@@ -77,12 +77,12 @@ A candidate is a pair of UIDs that are the officer of one use-of-force report (f
 
 | differing field | star | force | activity | name | consumer | combined | total |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `first_name` | 4 | 0 | 0 | 0 | 4 | 16 | 24 |
-| `last_name` | 41 | 0 | 0 | 0 | 90 | 158 | 289 |
-| `appointed` | 0 | 0 | 7 | 76 | 0 | 122 | 205 |
+| `first_name` | 4 | 0 | 0 | 0 | 2 | 14 | 20 |
+| `last_name` | 1 | 0 | 0 | 0 | 34 | 4 | 39 |
+| `appointed` | 0 | 0 | 6 | 75 | 0 | 10 | 91 |
 | `yob` | 0 | 0 | 0 | 22 | 0 | 2 | 24 |
 | none | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
 | several | 0 | 2 | 0 | 0 | 12 | 0 | 14 |
-| total | 45 | 2 | 7 | 99 | 106 | 298 | 557 |
+| total | 5 | 2 | 6 | 98 | 48 | 30 | 189 |
 
-_UIDs in a candidate pair: 1,096._
+_UIDs in a candidate pair: 372._
