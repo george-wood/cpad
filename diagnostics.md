@@ -11,9 +11,10 @@ Among the rows in timeframe, those with a `uid` and a time in the assignment win
 | contact | 4,235,178 | 50.9% | 87.9% | 0.7% | 1.3% | 10.0% |
 | force | 84,584 | 34.8% | 89.2% | 1.0% | 1.2% | 8.4% |
 | force_public | 63,209 | 99.9% | 90.5% | 1.5% | 0.7% | 7.1% |
-| stop | 1,725,729 | 100.0% | 89.6% | 1.2% | 0.1% | 9.0% |
+| stop | 2,780,570 | 99.6% | 89.2% | 1.3% | 0.1% | 9.2% |
+| stop_report | 168,752 | 98.3% | 90.8% | 1.2% | 0.0% | 7.8% |
 
-_Tied candidates (`db/tie.parquet`): 18,216 rows for 9,079 officer-time pairs whose events are `ambiguous_assignment`. In 60.6% of the pairs, every candidate shift has the same start and end._
+_Tied candidates (`db/tie.parquet`): 21,398 rows for 10,669 officer-time pairs whose events are `ambiguous_assignment`. In 60.1% of the pairs, every candidate shift has the same start and end._
 
 _A force row is a report and its officer's `uid`, not an action (`db/force_action.parquet`). Reports in both p583646 and p456008, which holds them as copies under an ID 2,000,000 higher: 1,337. Reports of p456008 with an ID of 2,000,000 or more that are no copy: 4, of which 0 have a p583646 report at the ID 2,000,000 lower._
 
